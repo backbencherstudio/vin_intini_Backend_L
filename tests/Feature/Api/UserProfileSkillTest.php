@@ -420,4 +420,56 @@ class UserProfileSkillTest extends TestCase
             ->assertJsonPath('status', 'error')
             ->assertJsonPath('message', 'At least one image file is required.');
     }
+
+    public function test_two_step_onboarding_succeeds_without_later_profile_fields_and_updates_later(): void
+    {
+        app(PermissionRegistrar::class)->forgetCachedPermissions();
+
+        $role = Role::create([
+            'name' => 'user',
+            'guard_name' => 'api',
+        ]);
+
+        $user = User::factory()->create([
+            'is_verified' => true,
+        ]);
+        $user->assignRole($role);
+
+        $setupResponse = $this->actingAs($user, 'api')->postJson('/api/setup-profile', [
+            'first_name' => 'Ayesha',
+            'last_name' => 'Rahman',
+            'title' => 'Neuroscience Researcher',
+            'country' => 'Bangladesh',
+            'postal_code' => '1207',
+            'profession' => 'Academic/Researcher',
+        ]);
+
+        $setupResponse
+            ->assertOk()
+            ->assertJsonPath('status', 'success')
+            ->assertJsonPath('data.first_name', 'Ayesha')
+            ->assertJsonPath('data.last_name', 'Rahman')
+            ->assertJsonPath('data.title', 'Neuroscience Researcher')
+            ->assertJsonPath('data.profile.country', 'Bangladesh')
+            ->assertJsonPath('data.profile.notify_jobs', true);
+
+        $profileShow = $this->actingAs($user, 'api')->getJson('/api/profile');
+        $profileShow
+            ->assertOk()
+            ->assertJsonPath('data.interests', [])
+            ->assertJsonPath('data.notify_jobs', true);
+
+        $updateResponse = $this->actingAs($user, 'api')->putJson('/api/profile/update', [
+            'interests' => ['Psychology', 'Neuroscience'],
+            'notify_jobs' => false,
+            'notify_publications' => true,
+        ]);
+
+        $updateResponse
+            ->assertOk()
+            ->assertJsonPath('status', 'success')
+            ->assertJsonPath('data.profile.interests.0', 'Psychology')
+            ->assertJsonPath('data.profile.interests.1', 'Neuroscience')
+            ->assertJsonPath('data.profile.notify_jobs', false);
+    }
 }

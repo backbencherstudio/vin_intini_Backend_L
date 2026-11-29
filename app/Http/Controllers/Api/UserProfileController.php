@@ -62,6 +62,14 @@ class UserProfileController extends Controller
                 'title' => $user->title,
                 'about' => $user->profile?->about,
                 'country' => $user->profile?->country,
+                'postal_code' => $user->profile?->postal_code,
+                'profession' => $user->profile?->profession ?? [],
+                'interests' => $user->profile?->interests ?? [],
+                'notify_jobs' => (bool) ($user->profile?->notify_jobs ?? true),
+                'notify_publications' => (bool) ($user->profile?->notify_publications ?? true),
+                'notify_residency' => (bool) ($user->profile?->notify_residency ?? true),
+                'notify_offers' => (bool) ($user->profile?->notify_offers ?? true),
+                'groups_count' => $user->groups()->count(),
                 'total_connections' => $totalConnections,
 
                 'current_position_id' => $user->profile?->current_position_id,
@@ -298,13 +306,15 @@ class UserProfileController extends Controller
             ]);
         }
 
-        $request->merge([
-            'notify_jobs' => filter_var($request->notify_jobs, FILTER_VALIDATE_BOOLEAN, FILTER_NULL_ON_FAILURE),
-            'notify_publications' => filter_var($request->notify_publications, FILTER_VALIDATE_BOOLEAN, FILTER_NULL_ON_FAILURE),
-            'notify_residency' => filter_var($request->notify_residency, FILTER_VALIDATE_BOOLEAN, FILTER_NULL_ON_FAILURE),
-            'notify_offers' => filter_var($request->notify_offers, FILTER_VALIDATE_BOOLEAN, FILTER_NULL_ON_FAILURE),
-            'is_current' => filter_var($request->is_current, FILTER_VALIDATE_BOOLEAN, FILTER_NULL_ON_FAILURE),
-        ]);
+        $booleanMerge = [];
+        foreach (['notify_jobs', 'notify_publications', 'notify_residency', 'notify_offers', 'is_current'] as $boolField) {
+            if ($request->has($boolField) && ! is_null($request->input($boolField))) {
+                $booleanMerge[$boolField] = filter_var($request->input($boolField), FILTER_VALIDATE_BOOLEAN, FILTER_NULL_ON_FAILURE);
+            }
+        }
+        if ($booleanMerge !== []) {
+            $request->merge($booleanMerge);
+        }
 
         $validated = $request->validate([
             'first_name' => 'required|string',
@@ -313,9 +323,9 @@ class UserProfileController extends Controller
             'title' => 'required|string|max:120',
             'country' => 'required',
             'profession' => 'required|string',
-            'interests' => 'required|string',
+            'interests' => 'nullable|string',
             'study_category' => 'nullable|string',
-            'field_study' => 'required|string',
+            'field_study' => 'nullable|string',
             'postal_code' => 'nullable|string',
             'highest_degree' => 'nullable|string',
             'institution' => 'nullable|string',
@@ -346,9 +356,14 @@ class UserProfileController extends Controller
             ],
 
             'is_current' => 'required_with:institution|nullable|boolean',
-            'end_month' => 'required_if:is_current,false,0|nullable|string|in:January,February,March,April,May,June,July,August,September,October,November,December',
+            'end_month' => [
+                Rule::requiredIf(fn () => $request->filled('institution') && $request->input('is_current') === false),
+                'nullable',
+                'string',
+                'in:January,February,March,April,May,June,July,August,September,October,November,December',
+            ],
             'end_year' => [
-                'required_if:is_current,false,0',
+                Rule::requiredIf(fn () => $request->filled('institution') && $request->input('is_current') === false),
                 'nullable',
                 'integer',
                 'min:1900',
@@ -394,8 +409,12 @@ class UserProfileController extends Controller
             $user->username = $finalUsername;
         }
 
-        $professionArray = array_map(trim(...), explode(',', $request->profession));
-        $interestsArray = array_map(trim(...), explode(',', $request->interests));
+        $professionArray = $request->filled('profession')
+            ? array_values(array_filter(array_map(trim(...), explode(',', (string) $request->profession))))
+            : [];
+        $interestsArray = $request->filled('interests')
+            ? array_values(array_filter(array_map(trim(...), explode(',', (string) $request->interests))))
+            : [];
         $skillIds = [];
 
         if ($request->has('skills')) {
@@ -419,7 +438,7 @@ class UserProfileController extends Controller
         $user->update([
             'first_name' => $request->first_name,
             'last_name' => $request->last_name,
-            'title' => $request->title,
+            'title' => $request->filled('title') ? trim((string) $request->title) : $user->title,
             'profile_image' => $imagePath,
             'username' => $user->username,
         ]);
@@ -441,10 +460,10 @@ class UserProfileController extends Controller
                 'current_institute_id' => $currentInstituteId,
                 'about' => $request->about,
 
-                'notify_jobs' => $request->boolean('notify_jobs'),
-                'notify_publications' => $request->boolean('notify_publications'),
-                'notify_residency' => $request->boolean('notify_residency'),
-                'notify_offers' => $request->boolean('notify_offers'),
+                'notify_jobs' => is_null($request->input('notify_jobs')) ? true : $request->boolean('notify_jobs'),
+                'notify_publications' => is_null($request->input('notify_publications')) ? true : $request->boolean('notify_publications'),
+                'notify_residency' => is_null($request->input('notify_residency')) ? true : $request->boolean('notify_residency'),
+                'notify_offers' => is_null($request->input('notify_offers')) ? true : $request->boolean('notify_offers'),
             ]
         );
 
@@ -497,6 +516,11 @@ class UserProfileController extends Controller
             'state_id',
             'postal_code',
             'skills',
+            'interests',
+            'notify_jobs',
+            'notify_publications',
+            'notify_residency',
+            'notify_offers',
             'current_position_id',
             'current_institute_id',
             'about',
@@ -519,7 +543,7 @@ class UserProfileController extends Controller
         $validated = $request->validate([
             'first_name' => 'sometimes|required|string',
             'last_name' => 'sometimes|required|string',
-            'title' => 'sometimes|required|string|max:120',
+            'title' => 'sometimes|nullable|string|max:120',
             'mobile' => 'nullable|string|max:20',
             'country' => 'sometimes|required|string',
             'address' => 'nullable|string',
@@ -527,13 +551,19 @@ class UserProfileController extends Controller
             'postal_code' => 'nullable|string',
             'skills' => 'nullable|array|max:5',
             'skills.*' => 'string',
+            'interests' => 'sometimes|nullable|array',
+            'interests.*' => 'string|max:120',
+            'notify_jobs' => 'sometimes|boolean',
+            'notify_publications' => 'sometimes|boolean',
+            'notify_residency' => 'sometimes|boolean',
+            'notify_offers' => 'sometimes|boolean',
             'current_position_id' => [
                 'nullable',
                 'integer',
                 Rule::exists('experiences', 'company_id')->where(fn ($q) => $q->where('user_id', $request->user()->id)),
             ],
             'current_institute_id' => 'nullable|integer|exists:institutions,id',
-            'about' => 'sometimes|required|string',
+            'about' => 'sometimes|nullable|string',
         ]);
 
         $user = $request->user();
@@ -549,7 +579,18 @@ class UserProfileController extends Controller
             'postal_code',
             'about',
             'current_position_id',
+            'notify_jobs',
+            'notify_publications',
+            'notify_residency',
+            'notify_offers',
         ])->toArray();
+
+        if ($request->has('interests')) {
+            $profileData['interests'] = array_values(array_filter(array_map(
+                static fn ($item) => trim((string) $item),
+                $validated['interests'] ?? []
+            )));
+        }
 
         if ($request->has('skills')) {
             $profileData['skills_id'] = collect($request->skills)->map(fn ($skillName) => Skill::findOrCreateFromUserInput((string) $skillName)->id)->toArray();
