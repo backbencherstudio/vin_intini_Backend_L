@@ -77,6 +77,14 @@ class DeviceTrustService
         $req = $request ?? request();
         $secure = $req->isSecure() || app()->isProduction();
 
+        $configuredSameSite = env('AUTH_COOKIE_SAMESITE');
+        $sameSite = is_string($configuredSameSite) && in_array(strtolower(trim($configuredSameSite)), ['lax', 'strict', 'none'], true)
+            ? strtolower(trim($configuredSameSite))
+            : ($secure ? 'none' : 'lax');
+        if ($sameSite === 'none' && ! $secure) {
+            $sameSite = 'lax';
+        }
+
         $cookie = Cookie::create(
             name: self::DEVICE_COOKIE_NAME,
             value: $plainDeviceId,
@@ -86,7 +94,7 @@ class DeviceTrustService
             secure: $secure,
             httpOnly: true,
             raw: false,
-            sameSite: 'lax',
+            sameSite: $sameSite,
         );
 
         $response->headers->setCookie($cookie);

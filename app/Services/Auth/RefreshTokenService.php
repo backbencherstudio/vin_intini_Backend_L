@@ -71,8 +71,13 @@ class RefreshTokenService
                 return ['status' => 'invalid'];
             }
 
-            // Reuse detection: token was already rotated or revoked -> compromise suspected!
-            if (! is_null($record->rotated_at) || ! is_null($record->revoked_at)) {
+            // Already revoked tokens belong to an ended session; reject quietly without spamming reuse alerts.
+            if (! is_null($record->revoked_at)) {
+                return ['status' => 'invalid'];
+            }
+
+            // Reuse detection: an unrevoked token that was already rotated -> compromise suspected!
+            if (! is_null($record->rotated_at)) {
                 $this->revokeFamily($record->family_id, $record->user_id, $req);
 
                 return [
@@ -209,10 +214,27 @@ class RefreshTokenService
         $query->update(['revoked_at' => now()]);
     }
 
+    protected function resolveCookieSameSite(bool $secure): string
+    {
+        $configured = env('AUTH_COOKIE_SAMESITE');
+        if (is_string($configured) && in_array(strtolower(trim($configured)), ['lax', 'strict', 'none'], true)) {
+            $normalized = strtolower(trim($configured));
+            if ($normalized === 'none' && ! $secure) {
+                return 'lax';
+            }
+
+            return $normalized;
+        }
+
+        // Cross-domain deployments over HTTPS require SameSite=None; Secure for credentialed fetch requests.
+        return $secure ? 'none' : 'lax';
+    }
+
     public function attachRefreshCookie(Response $response, string $plainToken, ?Request $request = null): Response
     {
         $req = $request ?? request();
         $secure = $req->isSecure() || app()->isProduction();
+        $sameSite = $this->resolveCookieSameSite($secure);
         $minutes = max(60, (int) (config('jwt.refresh_ttl') ?? 43200));
 
         $cookie = Cookie::create(
@@ -224,7 +246,7 @@ class RefreshTokenService
             secure: $secure,
             httpOnly: true,
             raw: false,
-            sameSite: 'lax',
+            sameSite: $sameSite,
         );
 
         $response->headers->setCookie($cookie);
@@ -236,6 +258,7 @@ class RefreshTokenService
     {
         $req = $request ?? request();
         $secure = $req->isSecure() || app()->isProduction();
+        $sameSite = $this->resolveCookieSameSite($secure);
 
         $cookie = Cookie::create(
             name: self::REFRESH_COOKIE_NAME,
@@ -246,7 +269,7 @@ class RefreshTokenService
             secure: $secure,
             httpOnly: true,
             raw: false,
-            sameSite: 'lax',
+            sameSite: $sameSite,
         );
 
         $response->headers->setCookie($cookie);

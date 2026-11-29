@@ -396,7 +396,7 @@ class AuthController extends Controller
             if ($rotated['status'] === 'reused') {
                 $resp = response()->json([
                     'success' => false,
-                    'message' => 'Session security violation detected. Please login again.',
+                    'message' => 'Your session has expired or is no longer valid. Please sign in again.',
                 ], 401);
 
                 return $this->refreshTokenService->clearRefreshCookie($resp, $request);

@@ -116,10 +116,46 @@ class EnterpriseSecurityTest extends TestCase
         ]);
 
         // Even the newly rotated token is now rejected because the entire family was revoked
+        // And replaying an already-revoked token must NOT spam duplicate reuse audit logs.
         $followUpResponse = $this->withCredentials()
             ->withUnencryptedCookie(RefreshTokenService::REFRESH_COOKIE_NAME, $rotatedCookie->getValue())
             ->postJson('/api/refresh');
         $followUpResponse->assertStatus(401);
+
+        $this->assertSame(
+            1,
+            SecurityAuditLog::where('user_id', $user->id)
+                ->where('event', 'refresh_token_reuse_detected')
+                ->count()
+        );
+    }
+
+    public function test_https_auth_cookies_use_cross_site_samesite_none_and_secure_flags(): void
+    {
+        $user = User::factory()->create(['is_verified' => true]);
+        $request = \Illuminate\Http\Request::create('https://api.example.com/api/login', 'POST', [], [], [], [
+            'HTTPS' => 'on',
+            'HTTP_USER_AGENT' => 'Mozilla/5.0',
+        ]);
+
+        $response = response()->json(['ok' => true]);
+        app(RefreshTokenService::class)->attachRefreshCookie($response, 'sample-plain-token', $request);
+        app(DeviceTrustService::class)->attachDeviceCookie($response, 'sample-device-id', $request);
+
+        $cookies = collect($response->headers->getCookies())->keyBy(fn ($c) => $c->getName());
+
+        $refreshCookie = $cookies->get(RefreshTokenService::REFRESH_COOKIE_NAME);
+        $deviceCookie = $cookies->get(DeviceTrustService::DEVICE_COOKIE_NAME);
+
+        $this->assertNotNull($refreshCookie);
+        $this->assertTrue($refreshCookie->isSecure());
+        $this->assertTrue($refreshCookie->isHttpOnly());
+        $this->assertSame('none', $refreshCookie->getSameSite());
+
+        $this->assertNotNull($deviceCookie);
+        $this->assertTrue($deviceCookie->isSecure());
+        $this->assertTrue($deviceCookie->isHttpOnly());
+        $this->assertSame('none', $deviceCookie->getSameSite());
     }
 
     public function test_cryptographic_device_binding_prevents_user_agent_spoof_auto_trust(): void
