@@ -6,6 +6,8 @@ use App\Http\Controllers\Controller;
 use App\Models\FcmToken;
 use App\Models\SocialAccount;
 use App\Models\User;
+use App\Services\Auth\DeviceTrustService;
+use App\Services\Auth\RefreshTokenService;
 use App\Services\Auth\SessionIssuanceService;
 use App\Services\Media\ProfileImageService;
 use Illuminate\Http\JsonResponse;
@@ -147,6 +149,8 @@ class SocialController extends Controller
         $packageName = 'com.vinintini.mindunite';
         $scheme = 'signinwithapple';
         $intentUrl = "intent://callback?token={$token}&user_id={$user->id}&is_onboarding=".($isOnboarding ? 'true' : 'false')."#Intent;package={$packageName};scheme={$scheme};end";
+        $safeIntentJson = json_encode($intentUrl, JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP);
+        $safeIntentAttr = htmlspecialchars($intentUrl, ENT_QUOTES, 'UTF-8');
 
         $html = <<<HTML
                 <!DOCTYPE html>
@@ -157,12 +161,12 @@ class SocialController extends Controller
                 </head>
                 <body>
                     <script>
-                        const intentUrl = "{$intentUrl}";
+                        const intentUrl = {$safeIntentJson};
                         window.location.href = intentUrl;
                     </script>
                     <noscript>
                         <p>Redirecting to app...</p>
-                        <a href="{$intentUrl}">Click here if not redirected</a>
+                        <a href="{$safeIntentAttr}">Click here if not redirected</a>
                     </noscript>
                 </body>
                 </html>
@@ -316,11 +320,15 @@ class SocialController extends Controller
             $encodedAuth = base64_encode(json_encode($payload));
 
             $targetPath = $session['is_onboarding'] ? '/mu/home' : '/onboarding';
+            $redirectResponse = redirect("{$frontendUrl}{$targetPath}?auth={$encodedAuth}");
 
-            return redirect("{$frontendUrl}{$targetPath}?auth={$encodedAuth}");
+            app(RefreshTokenService::class)->attachRefreshCookie($redirectResponse, $session['refresh_token'], request());
+            app(DeviceTrustService::class)->attachDeviceCookie($redirectResponse, $session['device_id'], request());
+
+            return $redirectResponse;
         }
 
-        return response()->json([
+        $jsonResponse = response()->json([
             'success' => true,
             'message' => 'Login successful',
             'data' => [
@@ -330,5 +338,10 @@ class SocialController extends Controller
                 'token_type' => 'bearer',
             ],
         ]);
+
+        app(RefreshTokenService::class)->attachRefreshCookie($jsonResponse, $session['refresh_token'], request());
+        app(DeviceTrustService::class)->attachDeviceCookie($jsonResponse, $session['device_id'], request());
+
+        return $jsonResponse;
     }
 }

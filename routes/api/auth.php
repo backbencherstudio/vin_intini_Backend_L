@@ -29,7 +29,7 @@ Route::post('/register/resend-otp', [AuthController::class, 'resendRegisterOtp']
 // Social Authentication Routes
 Route::get('/auth/{provider}', [SocialController::class, 'redirect']);
 Route::match(['get', 'post'], '/auth/{provider}/callback', [SocialController::class, 'callback']);
-Route::post('/auth/social-login', [SocialController::class, 'socialLogin']);
+Route::post('/auth/social-login', [SocialController::class, 'socialLogin'])->middleware('throttle:api-login');
 Route::post('/refresh', [AuthController::class, 'refresh'])->middleware('throttle:20,1');
 
 // Public 2FA challenge & recovery routes
