@@ -416,7 +416,29 @@ class UserEducationController extends Controller
             ], 404);
         }
 
+        $user = $request->user();
+        $deletedInstitutionId = $education->institution_id;
         $education->delete();
+
+        $profile = $user->profile;
+        if ($profile && (int) $profile->current_institute_id === (int) $deletedInstitutionId) {
+            $hasSameInstitutionEducation = Education::query()
+                ->where('user_id', $user->id)
+                ->where('institution_id', $deletedInstitutionId)
+                ->exists();
+
+            if (! $hasSameInstitutionEducation) {
+                $fallbackInstitutionId = Education::query()
+                    ->where('user_id', $user->id)
+                    ->orderByDesc('is_current')
+                    ->orderByDesc('start_year')
+                    ->value('institution_id');
+
+                $profile->update([
+                    'current_institute_id' => $fallbackInstitutionId,
+                ]);
+            }
+        }
 
         return response()->json([
             'status' => 'success',

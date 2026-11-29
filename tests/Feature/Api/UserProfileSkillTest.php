@@ -460,6 +460,7 @@ class UserProfileSkillTest extends TestCase
             ->assertJsonPath('data.notify_jobs', true);
 
         $updateResponse = $this->actingAs($user, 'api')->putJson('/api/profile/update', [
+            'profession' => ['Academic/Researcher', 'Clinical Professional'],
             'interests' => ['Psychology', 'Neuroscience'],
             'notify_jobs' => false,
             'notify_publications' => true,
@@ -468,8 +469,43 @@ class UserProfileSkillTest extends TestCase
         $updateResponse
             ->assertOk()
             ->assertJsonPath('status', 'success')
+            ->assertJsonPath('data.profile.profession.0', 'Academic/Researcher')
+            ->assertJsonPath('data.profile.profession.1', 'Clinical Professional')
             ->assertJsonPath('data.profile.interests.0', 'Psychology')
             ->assertJsonPath('data.profile.interests.1', 'Neuroscience')
             ->assertJsonPath('data.profile.notify_jobs', false);
+
+        /** @var User $viewer */
+        $viewer = User::factory()->create(['is_verified' => true]);
+        $viewer->assignRole($role);
+        UserProfile::create(['user_id' => $viewer->id, 'country' => 'United States']);
+
+        /** @var User $mutual */
+        $mutual = User::factory()->create([
+            'is_verified' => true,
+            'first_name' => 'Md',
+            'last_name' => 'Sharif',
+        ]);
+        $mutual->assignRole($role);
+        UserProfile::create(['user_id' => $mutual->id, 'country' => 'Bangladesh']);
+
+        \App\Models\Connection::create([
+            'sender_id' => $viewer->id,
+            'receiver_id' => $mutual->id,
+            'status' => \App\Models\Connection::STATUS_ACCEPTED,
+        ]);
+        \App\Models\Connection::create([
+            'sender_id' => $user->id,
+            'receiver_id' => $mutual->id,
+            'status' => \App\Models\Connection::STATUS_ACCEPTED,
+        ]);
+
+        $publicProfile = $this->actingAs($viewer, 'api')->getJson("/api/profile/{$user->fresh()->username}");
+        $publicProfile
+            ->assertOk()
+            ->assertJsonPath('data.profession.0', 'Academic/Researcher')
+            ->assertJsonPath('data.interests.0', 'Psychology')
+            ->assertJsonPath('data.mutual_connections.count', 1)
+            ->assertJsonPath('data.mutual_connections.preview.0.full_name', 'Md Sharif');
     }
 }

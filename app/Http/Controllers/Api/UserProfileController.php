@@ -65,6 +65,7 @@ class UserProfileController extends Controller
                 'postal_code' => $user->profile?->postal_code,
                 'profession' => $user->profile?->profession ?? [],
                 'interests' => $user->profile?->interests ?? [],
+                'followed_industries' => $this->formatFollowedIndustries($user, $user),
                 'notify_jobs' => (bool) ($user->profile?->notify_jobs ?? true),
                 'notify_publications' => (bool) ($user->profile?->notify_publications ?? true),
                 'notify_residency' => (bool) ($user->profile?->notify_residency ?? true),
@@ -216,6 +217,10 @@ class UserProfileController extends Controller
             ->whereHas('receiver', fn ($q) => $q->whereNull('deleted_at'))
             ->count();
 
+        $mutualConnections = ! $isOwnProfile
+            ? $this->resolveMutualConnectionsSummary($currentUser->id, $user->id)
+            : ['count' => 0, 'preview' => []];
+
         $skills = ($canSeeDetails) ? Skill::query()
             ->select(['id', 'name'])
             ->whereIn('id', $user->profile?->skills_id ?? [])
@@ -247,7 +252,13 @@ class UserProfileController extends Controller
                 'profile_image_url' => $user->profile_image_url,
                 'cover_image_url' => $user->cover_image_url,
                 'country' => $canSeeDetails ? $user->profile?->country : null,
+                'profession' => $canSeeDetails ? ($user->profile?->profession ?? []) : [],
+                'interests' => $canSeeDetails ? ($user->profile?->interests ?? []) : [],
+                'followed_industries' => $canSeeDetails
+                    ? $this->formatFollowedIndustries($user, $currentUser)
+                    : [],
                 'total_connections' => $totalConnections,
+                'mutual_connections' => $mutualConnections,
 
                 'current_position' => $currentPosition ? [
                     'id' => $currentPosition->id,
@@ -516,6 +527,7 @@ class UserProfileController extends Controller
             'state_id',
             'postal_code',
             'skills',
+            'profession',
             'interests',
             'notify_jobs',
             'notify_publications',
@@ -551,6 +563,8 @@ class UserProfileController extends Controller
             'postal_code' => 'nullable|string',
             'skills' => 'nullable|array|max:5',
             'skills.*' => 'string',
+            'profession' => 'sometimes|nullable|array|min:1',
+            'profession.*' => 'string|max:120',
             'interests' => 'sometimes|nullable|array',
             'interests.*' => 'string|max:120',
             'notify_jobs' => 'sometimes|boolean',
@@ -584,6 +598,13 @@ class UserProfileController extends Controller
             'notify_residency',
             'notify_offers',
         ])->toArray();
+
+        if ($request->has('profession')) {
+            $profileData['profession'] = array_values(array_filter(array_map(
+                static fn ($item) => trim((string) $item),
+                $validated['profession'] ?? []
+            )));
+        }
 
         if ($request->has('interests')) {
             $profileData['interests'] = array_values(array_filter(array_map(
@@ -785,5 +806,96 @@ class UserProfileController extends Controller
             'status' => true,
             'message' => $hadPassword ? 'Password changed successfully.' : 'Password set successfully.',
         ], 200);
+    }
+
+    /**
+     * Resolve accepted connection IDs for a given user.
+     *
+     * @return array<int, int>
+     */
+    private function getAcceptedConnectionIds(int $userId): array
+    {
+        return Connection::query()
+            ->accepted()
+            ->forUser($userId)
+            ->whereHas('sender', fn ($q) => $q->whereNull('deleted_at'))
+            ->whereHas('receiver', fn ($q) => $q->whereNull('deleted_at'))
+            ->get(['sender_id', 'receiver_id'])
+            ->map(fn (Connection $connection): int => $connection->sender_id === $userId
+                ? (int) $connection->receiver_id
+                : (int) $connection->sender_id)
+            ->unique()
+            ->values()
+            ->all();
+    }
+
+    /**
+     * Compute mutual connection count and up to 2 preview users between viewer and profile owner.
+     *
+     * @return array{count: int, preview: array<int, array<string, mixed>>}
+     */
+    private function resolveMutualConnectionsSummary(int $currentUserId, int $targetUserId): array
+    {
+        if ($currentUserId === $targetUserId) {
+            return ['count' => 0, 'preview' => []];
+        }
+
+        $viewerIds = $this->getAcceptedConnectionIds($currentUserId);
+        if ($viewerIds === []) {
+            return ['count' => 0, 'preview' => []];
+        }
+
+        $targetIds = $this->getAcceptedConnectionIds($targetUserId);
+        $mutualIds = array_values(array_diff(array_intersect($viewerIds, $targetIds), [$currentUserId, $targetUserId]));
+
+        if ($mutualIds === []) {
+            return ['count' => 0, 'preview' => []];
+        }
+
+        $previewUsers = User::query()
+            ->whereIn('id', array_slice($mutualIds, 0, 2))
+            ->whereNull('deleted_at')
+            ->get(['id', 'username', 'first_name', 'last_name', 'profile_image'])
+            ->map(fn (User $mutual): array => [
+                'id' => $mutual->id,
+                'username' => $mutual->username,
+                'first_name' => $mutual->first_name,
+                'last_name' => $mutual->last_name,
+                'full_name' => trim("{$mutual->first_name} {$mutual->last_name}"),
+                'profile_image_url' => $mutual->profile_image_url,
+            ])
+            ->values()
+            ->all();
+
+        return [
+            'count' => count($mutualIds),
+            'preview' => $previewUsers,
+        ];
+    }
+
+    /**
+     * Format the industries followed by a user for profile Interests tabs.
+     */
+    private function formatFollowedIndustries(User $user, ?User $viewer = null): array
+    {
+        $viewerFollowedIds = $viewer
+            ? $viewer->followedIndustries()->pluck('industries.id')->flip()
+            : collect();
+
+        return $user->followedIndustries()
+            ->with('category:id,name')
+            ->withCount('followers')
+            ->orderByDesc('industry_follows.created_at')
+            ->get()
+            ->map(fn ($industry): array => [
+                'id' => $industry->id,
+                'name' => $industry->name,
+                'logo' => $industry->logo,
+                'category' => $industry->category?->name,
+                'followers_count' => (int) ($industry->followers_count ?? 0),
+                'is_following' => isset($viewerFollowedIds[$industry->id]),
+            ])
+            ->values()
+            ->all();
     }
 }

@@ -486,10 +486,18 @@ class UserExperienceController extends Controller
 
         $updateData = [
             'title' => $validated['title'] ?? $experience->title,
-            'employment_type' => $validated['employment_type'] ?? $experience->employment_type,
-            'location' => $validated['location'] ?? $experience->location,
-            'location_type' => $validated['location_type'] ?? $experience->location_type,
-            'description' => $validated['description'] ?? $experience->description,
+            'employment_type' => array_key_exists('employment_type', $validated)
+                ? $validated['employment_type']
+                : $experience->employment_type,
+            'location' => array_key_exists('location', $validated)
+                ? $validated['location']
+                : $experience->location,
+            'location_type' => array_key_exists('location_type', $validated)
+                ? $validated['location_type']
+                : $experience->location_type,
+            'description' => array_key_exists('description', $validated)
+                ? $validated['description']
+                : $experience->description,
         ];
 
         if (isset($validated['company_name'])) {
@@ -559,7 +567,29 @@ class UserExperienceController extends Controller
             ], 404);
         }
 
+        $user = $request->user();
+        $deletedCompanyId = $experience->company_id;
         $experience->delete();
+
+        $profile = $user->profile;
+        if ($profile && (int) $profile->current_position_id === (int) $deletedCompanyId) {
+            $hasSameCompanyExperience = Experience::query()
+                ->where('user_id', $user->id)
+                ->where('company_id', $deletedCompanyId)
+                ->exists();
+
+            if (! $hasSameCompanyExperience) {
+                $fallbackCompanyId = Experience::query()
+                    ->where('user_id', $user->id)
+                    ->orderByDesc('is_current')
+                    ->orderByDesc('start_date')
+                    ->value('company_id');
+
+                $profile->update([
+                    'current_position_id' => $fallbackCompanyId,
+                ]);
+            }
+        }
 
         return response()->json([
             'status' => 'success',
