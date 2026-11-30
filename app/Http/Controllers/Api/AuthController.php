@@ -262,6 +262,7 @@ class AuthController extends Controller
                 'two_factor_enabled' => (bool) $user->two_factor_confirmed_at,
                 'recovery_email' => $user->recovery_email,
                 'recovery_email_verified' => (bool) $user->recovery_email_verified_at,
+                'educations_count' => $user->educations->count(),
 
                 'profile' => $user->profile ? [
                     'privacy_profile_activity' => $user->profile->privacy_profile_activity,
@@ -278,6 +279,10 @@ class AuthController extends Controller
                     'profession' => $user->profile->profession,
 
                     'interests' => $user->profile->interests,
+                    'notify_jobs' => (bool) ($user->profile->notify_jobs ?? true),
+                    'notify_publications' => (bool) ($user->profile->notify_publications ?? true),
+                    'notify_residency' => (bool) ($user->profile->notify_residency ?? true),
+                    'notify_offers' => (bool) ($user->profile->notify_offers ?? true),
 
                     'skills' => Skill::query()
                         ->whereIn('id', $user->profile->skills_id ?? [])
