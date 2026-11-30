@@ -47,7 +47,7 @@ Route::post('/setup-profile', [UserProfileController::class, 'setupProfile'])->m
 Route::middleware('profile_completed')->group(function (): void {
     // group routes
     // Route::get('/groups-suggestions', [GroupController::class, 'groupSuggestions']);
-    Route::post('/group-create', [GroupController::class, 'store']);
+    Route::post('/group-create', [GroupController::class, 'store'])->middleware('setup_completed');
     Route::get('/group-show/{id}', [GroupController::class, 'show']);
     Route::post('/group-update/{id}', [GroupController::class, 'update']);
     Route::post('/group-images/{id}', [GroupController::class, 'updateImages']);
@@ -59,7 +59,7 @@ Route::middleware('profile_completed')->group(function (): void {
 
     Route::get('/group-list', [GroupController::class, 'groupList']);
     // group member join and leave routes
-    Route::post('/group/join', [GroupController::class, 'joinGroup']);
+    Route::post('/group/join', [GroupController::class, 'joinGroup'])->middleware('setup_completed');
     Route::post('/group/leave', [GroupController::class, 'leaveGroup']);
     // group invite routes
     Route::get('/group-invite-users/{id}', [GroupController::class, 'inviteableUsers']);
@@ -100,14 +100,14 @@ Route::middleware('profile_completed')->group(function (): void {
     Route::get('/connections/sent-requests', [ConnectionController::class, 'sentPendingRequests']);
     Route::get('/connections/requests', [ConnectionController::class, 'requests']);
     Route::delete('/connections/{identifier}/remove', [ConnectionController::class, 'removeConnection']);
-    Route::post('/connections/request', [ConnectionController::class, 'sendRequest']);
-    Route::post('/connections/requests/{connectionRequest}/accept', [ConnectionController::class, 'accept']);
+    Route::post('/connections/request', [ConnectionController::class, 'sendRequest'])->middleware('setup_completed');
+    Route::post('/connections/requests/{connectionRequest}/accept', [ConnectionController::class, 'accept'])->middleware('setup_completed');
     Route::post('/connections/requests/{connectionRequest}/ignore', [ConnectionController::class, 'ignore']);
 
     // followers and following routes
     Route::get('/connections/followers', [FollowController::class, 'followers']);
     Route::get('/connections/following', [FollowController::class, 'following']);
-    Route::post('/connections/{identifier}/follow', [FollowController::class, 'follow']);
+    Route::post('/connections/{identifier}/follow', [FollowController::class, 'follow'])->middleware('setup_completed');
     Route::delete('/connections/{identifier}/unfollow', [FollowController::class, 'unfollow']);
 
     // notification routes
@@ -176,7 +176,7 @@ Route::middleware('profile_completed')->group(function (): void {
         // industry job post routes for the authenticated user (creator)
         Route::get('my-job-posts', [IndustryJobPostController::class, 'myJobs']); // my created job list
         Route::get('my-archived-job-posts', [IndustryJobPostController::class, 'myArchivedJobs']); // created my archive job
-        Route::post('job-post/create', [IndustryJobPostController::class, 'store']); // create a new job post
+        Route::post('job-post/create', [IndustryJobPostController::class, 'store'])->middleware('setup_completed'); // create a new job post
         Route::put('job-post/{id}/update', [IndustryJobPostController::class, 'update']); // update a job post
         Route::delete('job-post/{id}/delete', [IndustryJobPostController::class, 'destroy']); // delete a job post
         Route::patch('job-post/{id}/status', [IndustryJobPostController::class, 'updateStatus']);  // update job post status
@@ -188,7 +188,7 @@ Route::middleware('profile_completed')->group(function (): void {
 
         // user application routes for job posts
         Route::get('my-job-applications', [IndustryJobApplicationController::class, 'myApplications']); // get all applications of the current user
-        Route::post('job-post/{id}/apply', [IndustryJobApplicationController::class, 'applyJob']); // apply for a job post
+        Route::post('job-post/{id}/apply', [IndustryJobApplicationController::class, 'applyJob'])->middleware('setup_completed'); // apply for a job post
 
         // routes for job applicants (for the creator or industry of the job post)
         Route::get('job-post/{job_id}/applicants', [IndustryJobApplicationController::class, 'jobApplicants']); // get all applicants for a job post
@@ -255,7 +255,7 @@ Route::middleware('profile_completed')->group(function (): void {
         Route::get('{identifier}/related', [IndustryProfileController::class, 'relatedIndustries']);
     });
 
-    Route::post('/posts', [PostController::class, 'store']);
+    Route::post('/posts', [PostController::class, 'store'])->middleware('setup_completed');
     Route::get('/profile/posts/{id}', [PostController::class, 'editProfilePost']);
     Route::post('/profile/posts/{id}', [PostController::class, 'updateProfilePost']);
 
@@ -274,18 +274,18 @@ Route::middleware('profile_completed')->group(function (): void {
     // Like
 
     Route::get('/liked-list/{post}', [LikeController::class, 'likedList']);
-    Route::post('/toggle-like/{post}', [LikeController::class, 'toggleLike']);
+    Route::post('/toggle-like/{post}', [LikeController::class, 'toggleLike'])->middleware('setup_completed');
 
     Route::get('/comment-liked-list/{comment}', [LikeController::class, 'commentLikedList']);
     Route::get('/reply-liked-list/{reply}', [LikeController::class, 'replyLikedList']);
 
-    Route::post('/comment-toggle-like/{comment}', [LikeController::class, 'likeComment']);
-    Route::post('/reply-toggle-like/{reply}', [LikeController::class, 'likeReply']);
+    Route::post('/comment-toggle-like/{comment}', [LikeController::class, 'likeComment'])->middleware('setup_completed');
+    Route::post('/reply-toggle-like/{reply}', [LikeController::class, 'likeReply'])->middleware('setup_completed');
 
     Route::get('/comment-list/{post}', [CommentController::class, 'commentList']);
     Route::get('/reply-list/{comment}', [CommentController::class, 'replyList']);
     Route::get('/comment-target-status', [CommentController::class, 'checkTarget']);
-    Route::post('/comment/{post}', [CommentController::class, 'comment']);
+    Route::post('/comment/{post}', [CommentController::class, 'comment'])->middleware('setup_completed');
 
     Route::delete('/comment/{id}', [CommentController::class, 'deleteComment']);
     Route::delete('/reply/{id}', [CommentController::class, 'deleteReply']);
@@ -300,11 +300,11 @@ Route::middleware('profile_completed')->group(function (): void {
     Route::post('/conversations/{conversation}/archive', [ConversationController::class, 'archive']);
     Route::post('/conversations/{conversation}/unarchive', [ConversationController::class, 'unarchive']);
     Route::delete('/conversations/{conversation}', [ConversationController::class, 'destroy']);
-    Route::post('/conversations/with/{user}', [ConversationController::class, 'showOrCreate']);
+    Route::post('/conversations/with/{user}', [ConversationController::class, 'showOrCreate'])->middleware('setup_completed');
 
     // message routes
     Route::get('/conversations/{conversation}/messages', [MessageController::class, 'index']);
-    Route::post('/conversations/{conversation}/messages', [MessageController::class, 'store']);
+    Route::post('/conversations/{conversation}/messages', [MessageController::class, 'store'])->middleware('setup_completed');
     Route::delete('/messages/{message}', [MessageController::class, 'destroy']);
     Route::post('/messages/{message}/react', [MessageController::class, 'react']);
     Route::delete('/messages/{message}/react', [MessageController::class, 'unreact']);
@@ -313,7 +313,7 @@ Route::middleware('profile_completed')->group(function (): void {
     Route::get('/industry-conversations', [IndustryConversationController::class, 'index']);
     Route::get('/industry-conversations/unread-count', [IndustryConversationController::class, 'unreadCount']);
     Route::get('/industry-conversations/search-users', [IndustryConversationController::class, 'searchUsers']);
-    Route::post('/industry-conversations/with-industry/{industry}', [IndustryConversationController::class, 'showOrCreateForUser']);
+    Route::post('/industry-conversations/with-industry/{industry}', [IndustryConversationController::class, 'showOrCreateForUser'])->middleware('setup_completed');
     Route::post('/industry-conversations/with-user/{user}', [IndustryConversationController::class, 'showOrCreateForIndustry']);
     Route::post('/industry-conversations/{conversation}/mark-read', [IndustryConversationController::class, 'markAsRead']);
     Route::post('/industry-conversations/{conversation}/mark-unread', [IndustryConversationController::class, 'markAsUnread']);
@@ -323,7 +323,7 @@ Route::middleware('profile_completed')->group(function (): void {
 
     // industry message routes
     Route::get('/industry-conversations/{conversation}/messages', [IndustryMessageController::class, 'index']);
-    Route::post('/industry-conversations/{conversation}/messages', [IndustryMessageController::class, 'store']);
+    Route::post('/industry-conversations/{conversation}/messages', [IndustryMessageController::class, 'store'])->middleware('setup_completed');
     Route::delete('/industry-messages/{message}', [IndustryMessageController::class, 'destroy']);
     Route::post('/industry-messages/{message}/react', [IndustryMessageController::class, 'react']);
     Route::delete('/industry-messages/{message}/react', [IndustryMessageController::class, 'unreact']);
@@ -342,11 +342,11 @@ Route::middleware('profile_completed')->group(function (): void {
         // Public Reader Endpoints & Interactions
         Route::get('feed', [PublicationController::class, 'feed']);
         Route::get('{id}/details', [PublicationController::class, 'show']);
-        Route::post('{id}/like', [PublicationController::class, 'toggleLike']);
+        Route::post('{id}/like', [PublicationController::class, 'toggleLike'])->middleware('setup_completed');
 
         // Author / Dashboard Management Endpoints
         Route::get('my-listings', [PublicationController::class, 'myListings']);
-        Route::post('create', [PublicationController::class, 'store']);
+        Route::post('create', [PublicationController::class, 'store'])->middleware('setup_completed');
         Route::get('{id}', [PublicationController::class, 'editData']);
         Route::match(['put', 'post'], '{id}/update', [PublicationController::class, 'update']);
         Route::match(['patch', 'post'], '{id}/status', [PublicationController::class, 'updateStatus']);
@@ -363,30 +363,30 @@ Route::middleware('profile_completed')->group(function (): void {
 
     // Industry Company Management and Interactions
     Route::prefix('industry')->group(function (): void {
-        Route::post('create', [IndustryController::class, 'store']);
+        Route::post('create', [IndustryController::class, 'store'])->middleware('setup_completed');
         Route::get('show/{industryId}', [IndustryController::class, 'show']);
         Route::post('update', [IndustryController::class, 'update']);
         Route::delete('delete', [IndustryController::class, 'deleteCompany']);
 
-        Route::post('follow/{industryId}', [IndustryController::class, 'toggleFollow']);
+        Route::post('follow/{industryId}', [IndustryController::class, 'toggleFollow'])->middleware('setup_completed');
 
         // Industry post
-        Route::post('post/create', [IndustryController::class, 'storePost']);
+        Route::post('post/create', [IndustryController::class, 'storePost'])->middleware('setup_completed');
         Route::get('post/view/{industryId}', [IndustryController::class, 'indexPost']);
         Route::get('post/recent', [IndustryController::class, 'latestPosts']);
         Route::post('post/update/{postId}', [IndustryController::class, 'updatePost']);
         Route::delete('post/delete/{postId}', [IndustryController::class, 'deletePost']);
 
-        Route::post('post/like/{postId}', [IndustryController::class, 'togglePostLike']);
+        Route::post('post/like/{postId}', [IndustryController::class, 'togglePostLike'])->middleware('setup_completed');
         Route::get('post/likes/{postId}', [IndustryController::class, 'likeList']);
 
-        Route::post('post/comment/{postId}', [IndustryController::class, 'storeComment']);
+        Route::post('post/comment/{postId}', [IndustryController::class, 'storeComment'])->middleware('setup_completed');
         Route::get('post/comments/{postId}', [IndustryController::class, 'commentList']);
 
         Route::post('post/comment/like/{commentId}', [IndustryController::class, 'toggleCommentLike']);
         Route::get('post/comment/likes/{commentId}', [IndustryController::class, 'commentLikeList']);
 
-        Route::post('post/comment/reply/{commentId}', [IndustryController::class, 'replyComment']);
+        Route::post('post/comment/reply/{commentId}', [IndustryController::class, 'replyComment'])->middleware('setup_completed');
         Route::get('post/comment/replies/{commentId}', [IndustryController::class, 'replyList']);
 
         Route::post('post/comment/reply/like/{replyId}', [IndustryController::class, 'toggleReplyLike']);

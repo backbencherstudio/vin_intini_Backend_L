@@ -227,11 +227,29 @@ class AdminAuthTest extends TestCase
             'username' => 'studentviewer',
             'password' => bcrypt('password123'),
             'is_verified' => true,
+            'profile_image' => 'profile_photos/test.jpg',
         ]);
         $user->assignRole('user');
         \App\Models\UserProfile::create([
             'user_id' => $user->id,
             'privacy_profile_visibility' => 'everyone',
+            'interests' => ['Neuroscience'],
+            'about' => 'Student bio',
+            'setup_education_completed' => true,
+            'setup_alerts_completed' => true,
+        ]);
+        $institution = \App\Models\Institution::firstOrCreate(
+            ['name' => 'Test University'],
+            ['type' => 'University', 'country' => 'Bangladesh', 'is_verified' => true],
+        );
+        \App\Models\Education::create([
+            'user_id' => $user->id,
+            'institution_id' => $institution->id,
+            'degree' => "Bachelor's Degree",
+            'field_study' => 'Neuroscience',
+            'start_month' => 'January',
+            'start_year' => '2020',
+            'is_current' => true,
         ]);
 
         // 1. Regular user trying to view admin profile by ID

@@ -3,9 +3,11 @@
 namespace Tests\Feature\Api;
 
 use App\Models\Conversation;
+use App\Models\Education;
 use App\Models\Industry;
 use App\Models\IndustryConversation;
 use App\Models\IndustryMessage;
+use App\Models\Institution;
 use App\Models\User;
 use App\Models\UserProfile;
 use Illuminate\Foundation\Testing\DatabaseTransactions;
@@ -28,9 +30,29 @@ class IndustryConversationMessageTest extends TestCase
 
         $user = User::factory()->create([
             'is_verified' => true,
+            'profile_image' => 'profile_photos/test.jpg',
         ]);
         $user->assignRole($role);
-        UserProfile::create(['user_id' => $user->id]);
+        UserProfile::create([
+            'user_id' => $user->id,
+            'interests' => ['Neuroscience'],
+            'about' => 'Test bio',
+            'setup_education_completed' => true,
+            'setup_alerts_completed' => true,
+        ]);
+        $institution = Institution::firstOrCreate(
+            ['name' => 'Test University'],
+            ['type' => 'University', 'country' => 'Bangladesh', 'is_verified' => true],
+        );
+        Education::create([
+            'user_id' => $user->id,
+            'institution_id' => $institution->id,
+            'degree' => "Bachelor's Degree",
+            'field_study' => 'Neuroscience',
+            'start_month' => 'January',
+            'start_year' => '2020',
+            'is_current' => true,
+        ]);
 
         return $user;
     }

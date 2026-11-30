@@ -14,6 +14,7 @@ use App\Notifications\RegisterOtpNotification;
 use App\Services\Auth\ChallengeService;
 use App\Services\Auth\RefreshTokenService;
 use App\Services\Auth\SessionIssuanceService;
+use App\Services\Profile\ProfileSetupChecklistService;
 use App\Services\Security\SecurityAuditService;
 use Illuminate\Auth\Events\Login;
 use Illuminate\Http\JsonResponse;
@@ -34,6 +35,7 @@ class AuthController extends Controller
         protected ChallengeService $challengeService,
         protected RefreshTokenService $refreshTokenService,
         protected SecurityAuditService $auditService,
+        protected ProfileSetupChecklistService $setupChecklistService,
     ) {}
 
     public function login(Request $request)
@@ -243,6 +245,7 @@ class AuthController extends Controller
         return response()->json([
             'success' => true,
             'is_onboarding' => (bool) $user->profile,
+            'setup_checklist' => $this->setupChecklistService->resolveForUser($user),
             'user' => [
                 'id' => $user->id,
                 'username' => $user->username,

@@ -3,8 +3,10 @@
 namespace Tests\Feature\Api;
 
 use App\Models\Connection;
+use App\Models\Education;
 use App\Models\Group;
 use App\Models\GroupInvitation;
+use App\Models\Institution;
 use App\Models\User;
 use App\Models\UserProfile;
 use App\Notifications\GroupInvitationAcceptedNotification;
@@ -36,23 +38,62 @@ class GroupInvitationNotificationFlowTest extends TestCase
             'guard_name' => 'api',
         ]);
 
+        $institution = Institution::firstOrCreate(
+            ['name' => 'Test University'],
+            ['type' => 'University', 'country' => 'Bangladesh', 'is_verified' => true],
+        );
+
         $this->inviter = User::factory()->create([
             'is_verified' => true,
             'first_name' => 'John',
             'last_name' => 'Doe',
             'username' => 'johndoe',
+            'profile_image' => 'profile_photos/inviter.jpg',
         ]);
         $this->inviter->assignRole($role);
-        UserProfile::create(['user_id' => $this->inviter->id, 'country' => 'Bangladesh']);
+        UserProfile::create([
+            'user_id' => $this->inviter->id,
+            'country' => 'Bangladesh',
+            'interests' => ['Neuroscience'],
+            'about' => 'Inviter bio',
+            'setup_education_completed' => true,
+            'setup_alerts_completed' => true,
+        ]);
+        Education::create([
+            'user_id' => $this->inviter->id,
+            'institution_id' => $institution->id,
+            'degree' => 'PhD',
+            'field_study' => 'Neuroscience',
+            'start_month' => 'January',
+            'start_year' => '2020',
+            'is_current' => true,
+        ]);
 
         $this->invitee = User::factory()->create([
             'is_verified' => true,
             'first_name' => 'Jane',
             'last_name' => 'Smith',
             'username' => 'janesmith',
+            'profile_image' => 'profile_photos/invitee.jpg',
         ]);
         $this->invitee->assignRole($role);
-        UserProfile::create(['user_id' => $this->invitee->id, 'country' => 'Bangladesh']);
+        UserProfile::create([
+            'user_id' => $this->invitee->id,
+            'country' => 'Bangladesh',
+            'interests' => ['Psychology'],
+            'about' => 'Invitee bio',
+            'setup_education_completed' => true,
+            'setup_alerts_completed' => true,
+        ]);
+        Education::create([
+            'user_id' => $this->invitee->id,
+            'institution_id' => $institution->id,
+            'degree' => "Master's Degree",
+            'field_study' => 'Psychology',
+            'start_month' => 'January',
+            'start_year' => '2021',
+            'is_current' => true,
+        ]);
 
         Connection::create([
             'sender_id' => $this->inviter->id,

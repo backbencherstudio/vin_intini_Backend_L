@@ -2,6 +2,7 @@
 
 use App\Http\Middleware\CheckActiveSession;
 use App\Http\Middleware\EnsureProfileCompleted;
+use App\Http\Middleware\EnsureSetupChecklistCompleted;
 use App\Http\Middleware\EnsureTrustedSession;
 use App\Http\Middleware\EnsureVerifiedUser;
 use App\Http\Middleware\SecurityHeaders;
@@ -45,6 +46,7 @@ return Application::configure(basePath: dirname(__DIR__))
             'permission' => PermissionMiddleware::class,
             'role_or_permission' => RoleOrPermissionMiddleware::class,
             'profile_completed' => EnsureProfileCompleted::class,
+            'setup_completed' => EnsureSetupChecklistCompleted::class,
             'verified_user' => EnsureVerifiedUser::class,
             'active_session' => CheckActiveSession::class,
             'trusted_session' => EnsureTrustedSession::class,

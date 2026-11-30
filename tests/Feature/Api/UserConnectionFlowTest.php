@@ -5,6 +5,8 @@ namespace Tests\Feature\Api;
 use App\Events\ConnectionRemoved;
 use App\Models\Connection;
 use App\Models\Conversation;
+use App\Models\Education;
+use App\Models\Institution;
 use App\Models\Plan;
 use App\Models\Subscription;
 use App\Models\User;
@@ -1028,11 +1030,29 @@ class UserConnectionFlowTest extends TestCase
             'first_name' => $firstName ?? fake()->firstName(),
             'last_name' => $lastName ?? fake()->lastName(),
             'title' => fake()->jobTitle(),
+            'profile_image' => 'profile_photos/test.jpg',
         ]);
 
         $user->assignRole($role);
         UserProfile::create([
             'user_id' => $user->id,
+            'interests' => ['Neuroscience'],
+            'about' => 'Test bio',
+            'setup_education_completed' => true,
+            'setup_alerts_completed' => true,
+        ]);
+        $institution = Institution::firstOrCreate(
+            ['name' => 'Test University'],
+            ['type' => 'University', 'country' => 'Bangladesh', 'is_verified' => true],
+        );
+        Education::create([
+            'user_id' => $user->id,
+            'institution_id' => $institution->id,
+            'degree' => "Bachelor's Degree",
+            'field_study' => 'Neuroscience',
+            'start_month' => 'January',
+            'start_year' => '2020',
+            'is_current' => true,
         ]);
 
         return $user;

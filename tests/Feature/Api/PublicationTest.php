@@ -3,7 +3,9 @@
 namespace Tests\Feature\Api;
 
 use App\Enums\PlanType;
+use App\Models\Education;
 use App\Models\Industry;
+use App\Models\Institution;
 use App\Models\Plan;
 use App\Models\Publication;
 use App\Models\Subscription;
@@ -38,9 +40,29 @@ class PublicationTest extends TestCase
         Role::firstOrCreate(['name' => 'admin', 'guard_name' => 'api']);
 
         // Pro Industry User & Company
-        $this->industryUser = User::factory()->create();
+        $institution = Institution::firstOrCreate(
+            ['name' => 'Test University'],
+            ['type' => 'University', 'country' => 'Bangladesh', 'is_verified' => true],
+        );
+
+        $this->industryUser = User::factory()->create(['profile_image' => 'profile_photos/test.jpg']);
         $this->industryUser->assignRole('user');
-        UserProfile::create(['user_id' => $this->industryUser->id]);
+        UserProfile::create([
+            'user_id' => $this->industryUser->id,
+            'interests' => ['Neuroscience'],
+            'about' => 'Industry bio',
+            'setup_education_completed' => true,
+            'setup_alerts_completed' => true,
+        ]);
+        Education::create([
+            'user_id' => $this->industryUser->id,
+            'institution_id' => $institution->id,
+            'degree' => 'PhD',
+            'field_study' => 'Neuroscience',
+            'start_month' => 'January',
+            'start_year' => '2018',
+            'is_current' => true,
+        ]);
 
         $this->industry = Industry::create([
             'created_by' => $this->industryUser->id,
@@ -68,9 +90,24 @@ class PublicationTest extends TestCase
         ]);
 
         // Premium User (Individual Scholar / Freelance Researcher)
-        $this->premiumUser = User::factory()->create();
+        $this->premiumUser = User::factory()->create(['profile_image' => 'profile_photos/test.jpg']);
         $this->premiumUser->assignRole('user');
-        UserProfile::create(['user_id' => $this->premiumUser->id]);
+        UserProfile::create([
+            'user_id' => $this->premiumUser->id,
+            'interests' => ['Psychology'],
+            'about' => 'Scholar bio',
+            'setup_education_completed' => true,
+            'setup_alerts_completed' => true,
+        ]);
+        Education::create([
+            'user_id' => $this->premiumUser->id,
+            'institution_id' => $institution->id,
+            'degree' => 'PhD',
+            'field_study' => 'Psychology',
+            'start_month' => 'January',
+            'start_year' => '2018',
+            'is_current' => true,
+        ]);
 
         $premiumPlan = Plan::create([
             'name' => 'Premium Pro User Plan',
@@ -92,9 +129,28 @@ class PublicationTest extends TestCase
 
     public function test_user_without_subscription_cannot_create_publication(): void
     {
-        $unsubscribedUser = User::factory()->create();
+        $institution = Institution::firstOrCreate(
+            ['name' => 'Test University'],
+            ['type' => 'University', 'country' => 'Bangladesh', 'is_verified' => true],
+        );
+        $unsubscribedUser = User::factory()->create(['profile_image' => 'profile_photos/test.jpg']);
         $unsubscribedUser->assignRole('user');
-        UserProfile::create(['user_id' => $unsubscribedUser->id]);
+        UserProfile::create([
+            'user_id' => $unsubscribedUser->id,
+            'interests' => ['Neuroscience'],
+            'about' => 'User bio',
+            'setup_education_completed' => true,
+            'setup_alerts_completed' => true,
+        ]);
+        Education::create([
+            'user_id' => $unsubscribedUser->id,
+            'institution_id' => $institution->id,
+            'degree' => 'MD',
+            'field_study' => 'Neuroscience',
+            'start_month' => 'January',
+            'start_year' => '2020',
+            'is_current' => true,
+        ]);
 
         $response = $this->actingAs($unsubscribedUser, 'api')->postJson('/api/publications/create', [
             'network_type' => 'neuroscience',

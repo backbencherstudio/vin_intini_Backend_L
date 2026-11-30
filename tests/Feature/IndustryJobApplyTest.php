@@ -3,9 +3,11 @@
 namespace Tests\Feature;
 
 use App\Enums\IndustryJobPostStatus;
+use App\Models\Education;
 use App\Models\Industry;
 use App\Models\IndustryJobApplication;
 use App\Models\IndustryJobPost;
+use App\Models\Institution;
 use App\Models\Plan;
 use App\Models\Skill;
 use App\Models\State;
@@ -45,11 +47,29 @@ class IndustryJobApplyTest extends TestCase
             'email' => 'ashik@example.com',
             'mobile' => '+8801234567890',
             'is_verified' => true,
+            'profile_image' => 'profile_photos/test.jpg',
         ]);
         $user->assignRole($role);
 
         UserProfile::create([
             'user_id' => $user->id,
+            'interests' => ['Neuroscience'],
+            'about' => 'Test bio',
+            'setup_education_completed' => true,
+            'setup_alerts_completed' => true,
+        ]);
+        $institution = Institution::firstOrCreate(
+            ['name' => 'Test University'],
+            ['type' => 'University', 'country' => 'Bangladesh', 'is_verified' => true],
+        );
+        Education::create([
+            'user_id' => $user->id,
+            'institution_id' => $institution->id,
+            'degree' => "Bachelor's Degree",
+            'field_study' => 'Neuroscience',
+            'start_month' => 'January',
+            'start_year' => '2020',
+            'is_current' => true,
         ]);
 
         $plan = Plan::create([

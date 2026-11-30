@@ -624,5 +624,30 @@ class UserProfileSkillTest extends TestCase
             ->assertOk()
             ->assertJsonPath('data.setup_checklist.completed_count', 4)
             ->assertJsonPath('data.setup_checklist.is_completed', true);
+
+        // 6. Incomplete user receives 403 PROFILE_SETUP_INCOMPLETE on gated actions, and /api/me exposes setup_checklist.
+        $gatedUser = User::factory()->create([
+            'is_verified' => true,
+            'profile_image' => null,
+        ]);
+        $gatedUser->assignRole($role);
+        UserProfile::create([
+            'user_id' => $gatedUser->id,
+            'country' => 'Bangladesh',
+            'setup_education_completed' => false,
+            'setup_alerts_completed' => false,
+        ]);
+
+        $this->actingAs($gatedUser, 'api')->getJson('/api/me')
+            ->assertOk()
+            ->assertJsonPath('setup_checklist.is_completed', false)
+            ->assertJsonPath('setup_checklist.completed_count', 0);
+
+        $this->actingAs($gatedUser, 'api')->postJson('/api/posts', [
+            'description' => 'Should be gated',
+        ])
+            ->assertForbidden()
+            ->assertJsonPath('code', 'PROFILE_SETUP_INCOMPLETE')
+            ->assertJsonPath('setup_checklist.is_completed', false);
     }
 }
