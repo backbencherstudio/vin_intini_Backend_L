@@ -6,6 +6,7 @@ use App\Http\Controllers\Controller;
 use App\Models\Connection;
 use App\Models\Education;
 use App\Models\Experience;
+use App\Models\Industry;
 use App\Models\Institution;
 use App\Models\LoginActivity;
 use App\Models\Skill;
@@ -67,6 +68,7 @@ class UserProfileController extends Controller
                 'profession' => $user->profile?->profession ?? [],
                 'interests' => $user->profile?->interests ?? [],
                 'followed_industries' => $this->formatFollowedIndustries($user, $user),
+                'suggested_industries' => $this->formatSuggestedIndustries($user),
                 'notify_jobs' => (bool) ($user->profile?->notify_jobs ?? true),
                 'notify_publications' => (bool) ($user->profile?->notify_publications ?? true),
                 'notify_residency' => (bool) ($user->profile?->notify_residency ?? true),
@@ -912,15 +914,52 @@ class UserProfileController extends Controller
             ->withCount('followers')
             ->orderByDesc('industry_follows.created_at')
             ->get()
-            ->map(fn ($industry): array => [
-                'id' => $industry->id,
-                'name' => $industry->name,
-                'logo' => $industry->logo,
-                'category' => $industry->category?->name,
-                'followers_count' => (int) ($industry->followers_count ?? 0),
-                'is_following' => isset($viewerFollowedIds[$industry->id]),
-            ])
+            ->map(fn (Industry $industry): array => $this->formatIndustrySummary(
+                $industry,
+                isset($viewerFollowedIds[$industry->id]),
+            ))
             ->values()
             ->all();
+    }
+
+    /**
+     * Suggest active industries not yet followed by the user for inline discovery on their profile.
+     *
+     * @return array<int, array<string, mixed>>
+     */
+    private function formatSuggestedIndustries(User $user): array
+    {
+        $followedIds = $user->followedIndustries()->pluck('industries.id')->all();
+
+        return Industry::query()
+            ->when($followedIds !== [], fn ($q) => $q->whereNotIn('id', $followedIds))
+            ->where(function ($q): void {
+                $q->whereIn('status', ['active', 'approved'])->orWhereNull('status');
+            })
+            ->whereHas('creator', fn ($q) => $q->where('is_suspended', false)->whereNull('deleted_at'))
+            ->with('category:id,name')
+            ->withCount('followers')
+            ->orderByDesc('followers_count')
+            ->orderByDesc('id')
+            ->limit(6)
+            ->get()
+            ->map(fn (Industry $industry): array => $this->formatIndustrySummary($industry, false))
+            ->values()
+            ->all();
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function formatIndustrySummary(Industry $industry, bool $isFollowing): array
+    {
+        return [
+            'id' => $industry->id,
+            'name' => $industry->name,
+            'logo' => $industry->logo,
+            'category' => $industry->category?->name,
+            'followers_count' => (int) ($industry->followers_count ?? 0),
+            'is_following' => $isFollowing,
+        ];
     }
 }
