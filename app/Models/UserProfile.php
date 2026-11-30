@@ -29,6 +29,8 @@ class UserProfile extends Model
         'notify_publications',
         'notify_residency',
         'notify_offers',
+        'setup_education_completed',
+        'setup_alerts_completed',
 
         'privacy_profile_activity',
         'privacy_profile_visibility',
@@ -43,6 +45,8 @@ class UserProfile extends Model
         'notify_publications' => 'boolean',
         'notify_residency' => 'boolean',
         'notify_offers' => 'boolean',
+        'setup_education_completed' => 'boolean',
+        'setup_alerts_completed' => 'boolean',
     ];
 
     public function user(): BelongsTo

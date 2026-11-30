@@ -70,6 +70,7 @@ class UserProfileController extends Controller
                 'notify_publications' => (bool) ($user->profile?->notify_publications ?? true),
                 'notify_residency' => (bool) ($user->profile?->notify_residency ?? true),
                 'notify_offers' => (bool) ($user->profile?->notify_offers ?? true),
+                'setup_checklist' => $this->resolveSetupChecklist($user),
                 'groups_count' => $user->groups()->count(),
                 'total_connections' => $totalConnections,
 
@@ -454,6 +455,11 @@ class UserProfileController extends Controller
             'username' => $user->username,
         ]);
 
+        $existingProfile = $user->profile;
+        $institutionName = trim((string) ($validated['institution'] ?? ''));
+        $degree = trim((string) ($validated['highest_degree'] ?? ''));
+        $hasOnboardingEducation = $institutionName !== '' && $degree !== '';
+
         $user->profile()->updateOrCreate(
             ['user_id' => $user->id],
             [
@@ -475,6 +481,12 @@ class UserProfileController extends Controller
                 'notify_publications' => is_null($request->input('notify_publications')) ? true : $request->boolean('notify_publications'),
                 'notify_residency' => is_null($request->input('notify_residency')) ? true : $request->boolean('notify_residency'),
                 'notify_offers' => is_null($request->input('notify_offers')) ? true : $request->boolean('notify_offers'),
+                'setup_education_completed' => $hasOnboardingEducation
+                    ? true
+                    : (bool) ($existingProfile?->setup_education_completed ?? false),
+                'setup_alerts_completed' => $hasOnboardingEducation
+                    ? true
+                    : (bool) ($existingProfile?->setup_alerts_completed ?? false),
             ]
         );
 
@@ -482,10 +494,7 @@ class UserProfileController extends Controller
             $user->groups()->syncWithoutDetaching($request->group_ids);
         }
 
-        $institutionName = trim((string) ($validated['institution'] ?? ''));
-        $degree = trim((string) ($validated['highest_degree'] ?? ''));
-
-        if ($institutionName !== '' && $degree !== '') {
+        if ($hasOnboardingEducation) {
             $institution = Institution::findOrCreateFromUserInput($institutionName);
 
             $isCurrent = $request->boolean('is_current');
@@ -622,6 +631,11 @@ class UserProfileController extends Controller
                 $request,
                 $validated['current_institute_id']
             );
+        }
+
+        $notificationKeys = ['notify_jobs', 'notify_publications', 'notify_residency', 'notify_offers'];
+        if (array_intersect($notificationKeys, array_keys($validated)) !== []) {
+            $profileData['setup_alerts_completed'] = true;
         }
 
         if (! empty($profileData)) {
@@ -870,6 +884,48 @@ class UserProfileController extends Controller
         return [
             'count' => count($mutualIds),
             'preview' => $previewUsers,
+        ];
+    }
+
+    /**
+     * Derive the profile setup checklist completion state from persisted database records.
+     *
+     * @return array<string, int|bool>
+     */
+    private function resolveSetupChecklist(User $user): array
+    {
+        $interests = array_values(array_filter(
+            $user->profile?->interests ?? [],
+            static fn ($item): bool => filled($item),
+        ));
+
+        $hasEducation = (bool) ($user->profile?->setup_education_completed ?? false)
+            && $user->educations->isNotEmpty();
+        $hasInterests = count($interests) > 0;
+        $hasPhoto = filled($user->profile_image);
+        $hasBio = trim((string) ($user->profile?->about ?? '')) !== '';
+        $hasProfileEssentials = $hasPhoto && $hasBio;
+        $hasAlertsReviewed = (bool) ($user->profile?->setup_alerts_completed ?? false);
+
+        $totalSteps = 4;
+        $completedCount = count(array_filter([
+            $hasEducation,
+            $hasInterests,
+            $hasProfileEssentials,
+            $hasAlertsReviewed,
+        ]));
+
+        return [
+            'has_education' => $hasEducation,
+            'has_interests' => $hasInterests,
+            'has_photo' => $hasPhoto,
+            'has_bio' => $hasBio,
+            'has_profile_essentials' => $hasProfileEssentials,
+            'has_alerts_reviewed' => $hasAlertsReviewed,
+            'completed_count' => $completedCount,
+            'total_steps' => $totalSteps,
+            'progress_percent' => (int) round(($completedCount / $totalSteps) * 100),
+            'is_completed' => $completedCount === $totalSteps,
         ];
     }
 

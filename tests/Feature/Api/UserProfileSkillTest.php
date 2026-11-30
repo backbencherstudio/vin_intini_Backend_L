@@ -508,4 +508,121 @@ class UserProfileSkillTest extends TestCase
             ->assertJsonPath('data.mutual_connections.count', 1)
             ->assertJsonPath('data.mutual_connections.preview.0.full_name', 'Md Sharif');
     }
+
+    public function test_setup_checklist_reflects_database_state_for_new_and_completed_profiles(): void
+    {
+        app(PermissionRegistrar::class)->forgetCachedPermissions();
+        Storage::fake('public');
+
+        $role = Role::create([
+            'name' => 'user',
+            'guard_name' => 'api',
+        ]);
+
+        // 1. New user via 2-step onboarding starts incomplete (0/4).
+        $newUser = User::factory()->create([
+            'is_verified' => true,
+            'profile_image' => null,
+        ]);
+        $newUser->assignRole($role);
+
+        $this->actingAs($newUser, 'api')->postJson('/api/setup-profile', [
+            'first_name' => 'Nadia',
+            'last_name' => 'Karim',
+            'title' => 'Graduate Student',
+            'country' => 'Bangladesh',
+            'profession' => 'Student',
+            'notify_jobs' => true,
+            'notify_publications' => true,
+            'notify_residency' => true,
+            'notify_offers' => true,
+        ])->assertOk();
+
+        $this->actingAs($newUser, 'api')->getJson('/api/profile')
+            ->assertOk()
+            ->assertJsonPath('data.setup_checklist.has_education', false)
+            ->assertJsonPath('data.setup_checklist.has_interests', false)
+            ->assertJsonPath('data.setup_checklist.has_profile_essentials', false)
+            ->assertJsonPath('data.setup_checklist.has_alerts_reviewed', false)
+            ->assertJsonPath('data.setup_checklist.completed_count', 0)
+            ->assertJsonPath('data.setup_checklist.is_completed', false);
+
+        // 2. Adding education outside Setup checklist does NOT satisfy setup_education_completed.
+        $this->actingAs($newUser, 'api')->postJson('/api/education/add', [
+            'institution' => 'Dhaka University',
+            'degree' => "Bachelor's Degree",
+            'field_study' => 'Psychology',
+            'start_month' => 'January',
+            'start_year' => 2020,
+            'end_month' => 'December',
+            'end_year' => 2024,
+            'is_current' => false,
+        ])->assertCreated();
+
+        $this->actingAs($newUser, 'api')->getJson('/api/profile')
+            ->assertOk()
+            ->assertJsonPath('data.setup_checklist.has_education', false)
+            ->assertJsonPath('data.setup_checklist.completed_count', 0);
+
+        // 3. Adding education from Setup checklist sets setup_education_completed = true in DB.
+        $this->actingAs($newUser, 'api')->postJson('/api/education/add', [
+            'institution' => 'Harvard University',
+            'degree' => "Master's Degree",
+            'field_study' => 'Clinical Psychology',
+            'start_month' => 'September',
+            'start_year' => 2024,
+            'is_current' => true,
+            'from_setup' => true,
+        ])->assertCreated();
+
+        // 4. Completing interests, bio, photo, and alerts reaches 4/4 in DB.
+        $this->actingAs($newUser, 'api')->putJson('/api/profile/update', [
+            'interests' => ['Neuroscience'],
+            'about' => 'Brain health researcher.',
+            'notify_jobs' => false,
+        ])->assertOk();
+
+        $this->actingAs($newUser, 'api')->post('/api/profile/images', [
+            'profile_image' => UploadedFile::fake()->image('avatar.png', 120, 120),
+        ])->assertOk();
+
+        $this->actingAs($newUser->fresh(), 'api')->getJson('/api/profile')
+            ->assertOk()
+            ->assertJsonPath('data.setup_checklist.has_education', true)
+            ->assertJsonPath('data.setup_checklist.has_interests', true)
+            ->assertJsonPath('data.setup_checklist.has_profile_essentials', true)
+            ->assertJsonPath('data.setup_checklist.has_alerts_reviewed', true)
+            ->assertJsonPath('data.setup_checklist.completed_count', 4)
+            ->assertJsonPath('data.setup_checklist.is_completed', true);
+
+        // 5. Legacy/already-completed user with DB records does not see setup checklist.
+        $legacyUser = User::factory()->create([
+            'is_verified' => true,
+            'profile_image' => 'profile_photos/legacy.jpg',
+        ]);
+        $legacyUser->assignRole($role);
+
+        $this->actingAs($legacyUser, 'api')->postJson('/api/setup-profile', [
+            'first_name' => 'Legacy',
+            'last_name' => 'User',
+            'title' => 'Neurologist',
+            'country' => 'United States',
+            'profession' => 'Clinical Professional',
+            'highest_degree' => 'MD',
+            'field_study' => 'Neurology',
+            'institution' => 'Johns Hopkins University',
+            'start_month' => 'January',
+            'start_year' => 2015,
+            'end_month' => 'December',
+            'end_year' => 2019,
+            'is_current' => false,
+            'interests' => 'Neurology',
+            'about' => 'Completed legacy onboarding.',
+        ])->assertOk();
+
+        $this->actingAs($legacyUser, 'api')->getJson('/api/profile')
+            ->assertOk()
+            ->assertJsonPath('data.setup_checklist.completed_count', 4)
+            ->assertJsonPath('data.setup_checklist.is_completed', true);
+    }
 }

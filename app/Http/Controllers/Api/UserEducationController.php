@@ -206,6 +206,7 @@ class UserEducationController extends Controller
             'activities' => 'nullable|string',
             'skills' => 'nullable|array|max:5',
             'skills.*' => 'string|distinct',
+            'from_setup' => 'nullable|boolean',
         ]);
 
         $startDate = Carbon::parse($validated['start_month'].' '.$validated['start_year'])->startOfMonth();
@@ -239,6 +240,8 @@ class UserEducationController extends Controller
             'is_current' => $isCurrent,
             'skills_id' => $skillIds,
         ]);
+
+        $this->markSetupEducationCompleted($request->user(), $request->boolean('from_setup'));
 
         return response()->json([
             'status' => 'success',
@@ -339,6 +342,7 @@ class UserEducationController extends Controller
             'activities' => 'nullable|string',
             'skills' => 'nullable|array|max:10',
             'skills.*' => 'string|distinct',
+            'from_setup' => 'nullable|boolean',
         ]);
 
         $updateData = $request->only([
@@ -395,6 +399,8 @@ class UserEducationController extends Controller
         }
 
         $education->update($updateData);
+
+        $this->markSetupEducationCompleted($request->user(), $request->boolean('from_setup'));
 
         return response()->json([
             'status' => 'success',
@@ -476,5 +482,20 @@ class UserEducationController extends Controller
         }
 
         return $skillIds;
+    }
+
+    /**
+     * Mark the profile setup education step complete when saved via the setup checklist flow.
+     */
+    private function markSetupEducationCompleted(User $user, bool $fromSetup): void
+    {
+        if (! $fromSetup) {
+            return;
+        }
+
+        $profile = $user->profile()->firstOrCreate(['user_id' => $user->id]);
+        if (! $profile->setup_education_completed) {
+            $profile->update(['setup_education_completed' => true]);
+        }
     }
 }
