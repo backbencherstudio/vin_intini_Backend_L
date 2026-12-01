@@ -67,9 +67,9 @@ class Conversation extends Model
         return $currentUserId === $this->user_id_1 ? $this->user2 : $this->user1;
     }
 
-    public function unreadCountFor(int $userId): int
+    public function unreadCountFor(int $userId, bool $includeArchived = false): int
     {
-        if ($this->isArchivedFor($userId)) {
+        if (! $includeArchived && $this->isArchivedFor($userId)) {
             return 0;
         }
 
@@ -298,12 +298,18 @@ class Conversation extends Model
      *
      * @return array<int, int>
      */
-    public static function unreadCountsFor(int $userId): array
+    public static function unreadCountsFor(int $userId, bool $includeArchived = false): array
     {
         return DB::table('messages')
             ->join('conversations', 'messages.conversation_id', '=', 'conversations.id')
             ->whereNull('messages.deleted_at')
-            ->whereIn('messages.conversation_id', static::forUser($userId)->notDeletedFor($userId)->notArchivedFor($userId)->select('conversations.id'))
+            ->whereIn(
+                'messages.conversation_id',
+                static::forUser($userId)
+                    ->notDeletedFor($userId)
+                    ->when(! $includeArchived, fn (Builder $q) => $q->notArchivedFor($userId))
+                    ->select('conversations.id')
+            )
             ->where('messages.sender_id', '!=', $userId)
             ->where(function ($q) use ($userId): void {
                 $q->where(function ($q) use ($userId): void {

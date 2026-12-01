@@ -171,8 +171,8 @@ class IndustryMessageController extends Controller
         ];
 
         $unreadCount = $isIndustryOwner
-            ? $conversation->unreadCountForIndustry()
-            : $conversation->unreadCountForUser();
+            ? $conversation->unreadCountForIndustry(true)
+            : $conversation->unreadCountForUser(true);
 
         return response()->json([
             'success' => true,

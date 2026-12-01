@@ -80,9 +80,9 @@ class IndustryConversation extends Model
             );
     }
 
-    public function unreadCountForIndustry(): int
+    public function unreadCountForIndustry(bool $includeArchived = false): int
     {
-        if ($this->isArchivedForIndustry()) {
+        if (! $includeArchived && $this->isArchivedForIndustry()) {
             return 0;
         }
 
@@ -96,9 +96,9 @@ class IndustryConversation extends Model
             ->count();
     }
 
-    public function unreadCountForUser(): int
+    public function unreadCountForUser(bool $includeArchived = false): int
     {
-        if ($this->isArchivedForUser()) {
+        if (! $includeArchived && $this->isArchivedForUser()) {
             return 0;
         }
 
@@ -303,14 +303,14 @@ class IndustryConversation extends Model
     /**
      * @return array<int, int>
      */
-    public static function unreadCountsForIndustry(int $industryId): array
+    public static function unreadCountsForIndustry(int $industryId, bool $includeArchived = false): array
     {
         return DB::table('industry_messages')
             ->join('industry_conversations', 'industry_messages.industry_conversation_id', '=', 'industry_conversations.id')
             ->whereNull('industry_messages.deleted_at')
             ->where('industry_conversations.industry_id', $industryId)
             ->whereNull('industry_conversations.industry_deleted_at')
-            ->whereNull('industry_conversations.industry_archived_at')
+            ->when(! $includeArchived, fn ($q) => $q->whereNull('industry_conversations.industry_archived_at'))
             ->where('industry_messages.sender_type', '!=', 'industry')
             ->where(function ($q): void {
                 $q->where(function ($q): void {
@@ -338,14 +338,14 @@ class IndustryConversation extends Model
     /**
      * @return array<int, int>
      */
-    public static function unreadCountsForUser(int $userId): array
+    public static function unreadCountsForUser(int $userId, bool $includeArchived = false): array
     {
         return DB::table('industry_messages')
             ->join('industry_conversations', 'industry_messages.industry_conversation_id', '=', 'industry_conversations.id')
             ->whereNull('industry_messages.deleted_at')
             ->where('industry_conversations.user_id', $userId)
             ->whereNull('industry_conversations.user_deleted_at')
-            ->whereNull('industry_conversations.user_archived_at')
+            ->when(! $includeArchived, fn ($q) => $q->whereNull('industry_conversations.user_archived_at'))
             ->where('industry_messages.sender_type', 'industry')
             ->where(function ($q): void {
                 $q->where(function ($q): void {

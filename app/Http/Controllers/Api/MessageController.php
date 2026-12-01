@@ -129,7 +129,7 @@ class MessageController extends Controller
             ));
         }
 
-        $unreadCount = $conversation->unreadCountFor($currentUser->id);
+        $unreadCount = $conversation->unreadCountFor($currentUser->id, true);
 
         $blockedByMe = $otherUser instanceof User
             ? UserBlock::where('blocker_id', $currentUser->id)->where('blocked_id', $otherUser->id)->exists()

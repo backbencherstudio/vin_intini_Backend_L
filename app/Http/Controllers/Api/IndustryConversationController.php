@@ -52,7 +52,7 @@ class IndustryConversationController extends Controller
                 ->pluck('user_id')
                 ->all();
 
-            $unreadCounts = IndustryConversation::unreadCountsForIndustry($industry->id);
+            $unreadCounts = IndustryConversation::unreadCountsForIndustry($industry->id, $status === 'archived');
             $blockedUserIds = UserBlock::blockedUserIdsFor($currentUser->id);
 
             $data = $conversations
@@ -130,7 +130,7 @@ class IndustryConversationController extends Controller
             ->orderByDesc('updated_at')
             ->get();
 
-        $userUnreadCounts = IndustryConversation::unreadCountsForUser($currentUser->id);
+        $userUnreadCounts = IndustryConversation::unreadCountsForUser($currentUser->id, $status === 'archived');
 
         $data = $conversations
             ->map(function (IndustryConversation $conv) use ($userUnreadCounts): ?array {

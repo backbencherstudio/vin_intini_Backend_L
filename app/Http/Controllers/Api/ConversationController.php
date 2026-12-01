@@ -39,7 +39,7 @@ class ConversationController extends Controller
             ->orderByDesc('updated_at')
             ->get();
 
-        $unreadCounts = $this->loadUnreadCounts($conversations, $currentUser->id);
+        $unreadCounts = $this->loadUnreadCounts($conversations, $currentUser->id, $status === 'archived');
         $premiumUserIds = $this->loadPremiumUserIds($conversations, $currentUser->id);
         $blockedUserIds = UserBlock::blockedUserIdsFor($currentUser->id);
 
@@ -409,12 +409,12 @@ class ConversationController extends Controller
      *
      * @param  Collection  $conversations
      */
-    private function loadUnreadCounts($conversations, int $userId): array
+    private function loadUnreadCounts($conversations, int $userId, bool $includeArchived = false): array
     {
         if ($conversations->isEmpty()) {
             return [];
         }
 
-        return Conversation::unreadCountsFor($userId);
+        return Conversation::unreadCountsFor($userId, $includeArchived);
     }
 }

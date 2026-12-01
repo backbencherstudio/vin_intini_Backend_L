@@ -411,4 +411,42 @@ class MessagingSecurityAndReverbTest extends TestCase
             ->assertOk()
             ->assertJsonPath('data.total_unread_messages', 1);
     }
+
+    public function test_archived_conversations_show_row_unread_count_while_excluded_from_global_header_summary(): void
+    {
+        Notification::fake();
+
+        $alice = $this->makeUser('user', 'Alice', 'Smith');
+        $bob = $this->makeUser('user', 'Bob', 'Jones');
+        $this->connectUsers($alice, $bob);
+
+        $conv = Conversation::betweenUsers($alice->id, $bob->id);
+        $conv->archiveFor($bob->id);
+
+        $conv->messages()->create([
+            'sender_id' => $alice->id,
+            'type' => 'text',
+            'message' => 'Message inside archived chat',
+        ]);
+
+        // Archived list row exposes its own unread count for display inside the Archived tab
+        $this->actingAs($bob, 'api')
+            ->getJson('/api/conversations?status=archived')
+            ->assertOk()
+            ->assertJsonPath('data.0.id', $conv->id)
+            ->assertJsonPath('data.0.unread_count', 1);
+
+        // Opening archived thread with mark_read=0 also surfaces its unread count so UI can mark read when viewed
+        $this->actingAs($bob, 'api')
+            ->getJson("/api/conversations/{$conv->id}/messages?mark_read=0")
+            ->assertOk()
+            ->assertJsonPath('unread_count', 1);
+
+        // Global header summary remains unaffected by archived conversations
+        $this->actingAs($bob, 'api')
+            ->getJson('/api/conversations/unread-count')
+            ->assertOk()
+            ->assertJsonPath('data.unread_conversation_count', 0)
+            ->assertJsonPath('data.total_unread_messages', 0);
+    }
 }
