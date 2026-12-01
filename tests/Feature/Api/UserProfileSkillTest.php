@@ -650,4 +650,53 @@ class UserProfileSkillTest extends TestCase
             ->assertJsonPath('code', 'PROFILE_SETUP_INCOMPLETE')
             ->assertJsonPath('setup_checklist.is_completed', false);
     }
+
+    public function test_user_cannot_save_empty_interests_in_profile_update(): void
+    {
+        $role = Role::firstOrCreate(['name' => 'user', 'guard_name' => 'api']);
+        $user = User::factory()->create(['is_verified' => true]);
+        $user->assignRole($role);
+
+        UserProfile::create([
+            'user_id' => $user->id,
+            'country' => 'Bangladesh',
+            'profession' => ['Student'],
+            'interests' => ['Neuroscience'],
+        ]);
+
+        $response = $this->actingAs($user, 'api')->putJson('/api/profile/update', [
+            'interests' => [],
+        ]);
+
+        $response->assertUnprocessable()
+            ->assertJsonValidationErrors(['interests']);
+
+        $this->assertSame(['Neuroscience'], $user->profile()->first()->interests);
+    }
+
+    public function test_user_cannot_save_empty_about_in_profile_update(): void
+    {
+        $role = Role::firstOrCreate(['name' => 'user', 'guard_name' => 'api']);
+        $user = User::factory()->create(['is_verified' => true]);
+        $user->assignRole($role);
+
+        UserProfile::create([
+            'user_id' => $user->id,
+            'country' => 'Bangladesh',
+            'profession' => ['Student'],
+            'about' => 'Existing bio',
+        ]);
+
+        $this->actingAs($user, 'api')->putJson('/api/profile/update', [
+            'about' => '',
+        ])->assertUnprocessable()
+            ->assertJsonValidationErrors(['about']);
+
+        $this->actingAs($user, 'api')->putJson('/api/profile/update', [
+            'about' => '   ',
+        ])->assertUnprocessable()
+            ->assertJsonValidationErrors(['about']);
+
+        $this->assertSame('Existing bio', $user->profile()->first()->about);
+    }
 }

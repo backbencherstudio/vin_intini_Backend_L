@@ -577,8 +577,8 @@ class UserProfileController extends Controller
             'skills.*' => 'string',
             'profession' => 'sometimes|nullable|array|min:1',
             'profession.*' => 'string|max:120',
-            'interests' => 'sometimes|nullable|array',
-            'interests.*' => 'string|max:120',
+            'interests' => 'sometimes|required|array|min:1',
+            'interests.*' => 'required|string|max:120',
             'notify_jobs' => 'sometimes|boolean',
             'notify_publications' => 'sometimes|boolean',
             'notify_residency' => 'sometimes|boolean',
@@ -589,7 +589,7 @@ class UserProfileController extends Controller
                 Rule::exists('experiences', 'company_id')->where(fn ($q) => $q->where('user_id', $request->user()->id)),
             ],
             'current_institute_id' => 'nullable|integer|exists:institutions,id',
-            'about' => 'sometimes|nullable|string',
+            'about' => 'sometimes|required|string|max:2500',
         ]);
 
         $user = $request->user();
