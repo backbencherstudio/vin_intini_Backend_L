@@ -3,6 +3,7 @@
 namespace App\Http\Controllers\Api;
 
 use App\Enums\PlanType;
+use App\Events\ArchivedConversationUpdated;
 use App\Events\ConversationRead;
 use App\Events\ConversationUpdated;
 use App\Events\MessageDeleted;
@@ -454,6 +455,13 @@ class MessageController extends Controller
                 null,
                 $unreadSummary['unread_conversation_count'],
                 $unreadSummary['total_unread_messages'],
+            ));
+        } elseif ($otherUser) {
+            event(new ArchivedConversationUpdated(
+                $conversation,
+                $otherUser,
+                $conversation->unreadCountFor($otherUser->id, true),
+                null,
             ));
         }
 

@@ -4,7 +4,9 @@ declare(strict_types=1);
 
 namespace Tests\Feature\Api;
 
+use App\Events\ArchivedConversationUpdated;
 use App\Events\ConversationRead;
+use App\Events\ConversationUpdated;
 use App\Events\IndustryConversationRead;
 use App\Events\IndustryConversationUpdated;
 use App\Events\UserBlockUpdated;
@@ -448,5 +450,34 @@ class MessagingSecurityAndReverbTest extends TestCase
             ->assertOk()
             ->assertJsonPath('data.unread_conversation_count', 0)
             ->assertJsonPath('data.total_unread_messages', 0);
+    }
+
+    public function test_archived_chat_message_dispatches_quiet_archived_update_without_header_notification(): void
+    {
+        Event::fake([ArchivedConversationUpdated::class, ConversationUpdated::class]);
+        Notification::fake();
+
+        $alice = $this->makeUser('user', 'Alice', 'Smith');
+        $bob = $this->makeUser('user', 'Bob', 'Jones');
+        $this->connectUsers($alice, $bob);
+
+        $conv = Conversation::betweenUsers($alice->id, $bob->id);
+        $conv->archiveFor($bob->id);
+
+        $this->actingAs($alice, 'api')
+            ->postJson("/api/conversations/{$conv->id}/messages", [
+                'type' => 'text',
+                'message' => 'Real-time archived ping',
+            ])
+            ->assertCreated();
+
+        Event::assertDispatched(
+            ArchivedConversationUpdated::class,
+            fn (ArchivedConversationUpdated $event): bool => $event->receiver->id === $bob->id
+                && $event->conversation->id === $conv->id
+                && $event->unreadCount === 1
+                && $event->message?->message === 'Real-time archived ping'
+        );
+        Event::assertNotDispatched(ConversationUpdated::class);
     }
 }

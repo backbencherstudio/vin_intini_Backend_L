@@ -2,6 +2,7 @@
 
 namespace App\Services\Messaging;
 
+use App\Events\ArchivedConversationUpdated;
 use App\Events\ConversationUpdated;
 use App\Events\MessageSent;
 use App\Models\Conversation;
@@ -81,6 +82,13 @@ class MessageDeliveryService
                 ));
 
                 $receiver->notify(new NewMessageNotification($message));
+            } else {
+                event(new ArchivedConversationUpdated(
+                    $conversation,
+                    $receiver,
+                    $conversation->unreadCountFor($receiver->id, true),
+                    $message,
+                ));
             }
 
             return $message;

@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers\Api;
 
+use App\Events\ArchivedIndustryConversationUpdated;
 use App\Events\IndustryConversationRead;
 use App\Events\IndustryConversationUpdated;
 use App\Events\IndustryMessageDeleted;
@@ -309,6 +310,17 @@ class IndustryMessageController extends Controller
                 if ($recipient instanceof User) {
                     $recipient->notify(new NewIndustryMessageNotification($message));
                 }
+            } elseif ($recipientArchived && $receiverId > 0) {
+                $unreadCount = $isIndustryOwner
+                    ? $conversation->unreadCountForUser(true)
+                    : $conversation->unreadCountForIndustry(true);
+
+                event(new ArchivedIndustryConversationUpdated(
+                    $conversation,
+                    $receiverId,
+                    $unreadCount,
+                    $message,
+                ));
             }
         } catch (\Throwable $e) {
             if ($path && Storage::disk('public')->exists($path)) {
