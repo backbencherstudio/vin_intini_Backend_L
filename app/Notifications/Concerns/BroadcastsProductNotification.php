@@ -10,6 +10,8 @@ use Illuminate\Notifications\Messages\BroadcastMessage;
 
 trait BroadcastsProductNotification
 {
+    use ChecksBroadcastConfig;
+
     /**
      * @return array<int, string>
      */
@@ -17,7 +19,7 @@ trait BroadcastsProductNotification
     {
         $channels = ['database'];
 
-        if ($this->hasValidPusherBroadcastConfig()) {
+        if ($this->hasValidBroadcastConfig()) {
             $channels[] = 'broadcast';
         }
 
@@ -74,14 +76,6 @@ trait BroadcastsProductNotification
         return method_exists($notifiable, 'unreadNotifications')
             ? (int) $notifiable->unreadNotifications()->count()
             : 0;
-    }
-
-    private function hasValidPusherBroadcastConfig(): bool
-    {
-        return config('broadcasting.default') === 'pusher'
-            && filled(config('broadcasting.connections.pusher.app_id'))
-            && filled(config('broadcasting.connections.pusher.key'))
-            && filled(config('broadcasting.connections.pusher.secret'));
     }
 
     /**

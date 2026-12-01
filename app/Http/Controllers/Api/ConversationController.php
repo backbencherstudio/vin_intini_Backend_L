@@ -3,12 +3,16 @@
 namespace App\Http\Controllers\Api;
 
 use App\Enums\PlanType;
+use App\Events\ConversationRead;
+use App\Events\ConversationUpdated;
 use App\Http\Controllers\Controller;
 use App\Models\Connection;
 use App\Models\Conversation;
 use App\Models\Message;
 use App\Models\Subscription;
 use App\Models\User;
+use App\Models\UserBlock;
+use App\Services\Messaging\MessageSupportService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Collection;
@@ -37,9 +41,10 @@ class ConversationController extends Controller
 
         $unreadCounts = $this->loadUnreadCounts($conversations, $currentUser->id);
         $premiumUserIds = $this->loadPremiumUserIds($conversations, $currentUser->id);
+        $blockedUserIds = UserBlock::blockedUserIdsFor($currentUser->id);
 
         $data = $conversations
-            ->map(function (Conversation $conversation) use ($currentUser, $unreadCounts, $premiumUserIds): ?array {
+            ->map(function (Conversation $conversation) use ($currentUser, $unreadCounts, $premiumUserIds, $blockedUserIds): ?array {
                 $otherUser = $conversation->getOtherUser($currentUser->id);
                 $unreadCount = $unreadCounts[$conversation->id] ?? 0;
                 $lastMessage = $this->visibleLastMessageFor($conversation, $currentUser->id);
@@ -55,6 +60,7 @@ class ConversationController extends Controller
                         'name' => trim(($otherUser->first_name ?? '').' '.($otherUser->last_name ?? '')),
                         'profile_image_url' => $otherUser->profile_image_url,
                         'has_premium' => in_array($otherUser->id, $premiumUserIds),
+                        'is_blocked' => in_array($otherUser->id, $blockedUserIds, true),
                     ],
                     'last_message' => $lastMessage instanceof Message ? [
                         'id' => $lastMessage->id,
@@ -63,6 +69,8 @@ class ConversationController extends Controller
                         'file_url' => $lastMessage->file_url,
                         'file_name' => $lastMessage->file_name,
                         'sender_id' => $lastMessage->sender_id,
+                        'is_mine' => $lastMessage->sender_id === $currentUser->id,
+                        'is_seen' => $conversation->isMessageSeenByOther($lastMessage, $currentUser->id),
                         'created_at' => $lastMessage->created_at->toISOString(),
                         'created_at_diff' => $lastMessage->created_at->diffForHumans(),
                     ] : null,
@@ -106,7 +114,17 @@ class ConversationController extends Controller
 
         $currentUser = $request->user();
 
-        $conversation->markAsReadFor($currentUser->id);
+        $lastReadMessageId = $conversation->markAsReadFor($currentUser->id);
+        if ($lastReadMessageId !== null) {
+            event(new ConversationRead(
+                $conversation->id,
+                $currentUser->id,
+                $lastReadMessageId,
+                now()->toISOString(),
+            ));
+        }
+
+        $this->broadcastUnreadSummary($conversation, $currentUser);
 
         return response()->json([
             'success' => true,
@@ -126,6 +144,7 @@ class ConversationController extends Controller
         $currentUser = $request->user();
 
         $conversation->markAsUnreadFor($currentUser->id);
+        $this->broadcastUnreadSummary($conversation, $currentUser);
 
         return response()->json([
             'success' => true,
@@ -149,6 +168,7 @@ class ConversationController extends Controller
         }
 
         $conversation->archiveFor($currentUser->id);
+        $this->broadcastUnreadSummary($conversation, $currentUser);
 
         return response()->json([
             'success' => true,
@@ -173,6 +193,7 @@ class ConversationController extends Controller
         }
 
         $conversation->unarchiveFor($currentUser->id);
+        $this->broadcastUnreadSummary($conversation, $currentUser);
 
         return response()->json([
             'success' => true,
@@ -184,7 +205,7 @@ class ConversationController extends Controller
     /**
      * Get or create a conversation with a connected user.
      */
-    public function showOrCreate(Request $request, User $user): JsonResponse
+    public function showOrCreate(Request $request, User $user, MessageSupportService $support): JsonResponse
     {
         $currentUser = $request->user();
 
@@ -198,6 +219,13 @@ class ConversationController extends Controller
 
         if ($currentUser->id === $user->id) {
             return response()->json(['success' => false, 'message' => 'Cannot start conversation with yourself.'], 422);
+        }
+
+        if ($support->isBlockedBetween($currentUser->id, $user->id)) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Messaging is unavailable because one of you has blocked the other.',
+            ], 403);
         }
 
         $connected = Connection::query()
@@ -271,11 +299,29 @@ class ConversationController extends Controller
         $currentUser = $request->user();
 
         $conversation->deleteFor($currentUser->id);
+        $this->broadcastUnreadSummary($conversation, $currentUser);
 
         return response()->json([
             'success' => true,
             'message' => 'Conversation deleted successfully.',
         ]);
+    }
+
+    /**
+     * Sync refreshed global unread counts for the acting user across open tabs.
+     */
+    private function broadcastUnreadSummary(Conversation $conversation, User $user): void
+    {
+        $unreadSummary = Conversation::unreadSummaryFor($user->id);
+
+        event(new ConversationUpdated(
+            $conversation,
+            $user,
+            $conversation->unreadCountFor($user->id),
+            null,
+            $unreadSummary['unread_conversation_count'],
+            $unreadSummary['total_unread_messages'],
+        ));
     }
 
     /**

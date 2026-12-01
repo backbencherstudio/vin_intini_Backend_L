@@ -1,0 +1,204 @@
+<?php
+
+declare(strict_types=1);
+
+namespace App\Services\Messaging;
+
+use App\Models\Subscription;
+use App\Models\UserBlock;
+use Closure;
+use Illuminate\Http\UploadedFile;
+use Illuminate\Support\Collection;
+
+class MessageSupportService
+{
+    /**
+     * Safe extensions allowed for chat file/media uploads.
+     * Scriptable/active web formats (svg, html, js, php, exe, etc.) are excluded.
+     *
+     * @var list<string>
+     */
+    private const ALLOWED_EXTENSIONS = [
+        'jpg', 'jpeg', 'png', 'gif', 'webp', 'bmp', 'heic', 'heif',
+        'mp3', 'wav', 'ogg', 'm4a', 'aac', 'webm', 'opus', '3gp',
+        'mp4', 'mov', 'avi', 'mkv',
+        'pdf', 'doc', 'docx', 'xls', 'xlsx', 'ppt', 'pptx', 'txt', 'csv', 'rtf',
+        'zip', 'rar', '7z', 'tar', 'gz',
+    ];
+
+    /**
+     * MIME types explicitly blocked even if disguised with a safe extension.
+     *
+     * @var list<string>
+     */
+    private const BLOCKED_MIMES = [
+        'image/svg+xml',
+        'text/html',
+        'application/xhtml+xml',
+        'application/javascript',
+        'text/javascript',
+        'application/x-httpd-php',
+        'application/x-php',
+        'text/x-php',
+        'application/x-msdownload',
+        'application/x-dosexec',
+        'application/x-executable',
+        'application/x-sh',
+        'text/x-shellscript',
+    ];
+
+    /**
+     * Validate an uploaded chat attachment against allowed extensions, blocked MIMEs,
+     * and active content signatures.
+     */
+    public function validateUploadedFile(mixed $file, Closure $fail): void
+    {
+        if (! $file instanceof UploadedFile) {
+            return;
+        }
+
+        $extension = strtolower($file->getClientOriginalExtension());
+        if ($extension === '' || ! in_array($extension, self::ALLOWED_EXTENSIONS, true)) {
+            $fail('This file type is not supported in messaging.');
+
+            return;
+        }
+
+        $mime = strtolower((string) ($file->getMimeType() ?: $file->getClientMimeType()));
+        if (in_array($mime, self::BLOCKED_MIMES, true)) {
+            $fail('Executable or active web files cannot be uploaded.');
+
+            return;
+        }
+
+        $realPath = $file->getRealPath();
+        if ($realPath && is_readable($realPath) && $extension !== 'txt') {
+            $head = @file_get_contents($realPath, false, null, 0, 512);
+            if (is_string($head)) {
+                $trimmed = ltrim($head);
+                if (
+                    stripos($trimmed, '<svg') === 0
+                    || stripos($trimmed, '<!doctype html') === 0
+                    || stripos($trimmed, '<html') === 0
+                    || stripos($trimmed, '<?php') === 0
+                    || preg_match('/^<\?xml[^>]*>[\s\S]*<svg/i', $trimmed) === 1
+                ) {
+                    $fail('Potentially unsafe file content is not allowed.');
+                }
+            }
+        }
+    }
+
+    public function isSingleEmoji(string $value): bool
+    {
+        return preg_match('/^(?:\p{Extended_Pictographic}(?:\p{Emoji_Modifier}|\x{FE0F}|\x{200D}\p{Extended_Pictographic}\p{Emoji_Modifier}?)*|[\x{1F1E6}-\x{1F1FF}]{2})$/u', $value) === 1;
+    }
+
+    /**
+     * Build a per-emoji reaction summary with count and users.
+     */
+    public function reactionSummary(Collection $reactions): array
+    {
+        return $reactions
+            ->groupBy('reaction')
+            ->map(fn (Collection $items, string $reaction): array => [
+                'reaction' => $reaction,
+                'count' => $items->count(),
+                'users' => $items
+                    ->map(fn ($item): array => [
+                        'id' => $item->user_id,
+                        'name' => trim(($item->user?->first_name ?? '').' '.($item->user?->last_name ?? '')),
+                    ])
+                    ->values(),
+            ])
+            ->values()
+            ->all();
+    }
+
+    public function isMediaFile(UploadedFile $file): bool
+    {
+        $mime = (string) $file->getMimeType();
+
+        return str_contains($mime, 'audio') || str_contains($mime, 'video');
+    }
+
+    /**
+     * Extract media duration using fast WAV header inspection with ffprobe fallback.
+     */
+    public function extractMediaDuration(UploadedFile $file): ?int
+    {
+        $path = $file->getRealPath();
+        if ($path && file_exists($path)) {
+            $fp = @fopen($path, 'rb');
+            if ($fp) {
+                $header = fread($fp, 12);
+                if (strlen($header) === 12 && str_starts_with($header, 'RIFF') && substr($header, 8, 4) === 'WAVE') {
+                    $byteRate = null;
+                    $dataSize = null;
+                    while (! feof($fp)) {
+                        $chunkHeader = fread($fp, 8);
+                        if (strlen($chunkHeader) < 8) {
+                            break;
+                        }
+                        $chunkId = substr($chunkHeader, 0, 4);
+                        $chunkSize = unpack('V', substr($chunkHeader, 4, 4))[1] ?? 0;
+                        if ($chunkId === 'fmt ') {
+                            $fmtData = fread($fp, $chunkSize);
+                            if (strlen($fmtData) >= 12) {
+                                $byteRate = unpack('V', substr($fmtData, 8, 4))[1] ?? null;
+                            }
+                        } elseif ($chunkId === 'data') {
+                            $dataSize = $chunkSize;
+                            break;
+                        } else {
+                            fseek($fp, $chunkSize, SEEK_CUR);
+                        }
+                    }
+                    fclose($fp);
+                    if ($byteRate && $dataSize) {
+                        return (int) round($dataSize / $byteRate);
+                    }
+                } else {
+                    fclose($fp);
+                }
+            }
+        }
+
+        if (! $path || ! function_exists('exec')) {
+            return null;
+        }
+
+        $command = sprintf(
+            'ffprobe -v error -show_entries format=duration -of default=noprint_wrappers=1:nokey=1 %s 2>&1',
+            escapeshellarg($path)
+        );
+
+        @exec($command, $output, $status);
+
+        if ($status !== 0 || ! isset($output[0]) || ! is_numeric(trim($output[0]))) {
+            return null;
+        }
+
+        return (int) round((float) trim($output[0]));
+    }
+
+    public function escapeLike(string $value): string
+    {
+        return str_replace(['\\', '%', '_'], ['\\\\', '\\%', '\\_'], $value);
+    }
+
+    public function userHasActiveSubscription(int $userId): bool
+    {
+        return Subscription::where('user_id', $userId)
+            ->whereIn('status', ['active', 'trialing'])
+            ->exists();
+    }
+
+    /**
+     * Check whether either user has blocked the other.
+     */
+    public function isBlockedBetween(int $userAId, int $userBId): bool
+    {
+        return UserBlock::isBlockedBetween($userAId, $userBId);
+    }
+}

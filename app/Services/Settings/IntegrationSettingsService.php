@@ -43,6 +43,13 @@ class IntegrationSettingsService
         'pusher_app_key' => 'broadcasting.connections.pusher.key',
         'pusher_app_secret' => 'broadcasting.connections.pusher.secret',
         'pusher_app_cluster' => 'broadcasting.connections.pusher.options.cluster',
+        'broadcast_driver' => 'broadcasting.default',
+        'reverb_app_id' => 'broadcasting.connections.reverb.app_id',
+        'reverb_app_key' => 'broadcasting.connections.reverb.key',
+        'reverb_app_secret' => 'broadcasting.connections.reverb.secret',
+        'reverb_host' => 'broadcasting.connections.reverb.options.host',
+        'reverb_port' => 'broadcasting.connections.reverb.options.port',
+        'reverb_scheme' => 'broadcasting.connections.reverb.options.scheme',
     ];
 
     /**
@@ -57,6 +64,7 @@ class IntegrationSettingsService
         'revenuecat_webhook_secret',
         'mail_password',
         'pusher_app_secret',
+        'reverb_app_secret',
     ];
 
     private const ENV_MAP = [
@@ -64,6 +72,13 @@ class IntegrationSettingsService
         'pusher_app_key' => 'PUSHER_APP_KEY',
         'pusher_app_secret' => 'PUSHER_APP_SECRET',
         'pusher_app_cluster' => 'PUSHER_APP_CLUSTER',
+        'broadcast_driver' => 'BROADCAST_CONNECTION',
+        'reverb_app_id' => 'REVERB_APP_ID',
+        'reverb_app_key' => 'REVERB_APP_KEY',
+        'reverb_app_secret' => 'REVERB_APP_SECRET',
+        'reverb_host' => 'REVERB_HOST',
+        'reverb_port' => 'REVERB_PORT',
+        'reverb_scheme' => 'REVERB_SCHEME',
         'stripe_public_key' => 'STRIPE_KEY',
     ];
 
@@ -118,7 +133,7 @@ class IntegrationSettingsService
      * null values are skipped so the config-file / .env defaults remain
      * in effect as a fallback.
      */
-    public function applyOverrides(): void
+    public function applyOverrides(bool $overrideBroadcastDriver = true): void
     {
         if (! $this->isMigrated()) {
             return;
@@ -147,8 +162,49 @@ class IntegrationSettingsService
             config()->set('broadcasting.connections.pusher.options.host', 'api-'.$settings['pusher_app_cluster'].'.pusher.com');
         }
 
-        if (! empty($settings['pusher_app_key'])) {
-            config()->set('broadcasting.default', 'pusher');
+        // Mirror Reverb connection settings into the Reverb server/app configuration.
+        $reverbAppMap = [
+            'reverb_app_id' => 'reverb.apps.apps.0.app_id',
+            'reverb_app_key' => 'reverb.apps.apps.0.key',
+            'reverb_app_secret' => 'reverb.apps.apps.0.secret',
+            'reverb_host' => 'reverb.apps.apps.0.options.host',
+            'reverb_port' => 'reverb.apps.apps.0.options.port',
+            'reverb_scheme' => 'reverb.apps.apps.0.options.scheme',
+        ];
+        foreach ($reverbAppMap as $settingKey => $configKey) {
+            if (! empty($settings[$settingKey])) {
+                config()->set($configKey, $settings[$settingKey]);
+            }
+        }
+        if (! empty($settings['reverb_host'])) {
+            config()->set('reverb.servers.reverb.hostname', $settings['reverb_host']);
+        }
+        if (! empty($settings['reverb_scheme'])) {
+            $useTls = strtolower((string) $settings['reverb_scheme']) === 'https';
+            config()->set('broadcasting.connections.reverb.options.useTLS', $useTls);
+            config()->set('reverb.apps.apps.0.options.useTLS', $useTls);
+        }
+
+        $hasReverbCreds = ! empty($settings['reverb_app_id'])
+            && ! empty($settings['reverb_app_key'])
+            && ! empty($settings['reverb_app_secret']);
+        $hasPusherCreds = ! empty($settings['pusher_app_id'])
+            && ! empty($settings['pusher_app_key'])
+            && ! empty($settings['pusher_app_secret']);
+
+        if ($overrideBroadcastDriver) {
+            $configuredDriver = strtolower(trim((string) ($settings['broadcast_driver'] ?? '')));
+            if ($configuredDriver === 'reverb' && $hasReverbCreds) {
+                config()->set('broadcasting.default', 'reverb');
+            } elseif ($configuredDriver === 'pusher' && $hasPusherCreds) {
+                config()->set('broadcasting.default', 'pusher');
+            } elseif (in_array($configuredDriver, ['log', 'null'], true)) {
+                config()->set('broadcasting.default', $configuredDriver);
+            } elseif ($hasReverbCreds) {
+                config()->set('broadcasting.default', 'reverb');
+            } elseif ($hasPusherCreds) {
+                config()->set('broadcasting.default', 'pusher');
+            }
         }
     }
 
@@ -224,6 +280,10 @@ class IntegrationSettingsService
 
     private function syncToEnv(string $key, string $value): void
     {
+        if (app()->runningUnitTests() || app()->environment('testing')) {
+            return;
+        }
+
         $envKey = self::ENV_MAP[$key] ?? null;
         if (! $envKey) {
             return;
@@ -247,11 +307,23 @@ class IntegrationSettingsService
             }
 
             $isFrontend = str_contains($path, 'frontend');
-            if ($isFrontend && ! in_array($envKey, ['PUSHER_APP_KEY', 'PUSHER_APP_CLUSTER', 'STRIPE_KEY'], true)) {
+            $frontendKeys = [
+                'PUSHER_APP_KEY',
+                'PUSHER_APP_CLUSTER',
+                'REVERB_APP_KEY',
+                'REVERB_HOST',
+                'REVERB_PORT',
+                'REVERB_SCHEME',
+                'BROADCAST_CONNECTION',
+                'STRIPE_KEY',
+            ];
+            if ($isFrontend && ! in_array($envKey, $frontendKeys, true)) {
                 continue;
             }
 
-            $targetKey = $isFrontend ? ('NEXT_PUBLIC_'.$envKey) : $envKey;
+            $targetKey = $isFrontend
+                ? ($envKey === 'BROADCAST_CONNECTION' ? 'NEXT_PUBLIC_BROADCAST_DRIVER' : 'NEXT_PUBLIC_'.$envKey)
+                : $envKey;
 
             $pattern = "/^{$targetKey}=(.*)$/m";
             if (preg_match($pattern, $content)) {
@@ -263,16 +335,23 @@ class IntegrationSettingsService
             file_put_contents($path, $content, LOCK_EX);
         }
 
-        if (str_starts_with($key, 'pusher_') && $value !== '') {
+        $driverToWrite = null;
+        if (str_starts_with($key, 'reverb_') && $value !== '') {
+            $driverToWrite = 'reverb';
+        } elseif (str_starts_with($key, 'pusher_') && $value !== '' && empty($this->all()['reverb_app_key'])) {
+            $driverToWrite = 'pusher';
+        }
+
+        if ($driverToWrite !== null) {
             $backendEnv = base_path('.env');
             if (file_exists($backendEnv) && is_writable($backendEnv)) {
                 $content = file_get_contents($backendEnv);
-                if ($content !== false && ! preg_match('/^BROADCAST_CONNECTION=pusher$/m', $content)) {
+                if ($content !== false && ! preg_match('/^BROADCAST_CONNECTION='.$driverToWrite.'$/m', $content)) {
                     $pattern = '/^BROADCAST_CONNECTION=(.*)$/m';
                     if (preg_match($pattern, $content)) {
-                        $content = preg_replace($pattern, 'BROADCAST_CONNECTION=pusher', $content);
+                        $content = preg_replace($pattern, 'BROADCAST_CONNECTION='.$driverToWrite, $content);
                     } else {
-                        $content = rtrim($content)."\nBROADCAST_CONNECTION=pusher\n";
+                        $content = rtrim($content)."\nBROADCAST_CONNECTION={$driverToWrite}\n";
                     }
                     file_put_contents($backendEnv, $content, LOCK_EX);
                 }

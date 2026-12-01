@@ -16,6 +16,8 @@ class Conversation extends Model
         'last_message_id',
         'user_1_last_read_at',
         'user_2_last_read_at',
+        'user_1_last_read_message_id',
+        'user_2_last_read_message_id',
         'user_1_archived_at',
         'user_2_archived_at',
         'user_1_deleted_at',
@@ -29,6 +31,8 @@ class Conversation extends Model
         return [
             'user_1_last_read_at' => 'datetime',
             'user_2_last_read_at' => 'datetime',
+            'user_1_last_read_message_id' => 'integer',
+            'user_2_last_read_message_id' => 'integer',
             'user_1_archived_at' => 'datetime',
             'user_2_archived_at' => 'datetime',
             'user_1_deleted_at' => 'datetime',
@@ -69,14 +73,47 @@ class Conversation extends Model
             return 0;
         }
 
+        $lastReadMessageId = $this->lastReadMessageIdFor($userId);
         $lastReadAt = $userId === $this->user_id_1
             ? $this->user_1_last_read_at
             : $this->user_2_last_read_at;
 
         return $this->visibleMessagesFor($userId)
             ->where('sender_id', '!=', $userId)
-            ->when($lastReadAt, fn ($q) => $q->where('created_at', '>', $lastReadAt))
+            ->when(
+                $lastReadMessageId !== null,
+                fn ($q) => $q->where('messages.id', '>', $lastReadMessageId),
+                fn ($q) => $q->when($lastReadAt, fn ($q) => $q->where('created_at', '>', $lastReadAt))
+            )
             ->count();
+    }
+
+    public function lastReadMessageIdFor(int $userId): ?int
+    {
+        if ($userId === $this->user_id_1) {
+            return $this->user_1_last_read_message_id;
+        }
+
+        return $userId === $this->user_id_2 ? $this->user_2_last_read_message_id : null;
+    }
+
+    public function isMessageSeenByOther(Message $message, int $viewerId): bool
+    {
+        if ($message->sender_id !== $viewerId) {
+            return false;
+        }
+
+        $otherId = $viewerId === $this->user_id_1 ? $this->user_id_2 : $this->user_id_1;
+        $otherLastReadMsgId = $this->lastReadMessageIdFor($otherId);
+        if ($otherLastReadMsgId !== null) {
+            return $message->id <= $otherLastReadMsgId;
+        }
+
+        $otherLastReadAt = $otherId === $this->user_id_1
+            ? $this->user_1_last_read_at
+            : $this->user_2_last_read_at;
+
+        return $otherLastReadAt !== null && $message->created_at !== null && $message->created_at->lte($otherLastReadAt);
     }
 
     /**
@@ -108,8 +145,10 @@ class Conversation extends Model
     {
         if ($userId === $this->user_id_1) {
             $this->user_1_last_read_at = null;
+            $this->user_1_last_read_message_id = null;
         } elseif ($userId === $this->user_id_2) {
             $this->user_2_last_read_at = null;
+            $this->user_2_last_read_message_id = null;
         }
         $this->saveWithoutTouchingTimestamps();
     }
@@ -187,14 +226,20 @@ class Conversation extends Model
         return $deletedAt !== null;
     }
 
-    public function markAsReadFor(int $userId): void
+    public function markAsReadFor(int $userId): ?int
     {
+        $latestMessageId = (int) ($this->messages()->max('id') ?? 0);
+
         if ($userId === $this->user_id_1) {
             $this->user_1_last_read_at = now();
+            $this->user_1_last_read_message_id = max((int) ($this->user_1_last_read_message_id ?? 0), $latestMessageId);
         } elseif ($userId === $this->user_id_2) {
             $this->user_2_last_read_at = now();
+            $this->user_2_last_read_message_id = max((int) ($this->user_2_last_read_message_id ?? 0), $latestMessageId);
         }
         $this->saveWithoutTouchingTimestamps();
+
+        return $latestMessageId > 0 ? $latestMessageId : null;
     }
 
     /**
@@ -265,23 +310,35 @@ class Conversation extends Model
                     $q->where('conversations.user_id_1', $userId)
                         ->where(function ($q): void {
                             $q->where(function ($q): void {
-                                $q->whereColumn('messages.created_at', '>', 'conversations.user_1_last_read_at')
-                                    ->orWhereNull('conversations.user_1_last_read_at');
-                            })->where(function ($q): void {
-                                $q->whereNull('conversations.user_1_cleared_message_id')
-                                    ->orWhereColumn('messages.id', '>', 'conversations.user_1_cleared_message_id');
+                                $q->whereNotNull('conversations.user_1_last_read_message_id')
+                                    ->whereColumn('messages.id', '>', 'conversations.user_1_last_read_message_id');
+                            })->orWhere(function ($q): void {
+                                $q->whereNull('conversations.user_1_last_read_message_id')
+                                    ->where(function ($q): void {
+                                        $q->whereColumn('messages.created_at', '>', 'conversations.user_1_last_read_at')
+                                            ->orWhereNull('conversations.user_1_last_read_at');
+                                    });
                             });
+                        })->where(function ($q): void {
+                            $q->whereNull('conversations.user_1_cleared_message_id')
+                                ->orWhereColumn('messages.id', '>', 'conversations.user_1_cleared_message_id');
                         });
                 })->orWhere(function ($q) use ($userId): void {
                     $q->where('conversations.user_id_2', $userId)
                         ->where(function ($q): void {
                             $q->where(function ($q): void {
-                                $q->whereColumn('messages.created_at', '>', 'conversations.user_2_last_read_at')
-                                    ->orWhereNull('conversations.user_2_last_read_at');
-                            })->where(function ($q): void {
-                                $q->whereNull('conversations.user_2_cleared_message_id')
-                                    ->orWhereColumn('messages.id', '>', 'conversations.user_2_cleared_message_id');
+                                $q->whereNotNull('conversations.user_2_last_read_message_id')
+                                    ->whereColumn('messages.id', '>', 'conversations.user_2_last_read_message_id');
+                            })->orWhere(function ($q): void {
+                                $q->whereNull('conversations.user_2_last_read_message_id')
+                                    ->where(function ($q): void {
+                                        $q->whereColumn('messages.created_at', '>', 'conversations.user_2_last_read_at')
+                                            ->orWhereNull('conversations.user_2_last_read_at');
+                                    });
                             });
+                        })->where(function ($q): void {
+                            $q->whereNull('conversations.user_2_cleared_message_id')
+                                ->orWhereColumn('messages.id', '>', 'conversations.user_2_cleared_message_id');
                         });
                 });
             })

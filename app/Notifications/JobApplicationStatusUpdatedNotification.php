@@ -5,6 +5,7 @@ namespace App\Notifications;
 use App\Models\IndustryJobApplication;
 use App\Models\IndustryJobPost;
 use App\Models\User;
+use App\Notifications\Concerns\ChecksBroadcastConfig;
 use Illuminate\Broadcasting\PrivateChannel;
 use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldQueue;
@@ -16,7 +17,7 @@ use NotificationChannels\Fcm\Resources\Notification as FcmNotification;
 
 class JobApplicationStatusUpdatedNotification extends Notification implements ShouldQueue
 {
-    use Queueable;
+    use ChecksBroadcastConfig, Queueable;
 
     public function __construct(
         public IndustryJobApplication $application,
@@ -29,7 +30,7 @@ class JobApplicationStatusUpdatedNotification extends Notification implements Sh
     {
         $channels = ['database'];
 
-        if ($this->hasValidPusherBroadcastConfig()) {
+        if ($this->hasValidBroadcastConfig()) {
             $channels[] = 'broadcast';
         }
 
@@ -147,13 +148,5 @@ class JobApplicationStatusUpdatedNotification extends Notification implements Sh
                 'type' => class_basename(self::class),
                 'updated_at' => now()->toIso8601String(),
             ]);
-    }
-
-    private function hasValidPusherBroadcastConfig(): bool
-    {
-        return config('broadcasting.default') === 'pusher'
-            && filled(config('broadcasting.connections.pusher.app_id'))
-            && filled(config('broadcasting.connections.pusher.key'))
-            && filled(config('broadcasting.connections.pusher.secret'));
     }
 }

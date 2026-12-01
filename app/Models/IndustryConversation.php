@@ -16,6 +16,8 @@ class IndustryConversation extends Model
         'last_message_id',
         'industry_last_read_at',
         'user_last_read_at',
+        'industry_last_read_message_id',
+        'user_last_read_message_id',
         'industry_archived_at',
         'user_archived_at',
         'industry_deleted_at',
@@ -29,6 +31,8 @@ class IndustryConversation extends Model
         return [
             'industry_last_read_at' => 'datetime',
             'user_last_read_at' => 'datetime',
+            'industry_last_read_message_id' => 'integer',
+            'user_last_read_message_id' => 'integer',
             'industry_archived_at' => 'datetime',
             'user_archived_at' => 'datetime',
             'industry_deleted_at' => 'datetime',
@@ -84,7 +88,11 @@ class IndustryConversation extends Model
 
         return $this->visibleMessagesForIndustry()
             ->where('sender_type', '!=', 'industry')
-            ->when($this->industry_last_read_at, fn ($q) => $q->where('created_at', '>', $this->industry_last_read_at))
+            ->when(
+                $this->industry_last_read_message_id !== null,
+                fn ($q) => $q->where('industry_messages.id', '>', $this->industry_last_read_message_id),
+                fn ($q) => $q->when($this->industry_last_read_at, fn ($q) => $q->where('created_at', '>', $this->industry_last_read_at))
+            )
             ->count();
     }
 
@@ -96,31 +104,70 @@ class IndustryConversation extends Model
 
         return $this->visibleMessagesForUser()
             ->where('sender_type', 'industry')
-            ->when($this->user_last_read_at, fn ($q) => $q->where('created_at', '>', $this->user_last_read_at))
+            ->when(
+                $this->user_last_read_message_id !== null,
+                fn ($q) => $q->where('industry_messages.id', '>', $this->user_last_read_message_id),
+                fn ($q) => $q->when($this->user_last_read_at, fn ($q) => $q->where('created_at', '>', $this->user_last_read_at))
+            )
             ->count();
     }
 
-    public function markAsReadForIndustry(): void
+    public function isMessageSeenByOther(IndustryMessage $message, bool $viewerIsIndustryOwner): bool
     {
-        $this->industry_last_read_at = now();
-        $this->saveWithoutTouchingTimestamps();
+        $isMine = $viewerIsIndustryOwner
+            ? $message->sender_type === 'industry'
+            : $message->sender_type === 'user';
+
+        if (! $isMine) {
+            return false;
+        }
+
+        $otherLastReadMsgId = $viewerIsIndustryOwner
+            ? $this->user_last_read_message_id
+            : $this->industry_last_read_message_id;
+
+        if ($otherLastReadMsgId !== null) {
+            return $message->id <= $otherLastReadMsgId;
+        }
+
+        $otherLastReadAt = $viewerIsIndustryOwner
+            ? $this->user_last_read_at
+            : $this->industry_last_read_at;
+
+        return $otherLastReadAt !== null && $message->created_at !== null && $message->created_at->lte($otherLastReadAt);
     }
 
-    public function markAsReadForUser(): void
+    public function markAsReadForIndustry(): ?int
     {
-        $this->user_last_read_at = now();
+        $latestMessageId = (int) ($this->messages()->max('id') ?? 0);
+        $this->industry_last_read_at = now();
+        $this->industry_last_read_message_id = max((int) ($this->industry_last_read_message_id ?? 0), $latestMessageId);
         $this->saveWithoutTouchingTimestamps();
+
+        return $latestMessageId > 0 ? $latestMessageId : null;
+    }
+
+    public function markAsReadForUser(): ?int
+    {
+        $latestMessageId = (int) ($this->messages()->max('id') ?? 0);
+        $this->user_last_read_at = now();
+        $this->user_last_read_message_id = max((int) ($this->user_last_read_message_id ?? 0), $latestMessageId);
+        $this->saveWithoutTouchingTimestamps();
+
+        return $latestMessageId > 0 ? $latestMessageId : null;
     }
 
     public function markAsUnreadForIndustry(): void
     {
         $this->industry_last_read_at = null;
+        $this->industry_last_read_message_id = null;
         $this->saveWithoutTouchingTimestamps();
     }
 
     public function markAsUnreadForUser(): void
     {
         $this->user_last_read_at = null;
+        $this->user_last_read_message_id = null;
         $this->saveWithoutTouchingTimestamps();
     }
 
@@ -253,9 +300,12 @@ class IndustryConversation extends Model
         ]);
     }
 
-    public static function unreadSummaryForIndustry(int $industryId): array
+    /**
+     * @return array<int, int>
+     */
+    public static function unreadCountsForIndustry(int $industryId): array
     {
-        $counts = DB::table('industry_messages')
+        return DB::table('industry_messages')
             ->join('industry_conversations', 'industry_messages.industry_conversation_id', '=', 'industry_conversations.id')
             ->whereNull('industry_messages.deleted_at')
             ->where('industry_conversations.industry_id', $industryId)
@@ -263,8 +313,16 @@ class IndustryConversation extends Model
             ->whereNull('industry_conversations.industry_archived_at')
             ->where('industry_messages.sender_type', '!=', 'industry')
             ->where(function ($q): void {
-                $q->whereColumn('industry_messages.created_at', '>', 'industry_conversations.industry_last_read_at')
-                    ->orWhereNull('industry_conversations.industry_last_read_at');
+                $q->where(function ($q): void {
+                    $q->whereNotNull('industry_conversations.industry_last_read_message_id')
+                        ->whereColumn('industry_messages.id', '>', 'industry_conversations.industry_last_read_message_id');
+                })->orWhere(function ($q): void {
+                    $q->whereNull('industry_conversations.industry_last_read_message_id')
+                        ->where(function ($q): void {
+                            $q->whereColumn('industry_messages.created_at', '>', 'industry_conversations.industry_last_read_at')
+                                ->orWhereNull('industry_conversations.industry_last_read_at');
+                        });
+                });
             })
             ->where(function ($q): void {
                 $q->whereNull('industry_conversations.industry_cleared_message_id')
@@ -273,7 +331,58 @@ class IndustryConversation extends Model
             ->groupBy('industry_messages.industry_conversation_id')
             ->selectRaw('COUNT(*) as count, industry_messages.industry_conversation_id')
             ->pluck('count', 'industry_messages.industry_conversation_id')
+            ->map(fn ($count): int => (int) $count)
             ->toArray();
+    }
+
+    /**
+     * @return array<int, int>
+     */
+    public static function unreadCountsForUser(int $userId): array
+    {
+        return DB::table('industry_messages')
+            ->join('industry_conversations', 'industry_messages.industry_conversation_id', '=', 'industry_conversations.id')
+            ->whereNull('industry_messages.deleted_at')
+            ->where('industry_conversations.user_id', $userId)
+            ->whereNull('industry_conversations.user_deleted_at')
+            ->whereNull('industry_conversations.user_archived_at')
+            ->where('industry_messages.sender_type', 'industry')
+            ->where(function ($q): void {
+                $q->where(function ($q): void {
+                    $q->whereNotNull('industry_conversations.user_last_read_message_id')
+                        ->whereColumn('industry_messages.id', '>', 'industry_conversations.user_last_read_message_id');
+                })->orWhere(function ($q): void {
+                    $q->whereNull('industry_conversations.user_last_read_message_id')
+                        ->where(function ($q): void {
+                            $q->whereColumn('industry_messages.created_at', '>', 'industry_conversations.user_last_read_at')
+                                ->orWhereNull('industry_conversations.user_last_read_at');
+                        });
+                });
+            })
+            ->where(function ($q): void {
+                $q->whereNull('industry_conversations.user_cleared_message_id')
+                    ->orWhereColumn('industry_messages.id', '>', 'industry_conversations.user_cleared_message_id');
+            })
+            ->groupBy('industry_messages.industry_conversation_id')
+            ->selectRaw('COUNT(*) as count, industry_messages.industry_conversation_id')
+            ->pluck('count', 'industry_messages.industry_conversation_id')
+            ->map(fn ($count): int => (int) $count)
+            ->toArray();
+    }
+
+    public static function unreadSummaryForIndustry(int $industryId): array
+    {
+        $counts = static::unreadCountsForIndustry($industryId);
+
+        return [
+            'unread_conversation_count' => count(array_filter($counts)),
+            'total_unread_messages' => (int) array_sum($counts),
+        ];
+    }
+
+    public static function unreadSummaryForUser(int $userId): array
+    {
+        $counts = static::unreadCountsForUser($userId);
 
         return [
             'unread_conversation_count' => count(array_filter($counts)),

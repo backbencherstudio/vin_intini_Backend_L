@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers\Api;
 
+use App\Events\IndustryConversationRead;
 use App\Events\IndustryConversationUpdated;
 use App\Events\IndustryMessageDeleted;
 use App\Events\IndustryMessageReactionChanged;
@@ -10,15 +11,24 @@ use App\Http\Controllers\Controller;
 use App\Models\IndustryConversation;
 use App\Models\IndustryMessage;
 use App\Models\IndustryMessageReaction;
-use App\Models\Subscription;
+use App\Models\User;
+use App\Models\UserBlock;
+use App\Notifications\NewIndustryMessageNotification;
 use App\Services\Media\OptimizedImageUploadService;
+use App\Services\Messaging\MessageSupportService;
 use Closure;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
-use Illuminate\Http\UploadedFile;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Storage;
+use Symfony\Component\HttpFoundation\StreamedResponse;
 
 class IndustryMessageController extends Controller
 {
+    public function __construct(
+        protected MessageSupportService $support
+    ) {}
+
     /**
      * List paginated messages of an industry conversation.
      */
@@ -32,17 +42,44 @@ class IndustryMessageController extends Controller
 
         $validated = $request->validate([
             'after_id' => 'sometimes|integer|min:0',
+            'mark_read' => 'sometimes|boolean',
         ]);
         $afterId = $validated['after_id'] ?? null;
+        $shouldMarkRead = $request->boolean('mark_read', true)
+            && $afterId === null
+            && ! $request->filled('cursor');
 
         $isIndustryOwner = $this->isIndustryOwner($currentUser, $conversation);
 
         if ($isIndustryOwner) {
-            $conversation->markAsReadForIndustry();
+            $lastReadMessageId = $shouldMarkRead ? $conversation->markAsReadForIndustry() : null;
             $messagesQuery = $conversation->visibleMessagesForIndustry();
         } else {
-            $conversation->markAsReadForUser();
+            $lastReadMessageId = $shouldMarkRead ? $conversation->markAsReadForUser() : null;
             $messagesQuery = $conversation->visibleMessagesForUser();
+        }
+
+        if ($shouldMarkRead && $lastReadMessageId !== null) {
+            event(new IndustryConversationRead(
+                $conversation->id,
+                $isIndustryOwner ? 'industry' : 'user',
+                $currentUser->id,
+                $lastReadMessageId,
+                now()->toISOString(),
+            ));
+
+            $unreadSummary = $isIndustryOwner
+                ? IndustryConversation::unreadSummaryForIndustry($conversation->industry_id)
+                : IndustryConversation::unreadSummaryForUser($conversation->user_id);
+
+            event(new IndustryConversationUpdated(
+                $conversation,
+                $currentUser->id,
+                $isIndustryOwner ? $conversation->unreadCountForIndustry() : $conversation->unreadCountForUser(),
+                null,
+                $unreadSummary['unread_conversation_count'],
+                $unreadSummary['total_unread_messages'],
+            ));
         }
 
         $messages = $messagesQuery
@@ -68,7 +105,7 @@ class IndustryMessageController extends Controller
             $messageItems = $messageItems->reverse();
         }
 
-        $data = $messageItems->values()->map(function (IndustryMessage $message) use ($currentUser, $isIndustryOwner): array {
+        $data = $messageItems->values()->map(function (IndustryMessage $message) use ($currentUser, $isIndustryOwner, $conversation): array {
             $isMine = $isIndustryOwner
                 ? ($message->sender_type === 'industry')
                 : ($message->sender_type === 'user');
@@ -79,6 +116,7 @@ class IndustryMessageController extends Controller
                 'sender_type' => $message->sender_type,
                 'sender_id' => $message->sender_id,
                 'is_mine' => $isMine,
+                'is_seen' => $conversation->isMessageSeenByOther($message, $isIndustryOwner),
                 'type' => $message->type,
                 'message' => $message->message,
                 'file_url' => $message->file_url,
@@ -87,12 +125,18 @@ class IndustryMessageController extends Controller
                 'file_extension' => $message->file_extension,
                 'file_category' => $message->file_category,
                 'duration' => $message->duration,
-                'reply_to' => $this->replyPreview($message->replyTo),
-                'reactions' => $this->reactionSummary($message),
+                'reply_to' => $this->replyPreview($message->replyTo, $currentUser->id, $isIndustryOwner),
+                'reactions' => $this->support->reactionSummary($message->reactions),
                 'my_reaction' => $message->reactions->firstWhere('user_id', $currentUser->id)?->reaction,
                 'created_at' => $message->created_at->toISOString(),
             ];
         })->values();
+
+        $partnerUserId = $isIndustryOwner ? $otherUser?->id : (int) ($industry?->created_by ?? 0);
+        $isBlocked = $partnerUserId ? $this->support->isBlockedBetween($currentUser->id, $partnerUserId) : false;
+        $blockedByMe = $partnerUserId
+            ? UserBlock::where('blocker_id', $currentUser->id)->where('blocked_id', $partnerUserId)->exists()
+            : false;
 
         $participantInfo = $isIndustryOwner ? [
             'user' => [
@@ -103,24 +147,36 @@ class IndustryMessageController extends Controller
                 'title' => $otherUser->title,
                 'profile_image_url' => $otherUser->profile_image_url,
                 'cover_image_url' => $otherUser->cover_image_url,
-                'has_premium' => $this->userHasActiveSubscription($otherUser->id),
+                'has_premium' => $this->support->userHasActiveSubscription($otherUser->id),
+                'is_blocked' => $isBlocked,
+                'blocked_by_me' => $blockedByMe,
+                'other_last_read_message_id' => $conversation->user_last_read_message_id,
             ],
             'mode' => 'industry',
         ] : [
             'industry' => [
                 'id' => $industry->id,
+                'owner_id' => $industry->created_by,
                 'name' => $industry->name,
                 'tagline' => $industry->tagline,
                 'industry' => $industry->industry,
                 'address' => $industry->address,
                 'logo' => $industry->logo,
                 'cover_image' => $industry->cover_image,
+                'is_blocked' => $isBlocked,
+                'blocked_by_me' => $blockedByMe,
+                'other_last_read_message_id' => $conversation->industry_last_read_message_id,
             ],
             'mode' => 'user',
         ];
 
+        $unreadCount = $isIndustryOwner
+            ? $conversation->unreadCountForIndustry()
+            : $conversation->unreadCountForUser();
+
         return response()->json([
             'success' => true,
+            'unread_count' => $unreadCount,
             ...$participantInfo,
             'data' => $data,
             'next_cursor' => $messages->nextCursor()?->encode(),
@@ -140,12 +196,38 @@ class IndustryMessageController extends Controller
         }
 
         $isIndustryOwner = $this->isIndustryOwner($currentUser, $conversation);
+        $partnerUserId = $isIndustryOwner ? (int) $conversation->user_id : (int) ($conversation->industry?->created_by ?? 0);
+        if (($error = $this->ensureNotBlocked($currentUser->id, $partnerUserId)) instanceof JsonResponse) {
+            return $error;
+        }
+
+        $isIndustryOwner = $this->isIndustryOwner($currentUser, $conversation);
         $senderType = $isIndustryOwner ? 'industry' : 'user';
+
+        $conversation->loadMissing(['industry', 'user' => fn ($q) => $q->withTrashed()]);
+        $partnerUserId = $isIndustryOwner ? (int) $conversation->user_id : (int) ($conversation->industry?->created_by ?? 0);
+
+        if ($isIndustryOwner && (! $conversation->user || $conversation->user->trashed())) {
+            return response()->json(['success' => false, 'message' => 'Cannot send messages to a deleted user.'], 403);
+        }
+
+        if (($error = $this->ensureNotBlocked($currentUser->id, $partnerUserId)) instanceof JsonResponse) {
+            return $error;
+        }
 
         $validated = $request->validate([
             'type' => 'required|in:text,voice,file,image,video',
-            'message' => 'required_if:type,text|nullable|string',
-            'file' => 'required_if:type,file|required_if:type,voice|required_if:type,image|required_if:type,video|nullable|file|max:102400',
+            'message' => 'required_if:type,text|nullable|string|max:5000',
+            'file' => [
+                'required_if:type,file',
+                'required_if:type,voice',
+                'required_if:type,image',
+                'required_if:type,video',
+                'nullable',
+                'file',
+                'max:102400',
+                fn (string $attribute, mixed $value, Closure $fail) => $this->support->validateUploadedFile($value, $fail),
+            ],
             'duration' => 'nullable|integer|min:0',
             'reply_to_id' => [
                 'nullable',
@@ -163,6 +245,7 @@ class IndustryMessageController extends Controller
             ],
         ]);
 
+        $path = null;
         $data = [
             'industry_conversation_id' => $conversation->id,
             'sender_type' => $senderType,
@@ -180,36 +263,60 @@ class IndustryMessageController extends Controller
             $data['file_name'] = $file->getClientOriginalName();
             $data['file_size'] = $file->getSize();
 
-            if (($data['duration'] ?? null) === null && $this->isMediaFile($file)) {
-                $data['duration'] = $this->extractMediaDuration($file);
+            if (($data['duration'] ?? null) === null && $this->support->isMediaFile($file)) {
+                $data['duration'] = $this->support->extractMediaDuration($file);
             }
         }
 
-        $message = IndustryMessage::create($data)->load('replyTo.sender:id,first_name,last_name');
+        try {
+            /** @var IndustryMessage $message */
+            $message = DB::transaction(function () use ($data, $conversation): IndustryMessage {
+                $newMessage = IndustryMessage::create($data);
 
-        $conversation->restoreForIndustry();
-        $conversation->restoreForUser();
-        $conversation->update(['last_message_id' => $message->id]);
+                $conversation->restoreForIndustry();
+                $conversation->restoreForUser();
+                $conversation->update(['last_message_id' => $newMessage->id]);
 
-        event(new IndustryMessageSent($message));
+                return $newMessage;
+            });
 
-        // Notify the recipient
-        $conversation->load(['industry', 'user']);
-        $receiverId = $isIndustryOwner ? $conversation->user_id : (int) $conversation->industry->created_by;
-        $unreadCount = $isIndustryOwner ? $conversation->unreadCountForUser() : $conversation->unreadCountForIndustry();
+            $message->load('replyTo.sender:id,first_name,last_name');
 
-        $unreadSummary = $isIndustryOwner
-            ? ['unread_conversation_count' => 0, 'total_unread_messages' => 0]
-            : IndustryConversation::unreadSummaryForIndustry($conversation->industry_id);
+            event(new IndustryMessageSent($message));
 
-        event(new IndustryConversationUpdated(
-            $conversation,
-            $receiverId,
-            $unreadCount,
-            $message,
-            $unreadSummary['unread_conversation_count'],
-            $unreadSummary['total_unread_messages'],
-        ));
+            // Notify the recipient unless they archived the conversation
+            $receiverId = $isIndustryOwner ? (int) $conversation->user_id : (int) $conversation->industry->created_by;
+            $recipientArchived = $isIndustryOwner
+                ? $conversation->isArchivedForUser()
+                : $conversation->isArchivedForIndustry();
+
+            if (! $recipientArchived && $receiverId > 0) {
+                $unreadCount = $isIndustryOwner ? $conversation->unreadCountForUser() : $conversation->unreadCountForIndustry();
+                $unreadSummary = $isIndustryOwner
+                    ? IndustryConversation::unreadSummaryForUser($conversation->user_id)
+                    : IndustryConversation::unreadSummaryForIndustry($conversation->industry_id);
+
+                event(new IndustryConversationUpdated(
+                    $conversation,
+                    $receiverId,
+                    $unreadCount,
+                    $message,
+                    $unreadSummary['unread_conversation_count'],
+                    $unreadSummary['total_unread_messages'],
+                ));
+
+                $recipient = $isIndustryOwner ? $conversation->user : User::find($receiverId);
+                if ($recipient instanceof User) {
+                    $recipient->notify(new NewIndustryMessageNotification($message));
+                }
+            }
+        } catch (\Throwable $e) {
+            if ($path && Storage::disk('public')->exists($path)) {
+                Storage::disk('public')->delete($path);
+            }
+
+            throw $e;
+        }
 
         return response()->json([
             'success' => true,
@@ -220,6 +327,7 @@ class IndustryMessageController extends Controller
                 'sender_type' => $message->sender_type,
                 'sender_id' => $message->sender_id,
                 'is_mine' => true,
+                'is_seen' => false,
                 'type' => $message->type,
                 'message' => $message->message,
                 'file_url' => $message->file_url,
@@ -228,10 +336,39 @@ class IndustryMessageController extends Controller
                 'file_extension' => $message->file_extension,
                 'file_category' => $message->file_category,
                 'duration' => $message->duration,
-                'reply_to' => $this->replyPreview($message->replyTo),
+                'reply_to' => $this->replyPreview($message->replyTo, $currentUser->id, $isIndustryOwner),
                 'created_at' => $message->created_at->toISOString(),
             ],
         ], 201);
+    }
+
+    /**
+     * Download an industry message attachment if the caller participates and has not cleared it.
+     */
+    public function download(Request $request, IndustryMessage $message): StreamedResponse|JsonResponse
+    {
+        $currentUser = $request->user();
+        $conversation = $message->conversation;
+
+        if (($error = $this->authorizeConversation($conversation, $currentUser->id)) instanceof JsonResponse) {
+            return $error;
+        }
+
+        $clearedId = $this->isIndustryOwner($currentUser, $conversation)
+            ? $conversation->industry_cleared_message_id
+            : $conversation->user_cleared_message_id;
+
+        if ($clearedId !== null && $message->id <= $clearedId) {
+            return response()->json(['success' => false, 'message' => 'Message not found.'], 404);
+        }
+
+        if (! $message->file_path || ! Storage::disk('public')->exists($message->file_path)) {
+            return response()->json(['success' => false, 'message' => 'Attachment not found.'], 404);
+        }
+
+        $downloadName = $message->file_name ?: basename($message->file_path);
+
+        return Storage::disk('public')->download($message->file_path, $downloadName);
     }
 
     /**
@@ -267,6 +404,42 @@ class IndustryMessageController extends Controller
             $conversation->update(['last_message_id' => $conversation->messages()->max('id')]);
         }
 
+        $conversation->loadMissing('industry');
+        $receiverId = $isIndustryOwner ? (int) $conversation->user_id : (int) ($conversation->industry?->created_by ?? 0);
+        $recipientArchived = $isIndustryOwner
+            ? $conversation->isArchivedForUser()
+            : $conversation->isArchivedForIndustry();
+
+        if (! $recipientArchived && $receiverId > 0) {
+            $unreadCount = $isIndustryOwner ? $conversation->unreadCountForUser() : $conversation->unreadCountForIndustry();
+            $unreadSummary = $isIndustryOwner
+                ? IndustryConversation::unreadSummaryForUser($conversation->user_id)
+                : IndustryConversation::unreadSummaryForIndustry($conversation->industry_id);
+
+            event(new IndustryConversationUpdated(
+                $conversation,
+                $receiverId,
+                $unreadCount,
+                null,
+                $unreadSummary['unread_conversation_count'],
+                $unreadSummary['total_unread_messages'],
+            ));
+        }
+
+        $actorUnreadCount = $isIndustryOwner ? $conversation->unreadCountForIndustry() : $conversation->unreadCountForUser();
+        $actorSummary = $isIndustryOwner
+            ? IndustryConversation::unreadSummaryForIndustry($conversation->industry_id)
+            : IndustryConversation::unreadSummaryForUser($conversation->user_id);
+
+        event(new IndustryConversationUpdated(
+            $conversation,
+            $currentUser->id,
+            $actorUnreadCount,
+            null,
+            $actorSummary['unread_conversation_count'],
+            $actorSummary['total_unread_messages'],
+        ));
+
         return response()->json([
             'success' => true,
             'message' => 'Message deleted successfully.',
@@ -285,8 +458,23 @@ class IndustryMessageController extends Controller
             return $error;
         }
 
+        $isIndustryOwner = $this->isIndustryOwner($currentUser, $conversation);
+        $partnerUserId = $isIndustryOwner ? (int) $conversation->user_id : (int) ($conversation->industry?->created_by ?? 0);
+        if (($error = $this->ensureNotBlocked($currentUser->id, $partnerUserId)) instanceof JsonResponse) {
+            return $error;
+        }
+
         $validated = $request->validate([
-            'reaction' => 'required|string',
+            'reaction' => [
+                'required',
+                'string',
+                'max:50',
+                function (string $attribute, mixed $value, Closure $fail): void {
+                    if (! $this->support->isSingleEmoji($value)) {
+                        $fail('The reaction must be a single emoji.');
+                    }
+                },
+            ],
         ]);
 
         $reaction = IndustryMessageReaction::where('industry_message_id', $message->id)
@@ -303,7 +491,7 @@ class IndustryMessageController extends Controller
         }
 
         $message->load('reactions.user');
-        $reactions = $this->reactionSummary($message);
+        $reactions = $this->support->reactionSummary($message->reactions);
 
         event(new IndustryMessageReactionChanged($message->industry_conversation_id, $message->id, $reactions));
 
@@ -326,12 +514,18 @@ class IndustryMessageController extends Controller
             return $error;
         }
 
+        $isIndustryOwner = $this->isIndustryOwner($currentUser, $conversation);
+        $partnerUserId = $isIndustryOwner ? (int) $conversation->user_id : (int) ($conversation->industry?->created_by ?? 0);
+        if (($error = $this->ensureNotBlocked($currentUser->id, $partnerUserId)) instanceof JsonResponse) {
+            return $error;
+        }
+
         IndustryMessageReaction::where('industry_message_id', $message->id)
             ->where('user_id', $currentUser->id)
             ->delete();
 
         $message->load('reactions.user');
-        $reactions = $this->reactionSummary($message);
+        $reactions = $this->support->reactionSummary($message->reactions);
 
         event(new IndustryMessageReactionChanged($message->industry_conversation_id, $message->id, $reactions));
 
@@ -363,111 +557,46 @@ class IndustryMessageController extends Controller
         return null;
     }
 
+    private function ensureNotBlocked(int $userId, int $otherUserId): ?JsonResponse
+    {
+        if ($otherUserId > 0 && $this->support->isBlockedBetween($userId, $otherUserId)) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Messaging is unavailable because one of you has blocked the other.',
+            ], 403);
+        }
+
+        return null;
+    }
+
     private function isIndustryOwner($user, IndustryConversation $conversation): bool
     {
         return (int) $conversation->industry?->created_by === (int) $user->id;
     }
 
-    private function replyPreview(?IndustryMessage $replyTo): ?array
+    private function replyPreview(?IndustryMessage $replyTo, ?int $viewerId = null, ?bool $viewerIsIndustryOwner = null): ?array
     {
         if (! $replyTo instanceof IndustryMessage) {
             return null;
+        }
+
+        $isMine = false;
+        if ($viewerId !== null && $viewerIsIndustryOwner !== null) {
+            $isMine = $viewerIsIndustryOwner
+                ? $replyTo->sender_type === 'industry'
+                : ($replyTo->sender_type === 'user' && (int) $replyTo->sender_id === $viewerId);
         }
 
         return [
             'id' => $replyTo->id,
             'sender_type' => $replyTo->sender_type,
             'sender_id' => $replyTo->sender_id,
+            'is_mine' => $isMine,
             'type' => $replyTo->type,
             'message' => $replyTo->message,
             'file_url' => $replyTo->file_url,
             'file_name' => $replyTo->file_name,
             'file_category' => $replyTo->file_category,
         ];
-    }
-
-    private function reactionSummary(IndustryMessage $message): array
-    {
-        return $message->reactions
-            ->groupBy('reaction')
-            ->map(fn ($reactions, string $reaction): array => [
-                'reaction' => $reaction,
-                'count' => $reactions->count(),
-                'users' => $reactions
-                    ->map(fn ($item): array => [
-                        'id' => $item->user_id,
-                        'name' => trim(($item->user?->first_name ?? '').' '.($item->user?->last_name ?? '')),
-                    ])
-                    ->values(),
-            ])
-            ->values()
-            ->all();
-    }
-
-    private function userHasActiveSubscription(int $userId): bool
-    {
-        return Subscription::where('user_id', $userId)
-            ->whereIn('status', ['active', 'trialing'])
-            ->exists();
-    }
-
-    private function isMediaFile(UploadedFile $file): bool
-    {
-        $mime = $file->getMimeType() ?? '';
-
-        return str_starts_with($mime, 'audio/') || str_starts_with($mime, 'video/');
-    }
-
-    private function extractMediaDuration(UploadedFile $file): ?int
-    {
-        $path = $file->getRealPath();
-        if ($path && file_exists($path)) {
-            $fp = @fopen($path, 'rb');
-            if ($fp) {
-                $header = fread($fp, 12);
-                if (strlen($header) === 12 && str_starts_with($header, 'RIFF') && substr($header, 8, 4) === 'WAVE') {
-                    $byteRate = null;
-                    $dataSize = null;
-                    while (! feof($fp)) {
-                        $chunkHeader = fread($fp, 8);
-                        if (strlen($chunkHeader) < 8) {
-                            break;
-                        }
-                        $chunkId = substr($chunkHeader, 0, 4);
-                        $chunkSize = unpack('V', substr($chunkHeader, 4, 4))[1] ?? 0;
-                        if ($chunkId === 'fmt ') {
-                            $fmtData = fread($fp, $chunkSize);
-                            if (strlen($fmtData) >= 12) {
-                                $byteRate = unpack('V', substr($fmtData, 8, 4))[1] ?? null;
-                            }
-                        } elseif ($chunkId === 'data') {
-                            $dataSize = $chunkSize;
-                            break;
-                        } else {
-                            fseek($fp, $chunkSize, SEEK_CUR);
-                        }
-                    }
-                    fclose($fp);
-                    if ($byteRate && $dataSize) {
-                        return (int) round($dataSize / $byteRate);
-                    }
-                } else {
-                    fclose($fp);
-                }
-            }
-        }
-
-        $command = sprintf(
-            'ffprobe -v error -show_entries format=duration -of default=noprint_wrappers=1:nokey=1 %s 2>&1',
-            escapeshellarg($file->getRealPath())
-        );
-
-        exec($command, $output, $status);
-
-        if ($status !== 0 || ! isset($output[0]) || ! is_numeric(trim($output[0]))) {
-            return null;
-        }
-
-        return (int) round((float) trim($output[0]));
     }
 }

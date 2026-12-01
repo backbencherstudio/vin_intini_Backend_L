@@ -32,7 +32,7 @@ class AppServiceProvider extends ServiceProvider
     {
         DevCommands::artisan('serve', 'server');
         DevCommands::artisan('schedule:work', 'schedule');
-        $settings->applyOverrides();
+        $settings->applyOverrides(! $this->app->environment('testing'));
 
         Event::listen(SocialiteWasCalled::class, fn (SocialiteWasCalled $event) => $event->extendSocialite('apple', AppleProvider::class));
 
@@ -130,6 +130,28 @@ class AppServiceProvider extends ServiceProvider
                     ], 429);
                 }),
             ];
+        });
+
+        RateLimiter::for('messaging-send', function (Request $request) {
+            $key = $request->user()?->id ?: $request->ip();
+
+            return Limit::perMinute(60)->by('msg-send:'.$key)->response(function () {
+                return response()->json([
+                    'success' => false,
+                    'message' => 'You are sending messages too quickly. Please wait a moment and try again.',
+                ], 429);
+            });
+        });
+
+        RateLimiter::for('messaging-action', function (Request $request) {
+            $key = $request->user()?->id ?: $request->ip();
+
+            return Limit::perMinute(120)->by('msg-act:'.$key)->response(function () {
+                return response()->json([
+                    'success' => false,
+                    'message' => 'Too many messaging requests. Please slow down and try again.',
+                ], 429);
+            });
         });
     }
 }

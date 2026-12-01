@@ -5,6 +5,7 @@ namespace App\Notifications;
 use App\Models\Group;
 use App\Models\GroupInvitation;
 use App\Models\User;
+use App\Notifications\Concerns\ChecksBroadcastConfig;
 use Illuminate\Broadcasting\PrivateChannel;
 use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldQueue;
@@ -16,7 +17,7 @@ use NotificationChannels\Fcm\Resources\Notification as FcmNotification;
 
 class GroupInvitationNotification extends Notification implements ShouldQueue
 {
-    use Queueable;
+    use ChecksBroadcastConfig, Queueable;
 
     public function __construct(
         public GroupInvitation $invitation,
@@ -28,7 +29,7 @@ class GroupInvitationNotification extends Notification implements ShouldQueue
     {
         $channels = ['database'];
 
-        if ($this->hasValidPusherBroadcastConfig()) {
+        if ($this->hasValidBroadcastConfig()) {
             $channels[] = 'broadcast';
         }
 
@@ -117,13 +118,5 @@ class GroupInvitationNotification extends Notification implements ShouldQueue
                 'type' => class_basename(self::class),
                 'sent_at' => now()->toIso8601String(),
             ]);
-    }
-
-    private function hasValidPusherBroadcastConfig(): bool
-    {
-        return config('broadcasting.default') === 'pusher'
-            && filled(config('broadcasting.connections.pusher.app_id'))
-            && filled(config('broadcasting.connections.pusher.key'))
-            && filled(config('broadcasting.connections.pusher.secret'));
     }
 }

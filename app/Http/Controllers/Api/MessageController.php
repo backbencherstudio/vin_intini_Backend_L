@@ -3,6 +3,7 @@
 namespace App\Http\Controllers\Api;
 
 use App\Enums\PlanType;
+use App\Events\ConversationRead;
 use App\Events\ConversationUpdated;
 use App\Events\MessageDeleted;
 use App\Events\MessageReactionChanged;
@@ -10,16 +11,22 @@ use App\Http\Controllers\Controller;
 use App\Models\Connection;
 use App\Models\Conversation;
 use App\Models\Message;
-use App\Models\Subscription;
 use App\Models\User;
+use App\Models\UserBlock;
 use App\Services\Messaging\MessageDeliveryService;
+use App\Services\Messaging\MessageSupportService;
 use Closure;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
-use Illuminate\Http\UploadedFile;
+use Illuminate\Support\Facades\Storage;
+use Symfony\Component\HttpFoundation\StreamedResponse;
 
 class MessageController extends Controller
 {
+    public function __construct(
+        protected MessageSupportService $support
+    ) {}
+
     /**
      * List paginated messages of a conversation.
      */
@@ -33,10 +40,24 @@ class MessageController extends Controller
 
         $validated = $request->validate([
             'after_id' => 'sometimes|integer|min:0',
+            'mark_read' => 'sometimes|boolean',
         ]);
         $afterId = $validated['after_id'] ?? null;
+        $shouldMarkRead = $request->boolean('mark_read', true)
+            && $afterId === null
+            && ! $request->filled('cursor');
 
-        $conversation->markAsReadFor($currentUser->id);
+        if ($shouldMarkRead) {
+            $lastReadMessageId = $conversation->markAsReadFor($currentUser->id);
+            if ($lastReadMessageId !== null) {
+                event(new ConversationRead(
+                    $conversation->id,
+                    $currentUser->id,
+                    $lastReadMessageId,
+                    now()->toISOString(),
+                ));
+            }
+        }
 
         $messages = $conversation->visibleMessagesFor($currentUser->id)
             ->with([
@@ -80,6 +101,7 @@ class MessageController extends Controller
             'conversation_id' => $message->conversation_id,
             'sender_id' => $message->sender_id,
             'is_mine' => $message->sender_id === $currentUser->id,
+            'is_seen' => $conversation->isMessageSeenByOther($message, $currentUser->id),
             'type' => $message->type,
             'message' => $message->message,
             'file_url' => $message->file_url,
@@ -88,25 +110,40 @@ class MessageController extends Controller
             'file_extension' => $message->file_extension,
             'file_category' => $message->file_category,
             'duration' => $message->duration,
-            'reply_to' => $this->replyPreview($message->replyTo),
-            'reactions' => $this->reactionSummary($message),
+            'reply_to' => $this->replyPreview($message->replyTo, $currentUser->id),
+            'reactions' => $this->support->reactionSummary($message->reactions),
             'my_reaction' => $message->reactions->firstWhere('user_id', $currentUser->id)?->reaction,
             'created_at' => $message->created_at->toISOString(),
         ])->values();
 
-        $unreadSummary = Conversation::unreadSummaryFor($currentUser->id);
+        if ($shouldMarkRead) {
+            $unreadSummary = Conversation::unreadSummaryFor($currentUser->id);
 
-        event(new ConversationUpdated(
-            $conversation,
-            $currentUser,
-            $conversation->unreadCountFor($currentUser->id),
-            null,
-            $unreadSummary['unread_conversation_count'],
-            $unreadSummary['total_unread_messages'],
-        ));
+            event(new ConversationUpdated(
+                $conversation,
+                $currentUser,
+                $conversation->unreadCountFor($currentUser->id),
+                null,
+                $unreadSummary['unread_conversation_count'],
+                $unreadSummary['total_unread_messages'],
+            ));
+        }
+
+        $unreadCount = $conversation->unreadCountFor($currentUser->id);
+
+        $blockedByMe = $otherUser instanceof User
+            ? UserBlock::where('blocker_id', $currentUser->id)->where('blocked_id', $otherUser->id)->exists()
+            : false;
+        $isBlocked = $otherUser instanceof User
+            ? $this->support->isBlockedBetween($currentUser->id, $otherUser->id)
+            : false;
+        $otherLastReadMessageId = $otherUser instanceof User
+            ? $conversation->lastReadMessageIdFor($otherUser->id)
+            : null;
 
         return response()->json([
             'success' => true,
+            'unread_count' => $unreadCount,
             'other_user' => $otherUser instanceof User ? [
                 'id' => $otherUser->id,
                 'name' => trim(($otherUser->first_name ?? '').' '.($otherUser->last_name ?? '')),
@@ -115,8 +152,11 @@ class MessageController extends Controller
                 'title' => $otherUser->title,
                 'profile_image_url' => $otherUser->profile_image_url,
                 'cover_image_url' => $otherUser->cover_image_url,
-                'has_premium' => $this->userHasActiveSubscription($otherUser->id),
+                'has_premium' => $this->support->userHasActiveSubscription($otherUser->id),
                 'is_connected' => $effectiveConnected,
+                'is_blocked' => $isBlocked,
+                'blocked_by_me' => $blockedByMe,
+                'other_last_read_message_id' => $otherLastReadMessageId,
             ] : null,
             'data' => $data,
             'next_cursor' => $messages->nextCursor()?->encode(),
@@ -142,6 +182,10 @@ class MessageController extends Controller
             return response()->json(['success' => false, 'message' => 'Cannot send messages to a deleted user.'], 403);
         }
 
+        if (($error = $this->ensureNotBlocked($currentUser->id, $otherUser->id)) instanceof JsonResponse) {
+            return $error;
+        }
+
         $isConnected = Connection::query()
             ->accepted()
             ->where(function ($query) use ($currentUser, $otherUser): void {
@@ -158,8 +202,17 @@ class MessageController extends Controller
 
         $validated = $request->validate([
             'type' => 'required|in:text,voice,file,image,video',
-            'message' => 'required_if:type,text|nullable|string',
-            'file' => 'required_if:type,file|required_if:type,voice|required_if:type,image|required_if:type,video|nullable|file|max:102400',
+            'message' => 'required_if:type,text|nullable|string|max:5000',
+            'file' => [
+                'required_if:type,file',
+                'required_if:type,voice',
+                'required_if:type,image',
+                'required_if:type,video',
+                'nullable',
+                'file',
+                'max:102400',
+                fn (string $attribute, mixed $value, Closure $fail) => $this->support->validateUploadedFile($value, $fail),
+            ],
             'duration' => 'nullable|integer|min:0',
             'reply_to_id' => [
                 'nullable',
@@ -175,8 +228,8 @@ class MessageController extends Controller
         $extractedDuration = null;
         if ($request->hasFile('file')) {
             $file = $request->file('file');
-            if (($validated['duration'] ?? null) === null && $this->isMediaFile($file)) {
-                $extractedDuration = $this->extractMediaDuration($file);
+            if (($validated['duration'] ?? null) === null && $this->support->isMediaFile($file)) {
+                $extractedDuration = $this->support->extractMediaDuration($file);
             }
         }
 
@@ -197,6 +250,7 @@ class MessageController extends Controller
                 'conversation_id' => $message->conversation_id,
                 'sender_id' => $message->sender_id,
                 'is_mine' => $message->sender_id === $currentUser->id,
+                'is_seen' => false,
                 'type' => $message->type,
                 'message' => $message->message,
                 'file_url' => $message->file_url,
@@ -205,10 +259,35 @@ class MessageController extends Controller
                 'file_extension' => $message->file_extension,
                 'file_category' => $message->file_category,
                 'duration' => $message->duration,
-                'reply_to' => $this->replyPreview($message->replyTo),
+                'reply_to' => $this->replyPreview($message->replyTo, $currentUser->id),
                 'created_at' => $message->created_at->toISOString(),
             ],
         ], 201);
+    }
+
+    /**
+     * Download a message attachment if the caller participates and has not cleared it.
+     */
+    public function download(Request $request, Message $message): StreamedResponse|JsonResponse
+    {
+        $currentUser = $request->user();
+
+        if (($error = $this->authorizeMessage($message, $currentUser->id)) instanceof JsonResponse) {
+            return $error;
+        }
+
+        $clearedId = $message->conversation->clearedMessageIdFor($currentUser->id);
+        if ($clearedId !== null && $message->id <= $clearedId) {
+            return response()->json(['success' => false, 'message' => 'Message not found.'], 404);
+        }
+
+        if (! $message->file_path || ! Storage::disk('public')->exists($message->file_path)) {
+            return response()->json(['success' => false, 'message' => 'Attachment not found.'], 404);
+        }
+
+        $downloadName = $message->file_name ?: basename($message->file_path);
+
+        return Storage::disk('public')->download($message->file_path, $downloadName);
     }
 
     /**
@@ -222,12 +301,18 @@ class MessageController extends Controller
             return $error;
         }
 
+        $otherUser = $message->conversation->getOtherUser($currentUser->id);
+        if ($otherUser instanceof User && ($error = $this->ensureNotBlocked($currentUser->id, $otherUser->id)) instanceof JsonResponse) {
+            return $error;
+        }
+
         $validated = $request->validate([
             'reaction' => [
                 'required',
                 'string',
+                'max:50',
                 function (string $attribute, mixed $value, Closure $fail): void {
-                    if (! $this->isSingleEmoji($value)) {
+                    if (! $this->support->isSingleEmoji($value)) {
                         $fail('The reaction must be a single emoji.');
                     }
                 },
@@ -252,7 +337,7 @@ class MessageController extends Controller
 
         $message->load('reactions.user:id,first_name,last_name');
 
-        $reactions = $this->reactionSummary($message);
+        $reactions = $this->support->reactionSummary($message->reactions);
 
         event(new MessageReactionChanged($message, $changed, $reactions, $currentUser->id));
 
@@ -275,11 +360,16 @@ class MessageController extends Controller
             return $error;
         }
 
+        $otherUser = $message->conversation->getOtherUser($currentUser->id);
+        if ($otherUser instanceof User && ($error = $this->ensureNotBlocked($currentUser->id, $otherUser->id)) instanceof JsonResponse) {
+            return $error;
+        }
+
         $message->reactions()->where('user_id', $currentUser->id)->delete();
 
         $message->load('reactions.user:id,first_name,last_name');
 
-        $reactions = $this->reactionSummary($message);
+        $reactions = $this->support->reactionSummary($message->reactions);
 
         event(new MessageReactionChanged($message, null, $reactions, $currentUser->id));
 
@@ -294,7 +384,7 @@ class MessageController extends Controller
     /**
      * Build a compact preview of the replied message.
      */
-    private function replyPreview(?Message $message): ?array
+    private function replyPreview(?Message $message, ?int $viewerId = null): ?array
     {
         if (! $message instanceof Message) {
             return null;
@@ -303,6 +393,7 @@ class MessageController extends Controller
         return [
             'id' => $message->id,
             'sender_id' => $message->sender_id,
+            'is_mine' => $viewerId !== null && (int) $message->sender_id === $viewerId,
             'sender_name' => trim(($message->sender?->first_name ?? '').' '.($message->sender?->last_name ?? '')),
             'type' => $message->type,
             'message' => $message->message,
@@ -314,117 +405,12 @@ class MessageController extends Controller
     }
 
     /**
-     * Check if the uploaded file is audio or video.
-     */
-    private function isMediaFile(UploadedFile $file): bool
-    {
-        $mime = $file->getMimeType();
-
-        return str_contains($mime, 'audio') || str_contains($mime, 'video');
-    }
-
-    /**
-     * Extract the duration of a media file with ffprobe, with pure-PHP fallback for WAV files.
-     */
-    private function extractMediaDuration(UploadedFile $file): ?int
-    {
-        $path = $file->getRealPath();
-        if ($path && file_exists($path)) {
-            $fp = @fopen($path, 'rb');
-            if ($fp) {
-                $header = fread($fp, 12);
-                if (strlen($header) === 12 && str_starts_with($header, 'RIFF') && substr($header, 8, 4) === 'WAVE') {
-                    $byteRate = null;
-                    $dataSize = null;
-                    while (! feof($fp)) {
-                        $chunkHeader = fread($fp, 8);
-                        if (strlen($chunkHeader) < 8) {
-                            break;
-                        }
-                        $chunkId = substr($chunkHeader, 0, 4);
-                        $chunkSize = unpack('V', substr($chunkHeader, 4, 4))[1] ?? 0;
-                        if ($chunkId === 'fmt ') {
-                            $fmtData = fread($fp, $chunkSize);
-                            if (strlen($fmtData) >= 12) {
-                                $byteRate = unpack('V', substr($fmtData, 8, 4))[1] ?? null;
-                            }
-                        } elseif ($chunkId === 'data') {
-                            $dataSize = $chunkSize;
-                            break;
-                        } else {
-                            fseek($fp, $chunkSize, SEEK_CUR);
-                        }
-                    }
-                    fclose($fp);
-                    if ($byteRate && $dataSize) {
-                        return (int) round($dataSize / $byteRate);
-                    }
-                } else {
-                    fclose($fp);
-                }
-            }
-        }
-
-        $command = sprintf(
-            'ffprobe -v error -show_entries format=duration -of default=noprint_wrappers=1:nokey=1 %s 2>&1',
-            escapeshellarg($file->getRealPath())
-        );
-
-        exec($command, $output, $status);
-
-        if ($status !== 0 || ! isset($output[0]) || ! is_numeric(trim($output[0]))) {
-            return null;
-        }
-
-        return (int) round((float) trim($output[0]));
-    }
-
-    /**
      * Check if a user is a participant of a conversation.
      */
     private function isParticipant(int $userId, int $conversationId): bool
     {
         return Conversation::where('id', $conversationId)
             ->where(fn ($query) => $query->where('user_id_1', $userId)->orWhere('user_id_2', $userId))
-            ->exists();
-    }
-
-    /**
-     * Check if a string is exactly one emoji.
-     */
-    private function isSingleEmoji(string $value): bool
-    {
-        return preg_match('/^(?:\p{Extended_Pictographic}(?:\p{Emoji_Modifier}|\x{FE0F}|\x{200D}\p{Extended_Pictographic}\p{Emoji_Modifier}?)*|[\x{1F1E6}-\x{1F1FF}]{2})$/u', $value) === 1;
-    }
-
-    /**
-     * Build a per-emoji reaction summary with count and users.
-     */
-    private function reactionSummary(Message $message): array
-    {
-        return $message->reactions
-            ->groupBy('reaction')
-            ->map(fn ($reactions, string $reaction): array => [
-                'reaction' => $reaction,
-                'count' => $reactions->count(),
-                'users' => $reactions
-                    ->map(fn ($item): array => [
-                        'id' => $item->user_id,
-                        'name' => trim(($item->user?->first_name ?? '').' '.($item->user?->last_name ?? '')),
-                    ])
-                    ->values(),
-            ])
-            ->values()
-            ->all();
-    }
-
-    /**
-     * Check if a user has an active subscription.
-     */
-    private function userHasActiveSubscription(int $userId): bool
-    {
-        return Subscription::where('user_id', $userId)
-            ->whereIn('status', ['active', 'trialing'])
             ->exists();
     }
 
@@ -471,6 +457,16 @@ class MessageController extends Controller
             ));
         }
 
+        $actorUnreadSummary = Conversation::unreadSummaryFor($currentUser->id);
+        event(new ConversationUpdated(
+            $conversation,
+            $currentUser,
+            $conversation->unreadCountFor($currentUser->id),
+            null,
+            $actorUnreadSummary['unread_conversation_count'],
+            $actorUnreadSummary['total_unread_messages'],
+        ));
+
         return response()->json([
             'success' => true,
             'message' => 'Message deleted successfully.',
@@ -506,6 +502,18 @@ class MessageController extends Controller
 
         if ($conversation->isDeletedFor($userId)) {
             return response()->json(['success' => false, 'message' => 'Conversation not found.'], 404);
+        }
+
+        return null;
+    }
+
+    private function ensureNotBlocked(int $userId, int $otherUserId): ?JsonResponse
+    {
+        if ($otherUserId > 0 && $this->support->isBlockedBetween($userId, $otherUserId)) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Messaging is unavailable because one of you has blocked the other.',
+            ], 403);
         }
 
         return null;

@@ -55,6 +55,15 @@ class IntegrationSettingSeeder extends Seeder
             'pusher_app_key' => 'Pusher',
             'pusher_app_secret' => 'Pusher',
             'pusher_app_cluster' => 'Pusher',
+
+            // Reverb (Self-Hosted WebSockets)
+            'broadcast_driver' => 'Reverb',
+            'reverb_app_id' => 'Reverb',
+            'reverb_app_key' => 'Reverb',
+            'reverb_app_secret' => 'Reverb',
+            'reverb_host' => 'Reverb',
+            'reverb_port' => 'Reverb',
+            'reverb_scheme' => 'Reverb',
         ];
 
         foreach ($settings as $key => $section) {

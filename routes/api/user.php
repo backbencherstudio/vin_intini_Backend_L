@@ -34,6 +34,7 @@ use App\Http\Controllers\Api\UserEducationController;
 use App\Http\Controllers\Api\UserExperienceController;
 use App\Http\Controllers\Api\UserJobPreferenceController;
 use App\Http\Controllers\Api\UserProfileController;
+use App\Http\Controllers\Api\UserSafetyController;
 use Illuminate\Support\Facades\Route;
 
 // Group, company, skill and institution suggestions for dropdown
@@ -295,38 +296,46 @@ Route::middleware('profile_completed')->group(function (): void {
     // conversation routes
     Route::get('/conversations', [ConversationController::class, 'index']);
     Route::get('/conversations/unread-count', [ConversationController::class, 'unreadCount']);
-    Route::post('/conversations/{conversation}/mark-read', [ConversationController::class, 'markAsRead']);
-    Route::post('/conversations/{conversation}/mark-unread', [ConversationController::class, 'markAsUnread']);
-    Route::post('/conversations/{conversation}/archive', [ConversationController::class, 'archive']);
-    Route::post('/conversations/{conversation}/unarchive', [ConversationController::class, 'unarchive']);
-    Route::delete('/conversations/{conversation}', [ConversationController::class, 'destroy']);
-    Route::post('/conversations/with/{user}', [ConversationController::class, 'showOrCreate'])->middleware('setup_completed');
+    Route::post('/conversations/{conversation}/mark-read', [ConversationController::class, 'markAsRead'])->middleware('throttle:messaging-action');
+    Route::post('/conversations/{conversation}/mark-unread', [ConversationController::class, 'markAsUnread'])->middleware('throttle:messaging-action');
+    Route::post('/conversations/{conversation}/archive', [ConversationController::class, 'archive'])->middleware('throttle:messaging-action');
+    Route::post('/conversations/{conversation}/unarchive', [ConversationController::class, 'unarchive'])->middleware('throttle:messaging-action');
+    Route::delete('/conversations/{conversation}', [ConversationController::class, 'destroy'])->middleware('throttle:messaging-action');
+    Route::post('/conversations/with/{user}', [ConversationController::class, 'showOrCreate'])->middleware(['setup_completed', 'throttle:messaging-action']);
 
     // message routes
     Route::get('/conversations/{conversation}/messages', [MessageController::class, 'index']);
-    Route::post('/conversations/{conversation}/messages', [MessageController::class, 'store'])->middleware('setup_completed');
-    Route::delete('/messages/{message}', [MessageController::class, 'destroy']);
-    Route::post('/messages/{message}/react', [MessageController::class, 'react']);
-    Route::delete('/messages/{message}/react', [MessageController::class, 'unreact']);
+    Route::post('/conversations/{conversation}/messages', [MessageController::class, 'store'])->middleware(['setup_completed', 'throttle:messaging-send']);
+    Route::get('/messages/{message}/download', [MessageController::class, 'download']);
+    Route::delete('/messages/{message}', [MessageController::class, 'destroy'])->middleware('throttle:messaging-action');
+    Route::post('/messages/{message}/react', [MessageController::class, 'react'])->middleware('throttle:messaging-action');
+    Route::delete('/messages/{message}/react', [MessageController::class, 'unreact'])->middleware('throttle:messaging-action');
 
     // industry conversation routes
     Route::get('/industry-conversations', [IndustryConversationController::class, 'index']);
     Route::get('/industry-conversations/unread-count', [IndustryConversationController::class, 'unreadCount']);
-    Route::get('/industry-conversations/search-users', [IndustryConversationController::class, 'searchUsers']);
-    Route::post('/industry-conversations/with-industry/{industry}', [IndustryConversationController::class, 'showOrCreateForUser'])->middleware('setup_completed');
-    Route::post('/industry-conversations/with-user/{user}', [IndustryConversationController::class, 'showOrCreateForIndustry']);
-    Route::post('/industry-conversations/{conversation}/mark-read', [IndustryConversationController::class, 'markAsRead']);
-    Route::post('/industry-conversations/{conversation}/mark-unread', [IndustryConversationController::class, 'markAsUnread']);
-    Route::post('/industry-conversations/{conversation}/archive', [IndustryConversationController::class, 'archive']);
-    Route::post('/industry-conversations/{conversation}/unarchive', [IndustryConversationController::class, 'unarchive']);
-    Route::delete('/industry-conversations/{conversation}', [IndustryConversationController::class, 'destroy']);
+    Route::get('/industry-conversations/search-users', [IndustryConversationController::class, 'searchUsers'])->middleware('throttle:messaging-action');
+    Route::post('/industry-conversations/with-industry/{industry}', [IndustryConversationController::class, 'showOrCreateForUser'])->middleware(['setup_completed', 'throttle:messaging-action']);
+    Route::post('/industry-conversations/with-user/{user}', [IndustryConversationController::class, 'showOrCreateForIndustry'])->middleware(['setup_completed', 'throttle:messaging-action']);
+    Route::post('/industry-conversations/{conversation}/mark-read', [IndustryConversationController::class, 'markAsRead'])->middleware('throttle:messaging-action');
+    Route::post('/industry-conversations/{conversation}/mark-unread', [IndustryConversationController::class, 'markAsUnread'])->middleware('throttle:messaging-action');
+    Route::post('/industry-conversations/{conversation}/archive', [IndustryConversationController::class, 'archive'])->middleware('throttle:messaging-action');
+    Route::post('/industry-conversations/{conversation}/unarchive', [IndustryConversationController::class, 'unarchive'])->middleware('throttle:messaging-action');
+    Route::delete('/industry-conversations/{conversation}', [IndustryConversationController::class, 'destroy'])->middleware('throttle:messaging-action');
 
     // industry message routes
     Route::get('/industry-conversations/{conversation}/messages', [IndustryMessageController::class, 'index']);
-    Route::post('/industry-conversations/{conversation}/messages', [IndustryMessageController::class, 'store'])->middleware('setup_completed');
-    Route::delete('/industry-messages/{message}', [IndustryMessageController::class, 'destroy']);
-    Route::post('/industry-messages/{message}/react', [IndustryMessageController::class, 'react']);
-    Route::delete('/industry-messages/{message}/react', [IndustryMessageController::class, 'unreact']);
+    Route::post('/industry-conversations/{conversation}/messages', [IndustryMessageController::class, 'store'])->middleware(['setup_completed', 'throttle:messaging-send']);
+    Route::get('/industry-messages/{message}/download', [IndustryMessageController::class, 'download']);
+    Route::delete('/industry-messages/{message}', [IndustryMessageController::class, 'destroy'])->middleware('throttle:messaging-action');
+    Route::post('/industry-messages/{message}/react', [IndustryMessageController::class, 'react'])->middleware('throttle:messaging-action');
+    Route::delete('/industry-messages/{message}/react', [IndustryMessageController::class, 'unreact'])->middleware('throttle:messaging-action');
+
+    // user safety (block & report)
+    Route::get('/safety/blocked-users', [UserSafetyController::class, 'blockedUsers']);
+    Route::post('/users/{user}/block', [UserSafetyController::class, 'blockUser'])->middleware('throttle:messaging-action');
+    Route::delete('/users/{user}/block', [UserSafetyController::class, 'unblockUser'])->middleware('throttle:messaging-action');
+    Route::post('/users/{user}/report', [UserSafetyController::class, 'reportUser'])->middleware('throttle:messaging-action');
 
     // plans & subscription routes
     Route::get('/plans', [SubscriptionController::class, 'plans']);

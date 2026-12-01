@@ -4,6 +4,7 @@ namespace App\Notifications;
 
 use App\Models\Connection;
 use App\Models\User;
+use App\Notifications\Concerns\ChecksBroadcastConfig;
 use Illuminate\Broadcasting\PrivateChannel;
 use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldQueue;
@@ -15,7 +16,7 @@ use NotificationChannels\Fcm\Resources\Notification as FcmNotification;
 
 class ConnectionRequestReceivedNotification extends Notification implements ShouldQueue
 {
-    use Queueable;
+    use ChecksBroadcastConfig, Queueable;
 
     public function __construct(
         public Connection $connectionRequest,
@@ -26,7 +27,7 @@ class ConnectionRequestReceivedNotification extends Notification implements Shou
     {
         $channels = ['database'];
 
-        if ($this->hasValidPusherBroadcastConfig()) {
+        if ($this->hasValidBroadcastConfig()) {
             $channels[] = 'broadcast';
         }
 
@@ -104,13 +105,5 @@ class ConnectionRequestReceivedNotification extends Notification implements Shou
                 'type' => class_basename(self::class),
                 'requested_at' => $this->connectionRequest->created_at?->toIso8601String(),
             ]);
-    }
-
-    private function hasValidPusherBroadcastConfig(): bool
-    {
-        return config('broadcasting.default') === 'pusher'
-            && filled(config('broadcasting.connections.pusher.app_id'))
-            && filled(config('broadcasting.connections.pusher.key'))
-            && filled(config('broadcasting.connections.pusher.secret'));
     }
 }

@@ -2,16 +2,24 @@
 
 namespace App\Http\Controllers\Api;
 
+use App\Events\IndustryConversationRead;
+use App\Events\IndustryConversationUpdated;
 use App\Http\Controllers\Controller;
 use App\Models\Industry;
 use App\Models\IndustryConversation;
 use App\Models\Subscription;
 use App\Models\User;
+use App\Models\UserBlock;
+use App\Services\Messaging\MessageSupportService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 
 class IndustryConversationController extends Controller
 {
+    public function __construct(
+        protected MessageSupportService $support
+    ) {}
+
     /**
      * List conversations for the industry dashboard or for a user chatting with industries.
      */
@@ -44,8 +52,11 @@ class IndustryConversationController extends Controller
                 ->pluck('user_id')
                 ->all();
 
+            $unreadCounts = IndustryConversation::unreadCountsForIndustry($industry->id);
+            $blockedUserIds = UserBlock::blockedUserIdsFor($currentUser->id);
+
             $data = $conversations
-                ->map(function (IndustryConversation $conv) use ($premiumUserIds): ?array {
+                ->map(function (IndustryConversation $conv) use ($premiumUserIds, $unreadCounts, $blockedUserIds): ?array {
                     $otherUser = $conv->user;
                     if (! $otherUser) {
                         return null;
@@ -68,6 +79,7 @@ class IndustryConversationController extends Controller
                             'title' => $otherUser->title,
                             'profile_image_url' => $otherUser->profile_image_url,
                             'has_premium' => in_array($otherUser->id, $premiumUserIds),
+                            'is_blocked' => in_array($otherUser->id, $blockedUserIds, true),
                         ],
                         'last_message' => $visibleLast ? [
                             'id' => $visibleLast->id,
@@ -77,11 +89,13 @@ class IndustryConversationController extends Controller
                             'file_name' => $visibleLast->file_name,
                             'sender_type' => $visibleLast->sender_type,
                             'sender_id' => $visibleLast->sender_id,
+                            'is_mine' => $visibleLast->sender_type === 'industry',
+                            'is_seen' => $conv->isMessageSeenByOther($visibleLast, true),
                             'created_at' => $visibleLast->created_at->toISOString(),
                             'created_at_diff' => $visibleLast->created_at->diffForHumans(),
                         ] : null,
                         'is_archived' => $conv->isArchivedForIndustry(),
-                        'unread_count' => $conv->unreadCountForIndustry(),
+                        'unread_count' => $unreadCounts[$conv->id] ?? 0,
                         '_search_name' => $userName,
                         'updated_at' => $conv->updated_at->toISOString(),
                     ];
@@ -116,8 +130,10 @@ class IndustryConversationController extends Controller
             ->orderByDesc('updated_at')
             ->get();
 
+        $userUnreadCounts = IndustryConversation::unreadCountsForUser($currentUser->id);
+
         $data = $conversations
-            ->map(function (IndustryConversation $conv): ?array {
+            ->map(function (IndustryConversation $conv) use ($userUnreadCounts): ?array {
                 $ind = $conv->industry;
                 if (! $ind) {
                     return null;
@@ -145,11 +161,13 @@ class IndustryConversationController extends Controller
                         'file_name' => $visibleLast->file_name,
                         'sender_type' => $visibleLast->sender_type,
                         'sender_id' => $visibleLast->sender_id,
+                        'is_mine' => $visibleLast->sender_type === 'user',
+                        'is_seen' => $conv->isMessageSeenByOther($visibleLast, false),
                         'created_at' => $visibleLast->created_at->toISOString(),
                         'created_at_diff' => $visibleLast->created_at->diffForHumans(),
                     ] : null,
                     'is_archived' => $conv->isArchivedForUser(),
-                    'unread_count' => $conv->unreadCountForUser(),
+                    'unread_count' => $userUnreadCounts[$conv->id] ?? 0,
                     '_search_name' => $ind->name,
                     'updated_at' => $conv->updated_at->toISOString(),
                 ];
@@ -240,11 +258,33 @@ class IndustryConversationController extends Controller
             ], 403);
         }
 
+        if ($user->isShieldedFrom($currentUser)) {
+            return response()->json([
+                'success' => false,
+                'status' => 'error',
+                'message' => 'Direct messaging with administrative accounts is not permitted.',
+            ], 403);
+        }
+
+        if ($user->trashed()) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Cannot start conversation with a deleted user.',
+            ], 403);
+        }
+
         if ($currentUser->id === $user->id) {
             return response()->json([
                 'success' => false,
                 'message' => 'Cannot start conversation with yourself.',
             ], 422);
+        }
+
+        if ($this->support->isBlockedBetween($currentUser->id, $user->id)) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Messaging is unavailable because one of you has blocked the other.',
+            ], 403);
         }
 
         $conversation = IndustryConversation::between($industry->id, $user->id);
@@ -289,22 +329,34 @@ class IndustryConversationController extends Controller
      */
     public function searchUsers(Request $request): JsonResponse
     {
-        $search = trim((string) $request->query('query', $request->query('search', '')));
         $currentUser = $request->user();
+
+        if (! $currentUser->industry()->exists()) {
+            return response()->json([
+                'success' => false,
+                'message' => 'You must have an industry profile to search users for industry messaging.',
+            ], 403);
+        }
+
+        $search = trim((string) $request->query('query', $request->query('search', '')));
 
         if (mb_strlen($search) < 2) {
             return response()->json(['success' => true, 'data' => []]);
         }
 
+        $escaped = $this->support->escapeLike($search);
+        $blockedIds = UserBlock::blockedUserIdsFor($currentUser->id);
+
         $users = User::query()
             ->excludeAdmins()
             ->where('id', '!=', $currentUser->id)
+            ->when($blockedIds !== [], fn ($q) => $q->whereNotIn('id', $blockedIds))
             ->whereNull('deleted_at')
-            ->where(function ($q) use ($search): void {
-                $q->where('first_name', 'like', "%{$search}%")
-                    ->orWhere('last_name', 'like', "%{$search}%")
-                    ->orWhereRaw("CONCAT(first_name, ' ', last_name) LIKE ?", ["%{$search}%"])
-                    ->orWhere('title', 'like', "%{$search}%");
+            ->where(function ($q) use ($escaped): void {
+                $q->where('first_name', 'like', "%{$escaped}%")
+                    ->orWhere('last_name', 'like', "%{$escaped}%")
+                    ->orWhereRaw("CONCAT(first_name, ' ', last_name) LIKE ?", ["%{$escaped}%"])
+                    ->orWhere('title', 'like', "%{$escaped}%");
             })
             ->limit(15)
             ->get(['id', 'first_name', 'last_name', 'title', 'profile_image']);
@@ -337,18 +389,25 @@ class IndustryConversationController extends Controller
     public function unreadCount(Request $request): JsonResponse
     {
         $currentUser = $request->user();
+        $mode = $request->query('mode', 'industry');
         $industry = $currentUser->industry;
 
-        if (! $industry) {
+        if ($mode === 'user' || ! $industry) {
             return response()->json([
                 'success' => true,
-                'data' => ['unread_conversation_count' => 0, 'total_unread_messages' => 0],
+                'data' => IndustryConversation::unreadSummaryForUser($currentUser->id),
             ]);
         }
 
+        $industryUnread = IndustryConversation::unreadSummaryForIndustry($industry->id);
+        $userUnread = IndustryConversation::unreadSummaryForUser($currentUser->id);
+
         return response()->json([
             'success' => true,
-            'data' => IndustryConversation::unreadSummaryForIndustry($industry->id),
+            'data' => [
+                ...$industryUnread,
+                'user_unread' => $userUnread,
+            ],
         ]);
     }
 
@@ -357,12 +416,26 @@ class IndustryConversationController extends Controller
         $currentUser = $request->user();
 
         if ($this->isIndustryOwner($currentUser, $conversation)) {
-            $conversation->markAsReadForIndustry();
+            $lastReadMessageId = $conversation->markAsReadForIndustry();
+            $readerType = 'industry';
         } elseif ((int) $conversation->user_id === (int) $currentUser->id) {
-            $conversation->markAsReadForUser();
+            $lastReadMessageId = $conversation->markAsReadForUser();
+            $readerType = 'user';
         } else {
             return response()->json(['success' => false, 'message' => 'Unauthorized.'], 403);
         }
+
+        if ($lastReadMessageId !== null) {
+            event(new IndustryConversationRead(
+                $conversation->id,
+                $readerType,
+                $currentUser->id,
+                $lastReadMessageId,
+                now()->toISOString(),
+            ));
+        }
+
+        $this->broadcastUnreadSummary($conversation, $currentUser);
 
         return response()->json(['success' => true, 'message' => 'Marked as read.']);
     }
@@ -379,6 +452,8 @@ class IndustryConversationController extends Controller
             return response()->json(['success' => false, 'message' => 'Unauthorized.'], 403);
         }
 
+        $this->broadcastUnreadSummary($conversation, $currentUser);
+
         return response()->json(['success' => true, 'message' => 'Marked as unread.']);
     }
 
@@ -393,6 +468,8 @@ class IndustryConversationController extends Controller
         } else {
             return response()->json(['success' => false, 'message' => 'Unauthorized.'], 403);
         }
+
+        $this->broadcastUnreadSummary($conversation, $currentUser);
 
         return response()->json(['success' => true, 'message' => 'Archived.']);
     }
@@ -409,6 +486,8 @@ class IndustryConversationController extends Controller
             return response()->json(['success' => false, 'message' => 'Unauthorized.'], 403);
         }
 
+        $this->broadcastUnreadSummary($conversation, $currentUser);
+
         return response()->json(['success' => true, 'message' => 'Unarchived.']);
     }
 
@@ -424,7 +503,27 @@ class IndustryConversationController extends Controller
             return response()->json(['success' => false, 'message' => 'Unauthorized.'], 403);
         }
 
+        $this->broadcastUnreadSummary($conversation, $currentUser);
+
         return response()->json(['success' => true, 'message' => 'Deleted.']);
+    }
+
+    private function broadcastUnreadSummary(IndustryConversation $conversation, User $actor): void
+    {
+        $isOwner = $this->isIndustryOwner($actor, $conversation);
+        $unreadCount = $isOwner ? $conversation->unreadCountForIndustry() : $conversation->unreadCountForUser();
+        $unreadSummary = $isOwner
+            ? IndustryConversation::unreadSummaryForIndustry($conversation->industry_id)
+            : IndustryConversation::unreadSummaryForUser($conversation->user_id);
+
+        event(new IndustryConversationUpdated(
+            $conversation,
+            $actor->id,
+            $unreadCount,
+            null,
+            $unreadSummary['unread_conversation_count'],
+            $unreadSummary['total_unread_messages'],
+        ));
     }
 
     protected function isIndustryOwner(User $user, IndustryConversation $conversation): bool

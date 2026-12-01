@@ -187,10 +187,12 @@ class IntegrationSettingTest extends TestCase
 
     public function test_admin_can_view_and_update_pusher_integration_settings(): void
     {
-        IntegrationSetting::create(['key' => 'pusher_app_id', 'value' => '2076168', 'section' => 'Pusher']);
-        IntegrationSetting::create(['key' => 'pusher_app_key', 'value' => 'b317efddf3bcedbd0d81', 'section' => 'Pusher']);
-        IntegrationSetting::create(['key' => 'pusher_app_secret', 'value' => 'a782b1febb8c9c9448d7', 'section' => 'Pusher']);
-        IntegrationSetting::create(['key' => 'pusher_app_cluster', 'value' => 'mt1', 'section' => 'Pusher']);
+        IntegrationSetting::updateOrCreate(['key' => 'pusher_app_id'], ['value' => '2076168', 'section' => 'Pusher']);
+        IntegrationSetting::updateOrCreate(['key' => 'pusher_app_key'], ['value' => 'b317efddf3bcedbd0d81', 'section' => 'Pusher']);
+        IntegrationSetting::updateOrCreate(['key' => 'pusher_app_secret'], ['value' => 'a782b1febb8c9c9448d7', 'section' => 'Pusher']);
+        IntegrationSetting::updateOrCreate(['key' => 'pusher_app_cluster'], ['value' => 'mt1', 'section' => 'Pusher']);
+        IntegrationSetting::updateOrCreate(['key' => 'broadcast_driver'], ['value' => '', 'section' => 'Reverb']);
+        IntegrationSetting::updateOrCreate(['key' => 'reverb_app_key'], ['value' => '', 'section' => 'Reverb']);
 
         $response = $this->actingAs($this->admin, 'api')
             ->getJson('/api/admin/integrations')
@@ -224,5 +226,51 @@ class IntegrationSettingTest extends TestCase
         $this->assertEquals('new_key', config('broadcasting.connections.pusher.key'));
         $this->assertEquals('eu', config('broadcasting.connections.pusher.options.cluster'));
         $this->assertEquals('pusher', config('broadcasting.default'));
+    }
+
+    public function test_admin_can_view_and_update_reverb_integration_settings(): void
+    {
+        IntegrationSetting::updateOrCreate(['key' => 'broadcast_driver'], ['value' => 'reverb', 'section' => 'Reverb']);
+        IntegrationSetting::updateOrCreate(['key' => 'reverb_app_id'], ['value' => '100001', 'section' => 'Reverb']);
+        IntegrationSetting::updateOrCreate(['key' => 'reverb_app_key'], ['value' => 'reverb_pub_key', 'section' => 'Reverb']);
+        IntegrationSetting::updateOrCreate(['key' => 'reverb_app_secret'], ['value' => 'reverb_secret_1234', 'section' => 'Reverb']);
+        IntegrationSetting::updateOrCreate(['key' => 'reverb_host'], ['value' => '127.0.0.1', 'section' => 'Reverb']);
+        IntegrationSetting::updateOrCreate(['key' => 'reverb_port'], ['value' => '8080', 'section' => 'Reverb']);
+        IntegrationSetting::updateOrCreate(['key' => 'reverb_scheme'], ['value' => 'http', 'section' => 'Reverb']);
+
+        $response = $this->actingAs($this->admin, 'api')
+            ->getJson('/api/admin/integrations')
+            ->assertOk()
+            ->assertJsonPath('success', true);
+
+        $reverbEntries = collect($response->json('data.Reverb'))->keyBy('key');
+        $this->assertEquals('reve••••••••1234', $reverbEntries['reverb_app_secret']['value']);
+
+        $this->actingAs($this->admin, 'api')
+            ->postJson('/api/admin/integrations', [
+                'settings' => [
+                    'broadcast_driver' => 'reverb',
+                    'reverb_app_id' => '900002',
+                    'reverb_app_key' => 'mindunite_reverb_key',
+                    'reverb_app_secret' => '',
+                    'reverb_host' => 'vini.softvenceomegaforce.cloud',
+                    'reverb_port' => '443',
+                    'reverb_scheme' => 'https',
+                ],
+            ])
+            ->assertOk();
+
+        Cache::forget('integration_settings');
+        app(IntegrationSettingsService::class)->applyOverrides();
+
+        $this->assertEquals('reverb', config('broadcasting.default'));
+        $this->assertEquals('900002', config('broadcasting.connections.reverb.app_id'));
+        $this->assertEquals('mindunite_reverb_key', config('broadcasting.connections.reverb.key'));
+        $this->assertEquals('reverb_secret_1234', config('broadcasting.connections.reverb.secret'));
+        $this->assertEquals('vini.softvenceomegaforce.cloud', config('broadcasting.connections.reverb.options.host'));
+        $this->assertEquals('443', config('broadcasting.connections.reverb.options.port'));
+        $this->assertTrue((bool) config('broadcasting.connections.reverb.options.useTLS'));
+        $this->assertEquals('mindunite_reverb_key', config('reverb.apps.apps.0.key'));
+        $this->assertEquals('vini.softvenceomegaforce.cloud', config('reverb.servers.reverb.hostname'));
     }
 }
