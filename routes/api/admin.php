@@ -7,11 +7,10 @@ use App\Http\Controllers\Admin\Api\AdCampaignAdminController;
 use App\Http\Controllers\Admin\Api\AdminDashboardController;
 use App\Http\Controllers\Admin\Api\BoostPackageAdminController;
 use App\Http\Controllers\Admin\Api\CityAdminController;
+use App\Http\Controllers\Admin\Api\CompanyController;
 use App\Http\Controllers\Admin\Api\ContactUsController;
 use App\Http\Controllers\Admin\Api\IndustryCategoryController;
-use App\Http\Controllers\Admin\Api\CompanyController;
 use App\Http\Controllers\Admin\Api\InstitutionReportController;
-use App\Http\Controllers\Admin\Api\SkillController;
 use App\Http\Controllers\Admin\Api\IntegrationSettingController;
 use App\Http\Controllers\Admin\Api\JobManagementController;
 use App\Http\Controllers\Admin\Api\PageController;
@@ -20,9 +19,11 @@ use App\Http\Controllers\Admin\Api\PlanController;
 use App\Http\Controllers\Admin\Api\PostBaccalaureateController;
 use App\Http\Controllers\Admin\Api\ProductManagementController;
 use App\Http\Controllers\Admin\Api\PublicationManagementController;
+use App\Http\Controllers\Admin\Api\SkillController;
 use App\Http\Controllers\Admin\Api\SubscriptionManagementController;
 use App\Http\Controllers\Admin\Api\TransactionController;
 use App\Http\Controllers\Admin\Api\UserManagementController;
+use App\Http\Controllers\Admin\Api\UserReportController;
 use App\Http\Controllers\Api\UserController;
 use Illuminate\Support\Facades\Route;
 
@@ -84,6 +85,11 @@ Route::prefix('admin')->group(function (): void {
         Route::get('users/{id}', [UserManagementController::class, 'show']);
         Route::post('users/{id}/toggle-suspend', [UserManagementController::class, 'toggleSuspend']);
         Route::get('leave-request', [UserManagementController::class, 'getDeletedAccountLogs']);
+        Route::get('reports', [UserReportController::class, 'index']);
+        Route::get('reports/{id}', [UserReportController::class, 'show'])->whereNumber('id');
+        Route::patch('reports/{id}/status', [UserReportController::class, 'updateStatus'])->whereNumber('id');
+        Route::patch('reports/{id}/note', [UserReportController::class, 'updateNote'])->whereNumber('id');
+        Route::delete('reports/{id}', [UserReportController::class, 'destroy'])->whereNumber('id');
     });
 
     // Partners (Pro Industry Companies) Management

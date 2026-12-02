@@ -4,21 +4,19 @@ declare(strict_types=1);
 
 namespace App\Http\Controllers\Api;
 
-use App\Events\UserBlockUpdated;
 use App\Http\Controllers\Controller;
-use App\Models\Conversation;
-use App\Models\IndustryConversation;
 use App\Models\User;
 use App\Models\UserBlock;
 use App\Models\UserReport;
-use App\Services\Messaging\MessageSupportService;
+use App\Services\Safety\ReportService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Validation\Rule;
 
 class UserSafetyController extends Controller
 {
     public function __construct(
-        protected MessageSupportService $support,
+        protected ReportService $reportService,
     ) {}
 
     /**
@@ -72,7 +70,7 @@ class UserSafetyController extends Controller
             'blocked_id' => $user->id,
         ]);
 
-        $this->broadcastBlockStatus($currentUser->id, $user->id);
+        $this->reportService->broadcastBlockStatus($currentUser->id, $user->id);
 
         return response()->json([
             'success' => true,
@@ -92,7 +90,7 @@ class UserSafetyController extends Controller
             ->where('blocked_id', $user->id)
             ->delete();
 
-        $this->broadcastBlockStatus($currentUser->id, $user->id);
+        $this->reportService->broadcastBlockStatus($currentUser->id, $user->id);
 
         return response()->json([
             'success' => true,
@@ -102,77 +100,37 @@ class UserSafetyController extends Controller
     }
 
     /**
-     * Report a user (optionally linked to a conversation) and optionally block them.
+     * Report a user for abuse, spam, or policy violation via the unified reporting service.
      */
     public function reportUser(Request $request, User $user): JsonResponse
     {
-        $currentUser = $request->user();
-
-        if ($currentUser->id === $user->id) {
-            return response()->json(['success' => false, 'message' => 'Cannot report yourself.'], 422);
-        }
-
         $validated = $request->validate([
-            'reason' => ['required', 'string', 'in:spam,harassment,inappropriate,scam,impersonation,other'],
-            'details' => ['nullable', 'string', 'max:2000'],
-            'conversation_id' => ['nullable', 'integer'],
-            'industry_conversation_id' => ['nullable', 'integer'],
+            'reason' => ['required', 'string', Rule::in(array_keys(UserReport::REASON_LABELS))],
+            'details' => ['nullable', 'string', 'max:1000'],
+            'conversation_id' => ['nullable', 'integer', 'exists:conversations,id'],
+            'industry_conversation_id' => ['nullable', 'integer', 'exists:industry_conversations,id'],
             'also_block' => ['sometimes', 'boolean'],
         ]);
 
-        $conversationId = $validated['conversation_id'] ?? null;
-        if ($conversationId !== null && ! Conversation::where('id', $conversationId)->forUser($currentUser->id)->exists()) {
-            return response()->json(['success' => false, 'message' => 'Conversation not found.'], 404);
-        }
+        $result = $this->reportService->submitReport(
+            $request->user(),
+            UserReport::TYPE_USER,
+            $user->id,
+            $validated,
+        );
 
-        $industryConversationId = $validated['industry_conversation_id'] ?? null;
-        if ($industryConversationId !== null) {
-            $conv = IndustryConversation::with('industry')->find($industryConversationId);
-            $isParticipant = $conv && ((int) $conv->user_id === $currentUser->id || (int) $conv->industry?->created_by === $currentUser->id);
-            if (! $isParticipant) {
-                return response()->json(['success' => false, 'message' => 'Industry conversation not found.'], 404);
-            }
-        }
-
-        $report = UserReport::create([
-            'reporter_id' => $currentUser->id,
-            'reported_user_id' => $user->id,
-            'conversation_id' => $conversationId,
-            'industry_conversation_id' => $industryConversationId,
-            'reason' => $validated['reason'],
-            'details' => $validated['details'] ?? null,
-            'status' => 'pending',
-        ]);
-
-        if ($request->boolean('also_block')) {
-            UserBlock::firstOrCreate([
-                'blocker_id' => $currentUser->id,
-                'blocked_id' => $user->id,
-            ]);
-
-            $this->broadcastBlockStatus($currentUser->id, $user->id);
-        }
+        /** @var UserReport $report */
+        $report = $result['report'];
 
         return response()->json([
             'success' => true,
-            'message' => 'Report submitted. Our moderation team will review it shortly.',
+            'message' => $result['blocked']
+                ? 'Report submitted and user blocked. Thank you for keeping Mind Unite safe.'
+                : 'Report submitted. Thank you for helping keep Mind Unite safe.',
             'data' => [
-                'id' => $report->id,
-                'status' => $report->status,
+                'report_id' => $report->id,
+                'blocked' => $result['blocked'],
             ],
         ], 201);
-    }
-
-    /**
-     * Broadcast updated block state to both users using per-recipient privacy-safe payloads.
-     */
-    private function broadcastBlockStatus(int $actorId, int $targetId): void
-    {
-        $isBlockedBetween = $this->support->isBlockedBetween($actorId, $targetId);
-        $actorBlockedTarget = UserBlock::where('blocker_id', $actorId)->where('blocked_id', $targetId)->exists();
-        $targetBlockedActor = UserBlock::where('blocker_id', $targetId)->where('blocked_id', $actorId)->exists();
-
-        event(new UserBlockUpdated($actorId, $targetId, $isBlockedBetween, $actorBlockedTarget));
-        event(new UserBlockUpdated($targetId, $actorId, $isBlockedBetween, $targetBlockedActor));
     }
 }

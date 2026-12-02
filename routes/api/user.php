@@ -27,6 +27,7 @@ use App\Http\Controllers\Api\PostController;
 use App\Http\Controllers\Api\ProductBoostController;
 use App\Http\Controllers\Api\PublicationBoostController;
 use App\Http\Controllers\Api\PublicationController;
+use App\Http\Controllers\Api\ReportController;
 use App\Http\Controllers\Api\SecuritySettingsController;
 use App\Http\Controllers\Api\SubscriptionController;
 use App\Http\Controllers\Api\TimelineController;
@@ -331,7 +332,8 @@ Route::middleware('profile_completed')->group(function (): void {
     Route::post('/industry-messages/{message}/react', [IndustryMessageController::class, 'react'])->middleware('throttle:messaging-action');
     Route::delete('/industry-messages/{message}/react', [IndustryMessageController::class, 'unreact'])->middleware('throttle:messaging-action');
 
-    // user safety (block & report)
+    // user safety & unified reporting
+    Route::post('/reports', [ReportController::class, 'store'])->middleware('throttle:messaging-action');
     Route::get('/safety/blocked-users', [UserSafetyController::class, 'blockedUsers']);
     Route::post('/users/{user}/block', [UserSafetyController::class, 'blockUser'])->middleware('throttle:messaging-action');
     Route::delete('/users/{user}/block', [UserSafetyController::class, 'unblockUser'])->middleware('throttle:messaging-action');
