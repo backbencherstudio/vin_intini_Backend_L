@@ -301,6 +301,8 @@ class MessagingSecurityAndReverbTest extends TestCase
 
         $alice = $this->makeUser('user', 'Alice', 'Read');
         $bob = $this->makeUser('user', 'Bob', 'Reader');
+        $alice->update(['username' => 'alice-read']);
+        $bob->update(['username' => 'bob-reader']);
         $this->connectUsers($alice, $bob);
         $conv = Conversation::betweenUsers($alice->id, $bob->id);
 
@@ -316,13 +318,22 @@ class MessagingSecurityAndReverbTest extends TestCase
             ->getJson("/api/conversations/{$conv->id}/messages")
             ->assertOk();
 
-        Event::assertDispatched(ConversationRead::class, fn (ConversationRead $e): bool => $e->readerId === $bob->id && $e->lastReadMessageId === $msgId);
+        Event::assertDispatched(ConversationRead::class, function (ConversationRead $e) use ($alice, $bob, $conv, $msgId): bool {
+            $channels = array_map(fn ($channel) => $channel->name, $e->broadcastOn());
+
+            return $e->readerId === $bob->id
+                && $e->otherUserId === $alice->id
+                && $e->lastReadMessageId === $msgId
+                && in_array('private-conversation.'.$conv->id, $channels, true)
+                && in_array('private-App.Models.User.'.$alice->id, $channels, true);
+        });
 
         $aliceView = $this->actingAs($alice, 'api')
             ->getJson("/api/conversations/{$conv->id}/messages")
             ->assertOk();
 
-        $aliceView->assertJsonPath('data.0.is_seen', true);
+        $aliceView->assertJsonPath('data.0.is_seen', true)
+            ->assertJsonPath('other_user.username', $bob->username);
 
         // Industry -> User real unread summary and notification
         [$owner, $industry] = $this->createIndustryOwner();
@@ -336,8 +347,57 @@ class MessagingSecurityAndReverbTest extends TestCase
             ])
             ->assertCreated();
 
-        Event::assertDispatched(IndustryConversationUpdated::class, fn (IndustryConversationUpdated $e): bool => $e->receiverId === $alice->id && $e->totalUnreadMessages === 1);
+        Event::assertDispatched(IndustryConversationUpdated::class, function (IndustryConversationUpdated $e) use ($alice, $industry): bool {
+            $payload = $e->broadcastWith();
+
+            return $e->receiverId === $alice->id
+                && $e->totalUnreadMessages === 1
+                && ($payload['scope'] ?? null) === 'user'
+                && ($payload['industry']['id'] ?? null) === $industry->id
+                && ($payload['industry']['name'] ?? null) === $industry->name
+                && array_key_exists('logo', $payload['industry'] ?? []);
+        });
         Notification::assertSentTo([$alice], NewIndustryMessageNotification::class);
+
+        $this->actingAs($alice, 'api')
+            ->postJson("/api/industry-conversations/{$indConv->id}/mark-read")
+            ->assertOk();
+
+        Event::assertDispatched(IndustryConversationRead::class, function (IndustryConversationRead $e) use ($owner, $alice, $indConv): bool {
+            $channels = array_map(fn ($channel) => $channel->name, $e->broadcastOn());
+
+            return $e->readerId === $alice->id
+                && $e->otherUserId === $owner->id
+                && in_array('private-industry-conversation.'.$indConv->id, $channels, true)
+                && in_array('private-App.Models.User.'.$owner->id, $channels, true);
+        });
+
+        $this->actingAs($owner, 'api')
+            ->getJson("/api/industry-conversations/{$indConv->id}/messages")
+            ->assertOk()
+            ->assertJsonPath('user.username', 'alice-read')
+            ->assertJsonPath('user.has_premium', false);
+
+        $this->actingAs($alice, 'api')
+            ->getJson("/api/industry-conversations/{$indConv->id}/messages")
+            ->assertOk()
+            ->assertJsonPath('industry.has_premium', true);
+
+        // Industry owner (pro_industry user without subscription row) still carries verified badge
+        $this->connectUsers($alice, $owner);
+        $ownerConv = Conversation::betweenUsers($alice->id, $owner->id);
+        $this->actingAs($alice, 'api')
+            ->getJson("/api/conversations/{$ownerConv->id}/messages")
+            ->assertOk()
+            ->assertJsonPath('other_user.has_premium', true);
+
+        $this->actingAs($alice, 'api')
+            ->getJson('/api/conversations')
+            ->assertOk()
+            ->assertJsonFragment([
+                'id' => $owner->id,
+                'has_premium' => true,
+            ]);
     }
 
     public function test_participants_can_download_message_attachment_with_content_disposition(): void

@@ -7,7 +7,6 @@ use App\Events\IndustryConversationUpdated;
 use App\Http\Controllers\Controller;
 use App\Models\Industry;
 use App\Models\IndustryConversation;
-use App\Models\Subscription;
 use App\Models\User;
 use App\Models\UserBlock;
 use App\Services\Messaging\MessageSupportService;
@@ -46,11 +45,7 @@ class IndustryConversationController extends Controller
                 ->orderByDesc('updated_at')
                 ->get();
 
-            $premiumUserIds = Subscription::query()
-                ->whereIn('status', ['active', 'trialing'])
-                ->whereIn('user_id', $conversations->pluck('user_id')->unique())
-                ->pluck('user_id')
-                ->all();
+            $premiumUserIds = User::verifiedBadgeUserIds($conversations->pluck('user_id'));
 
             $unreadCounts = IndustryConversation::unreadCountsForIndustry($industry->id, $status === 'archived');
             $blockedUserIds = UserBlock::blockedUserIdsFor($currentUser->id);
@@ -73,6 +68,7 @@ class IndustryConversationController extends Controller
                         'industry_id' => $conv->industry_id,
                         'user' => [
                             'id' => $otherUser->id,
+                            'username' => $otherUser->username,
                             'name' => $userName,
                             'first_name' => $otherUser->first_name,
                             'last_name' => $otherUser->last_name,
@@ -152,6 +148,7 @@ class IndustryConversationController extends Controller
                         'industry' => $ind->industry,
                         'logo' => $ind->logo,
                         'cover_image' => $ind->cover_image,
+                        'has_premium' => true,
                     ],
                     'last_message' => $visibleLast ? [
                         'id' => $visibleLast->id,
@@ -227,6 +224,7 @@ class IndustryConversationController extends Controller
                     'address' => $industry->address,
                     'logo' => $industry->logo,
                     'cover_image' => $industry->cover_image,
+                    'has_premium' => true,
                 ],
                 'last_message' => $lastMsg ? [
                     'id' => $lastMsg->id,
@@ -301,13 +299,14 @@ class IndustryConversationController extends Controller
                 'industry_id' => $industry->id,
                 'user' => [
                     'id' => $otherUser->id,
+                    'username' => $otherUser->username,
                     'name' => trim(($otherUser->first_name ?? '').' '.($otherUser->last_name ?? '')),
                     'first_name' => $otherUser->first_name,
                     'last_name' => $otherUser->last_name,
                     'title' => $otherUser->title,
                     'profile_image_url' => $otherUser->profile_image_url,
                     'cover_image_url' => $otherUser->cover_image_url,
-                    'has_premium' => $otherUser->subscriptions()->whereIn('status', ['active', 'trialing'])->exists(),
+                    'has_premium' => $otherUser->hasVerifiedBadge(),
                 ],
                 'last_message' => $lastMsg ? [
                     'id' => $lastMsg->id,
@@ -361,11 +360,7 @@ class IndustryConversationController extends Controller
             ->limit(15)
             ->get(['id', 'first_name', 'last_name', 'title', 'profile_image']);
 
-        $premiumUserIds = Subscription::query()
-            ->whereIn('status', ['active', 'trialing'])
-            ->whereIn('user_id', $users->pluck('id'))
-            ->pluck('user_id')
-            ->all();
+        $premiumUserIds = User::verifiedBadgeUserIds($users->pluck('id'));
 
         $data = $users->map(fn (User $u): array => [
             'id' => $u->id,
@@ -426,12 +421,17 @@ class IndustryConversationController extends Controller
         }
 
         if ($lastReadMessageId !== null) {
+            $otherUserId = $readerType === 'industry'
+                ? (int) $conversation->user_id
+                : ($conversation->industry?->created_by ? (int) $conversation->industry->created_by : null);
+
             event(new IndustryConversationRead(
                 $conversation->id,
                 $readerType,
                 $currentUser->id,
                 $lastReadMessageId,
                 now()->toISOString(),
+                $otherUserId,
             ));
         }
 
@@ -523,6 +523,7 @@ class IndustryConversationController extends Controller
             null,
             $unreadSummary['unread_conversation_count'],
             $unreadSummary['total_unread_messages'],
+            $isOwner ? 'industry' : 'user',
         ));
     }
 

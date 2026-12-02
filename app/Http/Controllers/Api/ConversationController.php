@@ -9,7 +9,6 @@ use App\Http\Controllers\Controller;
 use App\Models\Connection;
 use App\Models\Conversation;
 use App\Models\Message;
-use App\Models\Subscription;
 use App\Models\User;
 use App\Models\UserBlock;
 use App\Services\Messaging\MessageSupportService;
@@ -57,6 +56,7 @@ class ConversationController extends Controller
                     'id' => $conversation->id,
                     'user' => [
                         'id' => $otherUser->id,
+                        'username' => $otherUser->username,
                         'name' => trim(($otherUser->first_name ?? '').' '.($otherUser->last_name ?? '')),
                         'profile_image_url' => $otherUser->profile_image_url,
                         'has_premium' => in_array($otherUser->id, $premiumUserIds),
@@ -116,11 +116,16 @@ class ConversationController extends Controller
 
         $lastReadMessageId = $conversation->markAsReadFor($currentUser->id);
         if ($lastReadMessageId !== null) {
+            $otherUserId = (int) $conversation->user_id_1 === (int) $currentUser->id
+                ? (int) $conversation->user_id_2
+                : (int) $conversation->user_id_1;
+
             event(new ConversationRead(
                 $conversation->id,
                 $currentUser->id,
                 $lastReadMessageId,
                 now()->toISOString(),
+                $otherUserId,
             ));
         }
 
@@ -258,13 +263,14 @@ class ConversationController extends Controller
                 'id' => $conversation->id,
                 'user' => [
                     'id' => $otherUser->id,
+                    'username' => $otherUser->username,
                     'name' => trim(($otherUser->first_name ?? '').' '.($otherUser->last_name ?? '')),
                     'first_name' => $otherUser->first_name,
                     'last_name' => $otherUser->last_name,
                     'title' => $otherUser->title,
                     'profile_image_url' => $otherUser->profile_image_url,
                     'cover_image_url' => $otherUser->cover_image_url,
-                    'has_premium' => $this->userHasActiveSubscription($otherUser->id),
+                    'has_premium' => $otherUser->hasVerifiedBadge(),
                 ],
                 'last_message' => $lastMessage instanceof Message ? [
                     'id' => $lastMessage->id,
@@ -365,7 +371,7 @@ class ConversationController extends Controller
     }
 
     /**
-     * Load ids of users with an active subscription among conversation partners.
+     * Load ids of users with an active subscription or industry account among conversation partners.
      *
      * @param  Collection  $conversations
      */
@@ -377,24 +383,7 @@ class ConversationController extends Controller
             ->unique()
             ->values();
 
-        if ($userIds->isEmpty()) {
-            return [];
-        }
-
-        return Subscription::whereIn('user_id', $userIds)
-            ->whereIn('status', ['active', 'trialing'])
-            ->pluck('user_id')
-            ->all();
-    }
-
-    /**
-     * Check if a user has an active subscription.
-     */
-    private function userHasActiveSubscription(int $userId): bool
-    {
-        return Subscription::where('user_id', $userId)
-            ->whereIn('status', ['active', 'trialing'])
-            ->exists();
+        return User::verifiedBadgeUserIds($userIds);
     }
 
     protected function isProIndustryUser(User $user): bool

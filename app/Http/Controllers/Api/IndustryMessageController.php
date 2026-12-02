@@ -61,12 +61,17 @@ class IndustryMessageController extends Controller
         }
 
         if ($shouldMarkRead && $lastReadMessageId !== null) {
+            $otherUserId = $isIndustryOwner
+                ? (int) $conversation->user_id
+                : ($conversation->industry?->created_by ? (int) $conversation->industry->created_by : null);
+
             event(new IndustryConversationRead(
                 $conversation->id,
                 $isIndustryOwner ? 'industry' : 'user',
                 $currentUser->id,
                 $lastReadMessageId,
                 now()->toISOString(),
+                $otherUserId,
             ));
 
             $unreadSummary = $isIndustryOwner
@@ -80,6 +85,7 @@ class IndustryMessageController extends Controller
                 null,
                 $unreadSummary['unread_conversation_count'],
                 $unreadSummary['total_unread_messages'],
+                $isIndustryOwner ? 'industry' : 'user',
             ));
         }
 
@@ -142,13 +148,14 @@ class IndustryMessageController extends Controller
         $participantInfo = $isIndustryOwner ? [
             'user' => [
                 'id' => $otherUser->id,
+                'username' => $otherUser->username,
                 'name' => trim(($otherUser->first_name ?? '').' '.($otherUser->last_name ?? '')),
                 'first_name' => $otherUser->first_name,
                 'last_name' => $otherUser->last_name,
                 'title' => $otherUser->title,
                 'profile_image_url' => $otherUser->profile_image_url,
                 'cover_image_url' => $otherUser->cover_image_url,
-                'has_premium' => $this->support->userHasActiveSubscription($otherUser->id),
+                'has_premium' => $otherUser->hasVerifiedBadge(),
                 'is_blocked' => $isBlocked,
                 'blocked_by_me' => $blockedByMe,
                 'other_last_read_message_id' => $conversation->user_last_read_message_id,
@@ -164,6 +171,7 @@ class IndustryMessageController extends Controller
                 'address' => $industry->address,
                 'logo' => $industry->logo,
                 'cover_image' => $industry->cover_image,
+                'has_premium' => true,
                 'is_blocked' => $isBlocked,
                 'blocked_by_me' => $blockedByMe,
                 'other_last_read_message_id' => $conversation->industry_last_read_message_id,
@@ -304,6 +312,7 @@ class IndustryMessageController extends Controller
                     $message,
                     $unreadSummary['unread_conversation_count'],
                     $unreadSummary['total_unread_messages'],
+                    $isIndustryOwner ? 'user' : 'industry',
                 ));
 
                 $recipient = $isIndustryOwner ? $conversation->user : User::find($receiverId);

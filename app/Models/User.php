@@ -277,6 +277,41 @@ class User extends Authenticatable implements JWTSubject
         return $this->hasOne(Otp::class)->where('type', OtpType::RECOVERY_EMAIL->value);
     }
 
+    public function hasVerifiedBadge(): bool
+    {
+        return $this->hasActiveSubscription() || $this->industry()->exists();
+    }
+
+    /**
+     * Batch-resolve user IDs that qualify for the verified badge (premium or industry pro).
+     *
+     * @return list<int>
+     */
+    public static function verifiedBadgeUserIds(iterable $userIds): array
+    {
+        $ids = collect($userIds)->filter()->unique()->values();
+
+        if ($ids->isEmpty()) {
+            return [];
+        }
+
+        $subscribedIds = Subscription::whereIn('user_id', $ids)
+            ->whereIn('status', ['active', 'trialing'])
+            ->get()
+            ->filter(fn (Subscription $subscription): bool => $subscription->isActive())
+            ->pluck('user_id');
+
+        $industryOwnerIds = Industry::whereIn('created_by', $ids)
+            ->pluck('created_by');
+
+        return $subscribedIds
+            ->merge($industryOwnerIds)
+            ->map(fn ($id): int => (int) $id)
+            ->unique()
+            ->values()
+            ->all();
+    }
+
     public function hasActiveSubscription(?PlanType $type = null, int $gracePeriodDays = 0): bool
     {
         $now = now();

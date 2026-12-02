@@ -51,11 +51,16 @@ class MessageController extends Controller
         if ($shouldMarkRead) {
             $lastReadMessageId = $conversation->markAsReadFor($currentUser->id);
             if ($lastReadMessageId !== null) {
+                $otherUserId = (int) $conversation->user_id_1 === (int) $currentUser->id
+                    ? (int) $conversation->user_id_2
+                    : (int) $conversation->user_id_1;
+
                 event(new ConversationRead(
                     $conversation->id,
                     $currentUser->id,
                     $lastReadMessageId,
                     now()->toISOString(),
+                    $otherUserId,
                 ));
             }
         }
@@ -147,13 +152,14 @@ class MessageController extends Controller
             'unread_count' => $unreadCount,
             'other_user' => $otherUser instanceof User ? [
                 'id' => $otherUser->id,
+                'username' => $otherUser->username,
                 'name' => trim(($otherUser->first_name ?? '').' '.($otherUser->last_name ?? '')),
                 'first_name' => $otherUser->first_name,
                 'last_name' => $otherUser->last_name,
                 'title' => $otherUser->title,
                 'profile_image_url' => $otherUser->profile_image_url,
                 'cover_image_url' => $otherUser->cover_image_url,
-                'has_premium' => $this->support->userHasActiveSubscription($otherUser->id),
+                'has_premium' => $otherUser->hasVerifiedBadge(),
                 'is_connected' => $effectiveConnected,
                 'is_blocked' => $isBlocked,
                 'blocked_by_me' => $blockedByMe,

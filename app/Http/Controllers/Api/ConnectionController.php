@@ -6,7 +6,6 @@ use App\Events\ConnectionRemoved;
 use App\Http\Controllers\Controller;
 use App\Models\Connection;
 use App\Models\Conversation;
-use App\Models\Subscription;
 use App\Models\User;
 use App\Models\UserFollow;
 use App\Notifications\ConnectionRequestAcceptedNotification;
@@ -808,15 +807,7 @@ class ConnectionController extends Controller
 
     private function loadPremiumUserIds(Collection $userIds): array
     {
-        if ($userIds->isEmpty()) {
-            return [];
-        }
-
-        return Subscription::whereIn('user_id', $userIds)
-            ->get()
-            ->filter(fn (Subscription $subscription): bool => $subscription->isActive())
-            ->pluck('user_id')
-            ->all();
+        return User::verifiedBadgeUserIds($userIds);
     }
 
     private function buildMutualConnectionsMap(int $currentUserId, Collection $counterpartIds): array

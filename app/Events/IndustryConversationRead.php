@@ -20,13 +20,20 @@ class IndustryConversationRead implements ShouldBroadcastNow
         public int $readerId,
         public ?int $lastReadMessageId,
         public string $readAt,
+        public ?int $otherUserId = null,
     ) {}
 
     public function broadcastOn(): array
     {
-        return [
+        $channels = [
             new PrivateChannel('industry-conversation.'.$this->conversationId),
         ];
+
+        if ($this->otherUserId && $this->otherUserId !== $this->readerId) {
+            $channels[] = new PrivateChannel('App.Models.User.'.$this->otherUserId);
+        }
+
+        return $channels;
     }
 
     public function broadcastAs(): string
