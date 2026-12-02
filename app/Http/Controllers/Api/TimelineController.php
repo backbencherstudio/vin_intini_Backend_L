@@ -15,11 +15,9 @@ class TimelineController extends Controller
     public function timeline(Request $request, $userId)
     {
         $authUser = auth('api')->user();
-        $isOwnProfile = $authUser->id == $userId;
 
         $targetUser = User::with('profile:user_id,privacy_profile_activity')
-            ->where('username', $userId)
-            ->orWhere('id', $userId)
+            ->byIdentifier($userId)
             ->first();
 
         if (! $targetUser || $targetUser->isShieldedFrom($authUser)) {

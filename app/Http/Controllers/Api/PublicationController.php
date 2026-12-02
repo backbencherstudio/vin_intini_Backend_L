@@ -11,6 +11,7 @@ use App\Models\Publication;
 use App\Models\PublicationLike;
 use App\Models\PublicationView;
 use App\Models\User;
+use App\Services\Advertising\BoostSettingService;
 use Carbon\Carbon;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -195,7 +196,7 @@ class PublicationController extends Controller
         $baseSlug = Str::slug($validated['title']);
         $uniqueSlug = $baseSlug.'-'.Str::lower(Str::random(6));
 
-        $newReleaseHours = app(\App\Services\Advertising\BoostSettingService::class)->getNewReleaseHours();
+        $newReleaseHours = app(BoostSettingService::class)->getNewReleaseHours();
         $isNewRelease = ($validated['status'] ?? 'active') === 'active' && $newReleaseHours > 0;
         $newReleaseExpiresAt = $isNewRelease ? now()->addHours($newReleaseHours) : null;
 
@@ -438,11 +439,14 @@ class PublicationController extends Controller
      */
     private function findPublication(int|string $id, array $relations = []): Publication
     {
+        $raw = trim((string) $id);
         $query = Publication::query()
-            ->where(function ($q) use ($id): void {
-                $q->where('id', $id)
-                    ->orWhere('publication_id', (string) $id)
-                    ->orWhere('slug', (string) $id);
+            ->where(function ($q) use ($raw): void {
+                $q->where('publication_id', $raw)
+                    ->orWhere('slug', $raw);
+                if (ctype_digit($raw)) {
+                    $q->orWhere('id', (int) $raw);
+                }
             });
 
         if ($relations !== []) {

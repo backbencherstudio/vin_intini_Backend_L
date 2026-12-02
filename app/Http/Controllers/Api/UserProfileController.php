@@ -11,8 +11,10 @@ use App\Models\Institution;
 use App\Models\LoginActivity;
 use App\Models\Skill;
 use App\Models\User;
+use App\Services\Auth\RefreshTokenService;
 use App\Services\Media\ProfileImageService;
 use App\Services\Profile\ProfileSetupChecklistService;
+use App\Services\Security\SecurityAuditService;
 use Carbon\Carbon;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Cache;
@@ -145,11 +147,7 @@ class UserProfileController extends Controller
             'educations.institution',
             'experiences.company',
         ])
-            // ->find($id);
-            ->where(function ($q) use ($username): void {
-                $q->where('username', $username)
-                    ->orWhere('id', $username);
-            })
+            ->byIdentifier($username)
             ->whereNull('deleted_at')
             ->first();
 
@@ -414,6 +412,9 @@ class UserProfileController extends Controller
 
         if (! $user->username) {
             $baseSlug = Str::slug($request->first_name.' '.$request->last_name, '-');
+            if ($baseSlug === '') {
+                $baseSlug = 'user';
+            }
             $finalUsername = $baseSlug;
             $counter = 1;
 
@@ -800,7 +801,7 @@ class UserProfileController extends Controller
             $otherActivityIds = (clone $otherSessions)->pluck('id')->all();
             $otherSessions->update(['is_active' => false]);
 
-            app(\App\Services\Auth\RefreshTokenService::class)->revokeForActivities($otherActivityIds);
+            app(RefreshTokenService::class)->revokeForActivities($otherActivityIds);
 
             $ttl = now()->addMinutes((int) config('jwt.rolling_window', 43200));
             foreach ($tokenIds as $tid) {
@@ -811,7 +812,7 @@ class UserProfileController extends Controller
         } catch (\Exception) {
         }
 
-        app(\App\Services\Security\SecurityAuditService::class)->log(
+        app(SecurityAuditService::class)->log(
             $user,
             'password_changed',
             ['revoked_other_sessions' => true],
