@@ -15,6 +15,7 @@ use App\Models\AdImpression;
 use App\Models\BoostPackage;
 use App\Models\IndustryProduct;
 use App\Models\Otp;
+use App\Models\Publication;
 use App\Models\User;
 use App\Notifications\BoostOtpNotification;
 use App\Services\Advertising\BoostSettingService;
@@ -387,7 +388,7 @@ class ProductBoostController extends Controller
             $query->where(function ($q) use ($search): void {
                 $q->whereHasMorph('boostable', [IndustryProduct::class], function ($sq) use ($search): void {
                     $sq->where('product_name', 'like', "%{$search}%");
-                })->orWhereHasMorph('boostable', [\App\Models\Publication::class], function ($sq) use ($search): void {
+                })->orWhereHasMorph('boostable', [Publication::class], function ($sq) use ($search): void {
                     $sq->where('title', 'like', "%{$search}%");
                 });
             });
@@ -681,7 +682,7 @@ class ProductBoostController extends Controller
                 || (int) $user->id === (int) ($campaign->boostable?->creator_id ?? 0)
                 || ($user->industry && (int) $user->industry->id === (int) $campaign->industry_id)
                 || ($campaign->boostable instanceof IndustryProduct && $campaign->boostable->isOwnedBy($user))
-                || ($campaign->boostable instanceof \App\Models\Publication && (int) $campaign->boostable->creator_id === (int) $user->id)
+                || ($campaign->boostable instanceof Publication && (int) $campaign->boostable->creator_id === (int) $user->id)
             );
 
             if ($isOwner && ! app()->environment('local')) {
@@ -744,20 +745,29 @@ class ProductBoostController extends Controller
         $product = null;
 
         if (! $campaign) {
+            $raw = trim((string) $id);
             $product = IndustryProduct::with(['creator', 'industry', 'activeCampaign', 'campaigns'])
-                ->where('id', $id)
-                ->orWhere('product_id', $id)
-                ->orWhere('slug', $id)
+                ->where(function ($q) use ($raw): void {
+                    $q->where('product_id', $raw)
+                        ->orWhere('slug', $raw);
+                    if (ctype_digit($raw)) {
+                        $q->orWhere('id', (int) $raw);
+                    }
+                })
                 ->first();
 
             if ($product) {
                 $campaign = $product->activeCampaign()->with(['boostable', 'industry'])->first()
                     ?? $product->campaigns()->where('status', AdCampaignStatus::ACTIVE)->latest('id')->first();
             } else {
-                $publication = \App\Models\Publication::with(['creator', 'industry', 'adCampaigns'])
-                    ->where('id', $id)
-                    ->orWhere('publication_id', $id)
-                    ->orWhere('slug', $id)
+                $publication = Publication::with(['creator', 'industry', 'adCampaigns'])
+                    ->where(function ($q) use ($raw): void {
+                        $q->where('publication_id', $raw)
+                            ->orWhere('slug', $raw);
+                        if (ctype_digit($raw)) {
+                            $q->orWhere('id', (int) $raw);
+                        }
+                    })
                     ->first();
 
                 if ($publication) {
@@ -850,7 +860,7 @@ class ProductBoostController extends Controller
             || (int) $user->id === (int) ($campaign->boostable?->creator_id ?? 0)
             || ($user->industry && (int) $user->industry->id === (int) $campaign->industry_id)
             || ($campaign->boostable instanceof IndustryProduct && $campaign->boostable->isOwnedBy($user))
-            || ($campaign->boostable instanceof \App\Models\Publication && (int) $campaign->boostable->creator_id === (int) $user->id)
+            || ($campaign->boostable instanceof Publication && (int) $campaign->boostable->creator_id === (int) $user->id)
         );
 
         if ($isOwner && ! app()->environment('local')) {

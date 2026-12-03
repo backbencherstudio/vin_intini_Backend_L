@@ -66,10 +66,7 @@ class UserExperienceController extends Controller
         $viewer = auth('api')->user();
 
         $targetUser = User::with('profile:user_id,privacy_profile_activity')
-            ->where(function ($query) use ($identifier): void {
-                $query->where('username', $identifier)
-                    ->orWhere('id', $identifier);
-            })
+            ->byIdentifier($identifier)
             ->whereNull('deleted_at')
             ->first();
 

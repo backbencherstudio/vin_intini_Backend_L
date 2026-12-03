@@ -702,14 +702,17 @@ class ConnectionController extends Controller
             ], 422);
         }
 
-        // 1. Check if $identifier is a Connection record ID involving currentUser
-        $connection = Connection::query()
-            ->where('id', $identifier)
-            ->where(function ($query) use ($currentUser): void {
-                $query->where('sender_id', $currentUser->id)
-                    ->orWhere('receiver_id', $currentUser->id);
-            })
-            ->first();
+        // 1. Check if $identifier is a numeric Connection record ID involving currentUser
+        $rawIdentifier = trim((string) $identifier);
+        $connection = ctype_digit($rawIdentifier)
+            ? Connection::query()
+                ->where('id', (int) $rawIdentifier)
+                ->where(function ($query) use ($currentUser): void {
+                    $query->where('sender_id', $currentUser->id)
+                        ->orWhere('receiver_id', $currentUser->id);
+                })
+                ->first()
+            : null;
 
         if ($connection) {
             $targetUserId = $connection->sender_id === $currentUser->id
@@ -717,10 +720,9 @@ class ConnectionController extends Controller
                 : $connection->sender_id;
             $user = User::withTrashed()->find($targetUserId);
         } else {
-            // 2. Otherwise look up User by username or ID
+            // 2. Otherwise look up User safely by username or numeric ID
             $user = User::withTrashed()
-                ->where('username', $identifier)
-                ->orWhere('id', $identifier)
+                ->byIdentifier($rawIdentifier)
                 ->first();
         }
 

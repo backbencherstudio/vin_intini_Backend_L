@@ -883,11 +883,14 @@ class IndustryProductController extends Controller
      */
     private function findProduct(int|string $id, array $relations = []): IndustryProduct
     {
+        $raw = trim((string) $id);
         $query = IndustryProduct::query()
-            ->where(function ($q) use ($id): void {
-                $q->where('id', $id)
-                    ->orWhere('product_id', (string) $id)
-                    ->orWhere('slug', (string) $id);
+            ->where(function ($q) use ($raw): void {
+                $q->where('product_id', $raw)
+                    ->orWhere('slug', $raw);
+                if (ctype_digit($raw)) {
+                    $q->orWhere('id', (int) $raw);
+                }
             });
 
         if ($relations !== []) {

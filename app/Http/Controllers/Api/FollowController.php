@@ -237,9 +237,7 @@ class FollowController extends Controller
     {
         $currentUser = $request->user();
 
-        $user = User::withTrashed()->where('username', $identifier)
-            ->orWhere('id', $identifier)
-            ->firstOrFail();
+        $user = User::withTrashed()->byIdentifier($identifier)->firstOrFail();
 
         UserFollow::query()
             ->where('follower_id', $currentUser->id)
@@ -260,9 +258,7 @@ class FollowController extends Controller
     {
         $currentUser = $request->user();
 
-        $user = User::where('username', $identifier)
-            ->orWhere('id', $identifier)
-            ->first();
+        $user = User::byIdentifier($identifier)->first();
 
         if (! $user || $user->isShieldedFrom($currentUser)) {
             throw ValidationException::withMessages([

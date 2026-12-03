@@ -92,6 +92,27 @@ class User extends Authenticatable implements JWTSubject
     }
 
     /**
+     * Resolve a user safely by primary ID or exact username without falling prey
+     * to MySQL implicit string-to-integer coercion (e.g. '1-1' matching id = 1).
+     */
+    public function scopeByIdentifier($query, int|string|null $identifier)
+    {
+        $raw = trim((string) ($identifier ?? ''));
+        if ($raw === '') {
+            return $query->whereRaw('1 = 0');
+        }
+
+        if (ctype_digit($raw)) {
+            return $query->where(function ($q) use ($raw): void {
+                $q->where('id', (int) $raw)
+                    ->orWhere('username', $raw);
+            });
+        }
+
+        return $query->where('username', $raw);
+    }
+
+    /**
      * Scope a query to exclude users with the administrative role.
      * Prevents administrative accounts from appearing in public member searches,
      * suggestions, directories, or community listings.
