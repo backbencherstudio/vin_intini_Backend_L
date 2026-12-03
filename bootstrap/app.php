@@ -28,7 +28,7 @@ return Application::configure(basePath: dirname(__DIR__))
         __DIR__.'/../routes/channels.php',
         [
             'prefix' => 'api',
-            'middleware' => ['api', 'auth:api'],
+            'middleware' => ['api', 'auth:api', 'active_session'],
         ]
     )
 

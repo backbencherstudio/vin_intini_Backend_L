@@ -18,6 +18,12 @@ class MessageSupportService
      *
      * @var list<string>
      */
+    private const IMAGE_EXTENSIONS = ['jpg', 'jpeg', 'png', 'gif', 'webp', 'bmp', 'heic', 'heif'];
+
+    private const AUDIO_EXTENSIONS = ['mp3', 'wav', 'ogg', 'm4a', 'aac', 'webm', 'opus', '3gp'];
+
+    private const VIDEO_EXTENSIONS = ['mp4', 'mov', 'avi', 'mkv', 'webm'];
+
     private const ALLOWED_EXTENSIONS = [
         'jpg', 'jpeg', 'png', 'gif', 'webp', 'bmp', 'heic', 'heif',
         'mp3', 'wav', 'ogg', 'm4a', 'aac', 'webm', 'opus', '3gp',
@@ -51,7 +57,7 @@ class MessageSupportService
      * Validate an uploaded chat attachment against allowed extensions, blocked MIMEs,
      * and active content signatures.
      */
-    public function validateUploadedFile(mixed $file, Closure $fail): void
+    public function validateUploadedFile(mixed $file, Closure $fail, ?string $expectedType = null): void
     {
         if (! $file instanceof UploadedFile) {
             return;
@@ -60,6 +66,18 @@ class MessageSupportService
         $extension = strtolower($file->getClientOriginalExtension());
         if ($extension === '' || ! in_array($extension, self::ALLOWED_EXTENSIONS, true)) {
             $fail('This file type is not supported in messaging.');
+
+            return;
+        }
+
+        $typeAllowed = match ($expectedType) {
+            'image' => self::IMAGE_EXTENSIONS,
+            'video' => self::VIDEO_EXTENSIONS,
+            'voice' => self::AUDIO_EXTENSIONS,
+            default => null,
+        };
+        if ($typeAllowed !== null && ! in_array($extension, $typeAllowed, true)) {
+            $fail("The uploaded file extension does not match the selected {$expectedType} message type.");
 
             return;
         }
@@ -185,6 +203,25 @@ class MessageSupportService
     public function escapeLike(string $value): string
     {
         return str_replace(['\\', '%', '_'], ['\\\\', '\\%', '\\_'], $value);
+    }
+
+    /**
+     * Align the download filename extension with the stored file path when
+     * an upload (e.g., raster image) was re-encoded on disk.
+     */
+    public function resolveDownloadFilename(?string $fileName, string $filePath): string
+    {
+        $downloadName = $fileName ?: basename($filePath);
+        $storedExt = strtolower((string) pathinfo($filePath, PATHINFO_EXTENSION));
+        $nameExt = strtolower((string) pathinfo($downloadName, PATHINFO_EXTENSION));
+
+        if ($storedExt !== '' && $nameExt !== $storedExt) {
+            $base = pathinfo($downloadName, PATHINFO_FILENAME) ?: basename($filePath, '.'.$storedExt);
+
+            return "{$base}.{$storedExt}";
+        }
+
+        return $downloadName;
     }
 
     public function userHasActiveSubscription(int $userId): bool

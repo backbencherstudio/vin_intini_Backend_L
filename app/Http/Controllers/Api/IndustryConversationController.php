@@ -7,6 +7,7 @@ use App\Events\IndustryConversationUpdated;
 use App\Http\Controllers\Controller;
 use App\Models\Industry;
 use App\Models\IndustryConversation;
+use App\Models\IndustryMessage;
 use App\Models\User;
 use App\Models\UserBlock;
 use App\Services\Messaging\MessageSupportService;
@@ -127,28 +128,29 @@ class IndustryConversationController extends Controller
             ->get();
 
         $userUnreadCounts = IndustryConversation::unreadCountsForUser($currentUser->id, $status === 'archived');
+        $blockedUserIds = UserBlock::blockedUserIdsFor($currentUser->id);
 
         $data = $conversations
-            ->map(function (IndustryConversation $conv) use ($userUnreadCounts): ?array {
+            ->map(function (IndustryConversation $conv) use ($userUnreadCounts, $blockedUserIds): ?array {
                 $ind = $conv->industry;
                 if (! $ind) {
                     return null;
                 }
 
-                $lastMsg = $conv->lastMessage;
-                $clearedId = $conv->user_cleared_message_id;
-                $visibleLast = ($lastMsg && (! $clearedId || $lastMsg->id > $clearedId)) ? $lastMsg : null;
+                $visibleLast = $this->visibleLastMessageFor($conv, false);
 
                 return [
                     'id' => $conv->id,
                     'industry' => [
                         'id' => $ind->id,
+                        'owner_id' => $ind->created_by,
                         'name' => $ind->name,
                         'tagline' => $ind->tagline,
                         'industry' => $ind->industry,
                         'logo' => $ind->logo,
                         'cover_image' => $ind->cover_image,
                         'has_premium' => true,
+                        'is_blocked' => in_array((int) $ind->created_by, $blockedUserIds, true),
                     ],
                     'last_message' => $visibleLast ? [
                         'id' => $visibleLast->id,
@@ -196,6 +198,21 @@ class IndustryConversationController extends Controller
             ], 422);
         }
 
+        $industry->loadMissing(['creator' => fn ($q) => $q->withTrashed()]);
+        if (! $industry->creator || $industry->creator->trashed()) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Cannot message a deleted company.',
+            ], 403);
+        }
+
+        if ($this->support->isBlockedBetween($currentUser->id, (int) $industry->created_by)) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Messaging is unavailable because one of you has blocked the other.',
+            ], 403);
+        }
+
         $conversation = IndustryConversation::where('industry_id', $industry->id)
             ->where('user_id', $currentUser->id)
             ->first();
@@ -210,7 +227,7 @@ class IndustryConversationController extends Controller
         $conversation->restoreForUser();
         $conversation->load(['lastMessage', 'industry']);
 
-        $lastMsg = $conversation->lastMessage;
+        $lastMsg = $this->visibleLastMessageFor($conversation, false);
 
         return response()->json([
             'success' => true,
@@ -218,6 +235,7 @@ class IndustryConversationController extends Controller
                 'id' => $conversation->id,
                 'industry' => [
                     'id' => $industry->id,
+                    'owner_id' => $industry->created_by,
                     'name' => $industry->name,
                     'tagline' => $industry->tagline,
                     'industry' => $industry->industry,
@@ -225,6 +243,8 @@ class IndustryConversationController extends Controller
                     'logo' => $industry->logo,
                     'cover_image' => $industry->cover_image,
                     'has_premium' => true,
+                    'is_blocked' => false,
+                    'blocked_by_me' => false,
                 ],
                 'last_message' => $lastMsg ? [
                     'id' => $lastMsg->id,
@@ -290,7 +310,7 @@ class IndustryConversationController extends Controller
         $conversation->load(['lastMessage', 'user' => fn ($q) => $q->withTrashed()]);
 
         $otherUser = $conversation->user;
-        $lastMsg = $conversation->lastMessage;
+        $lastMsg = $this->visibleLastMessageFor($conversation, true);
 
         return response()->json([
             'success' => true,
@@ -410,14 +430,16 @@ class IndustryConversationController extends Controller
     {
         $currentUser = $request->user();
 
+        if (($error = $this->authorizeConversation($conversation, $currentUser->id)) instanceof JsonResponse) {
+            return $error;
+        }
+
         if ($this->isIndustryOwner($currentUser, $conversation)) {
             $lastReadMessageId = $conversation->markAsReadForIndustry();
             $readerType = 'industry';
-        } elseif ((int) $conversation->user_id === (int) $currentUser->id) {
+        } else {
             $lastReadMessageId = $conversation->markAsReadForUser();
             $readerType = 'user';
-        } else {
-            return response()->json(['success' => false, 'message' => 'Unauthorized.'], 403);
         }
 
         if ($lastReadMessageId !== null) {
@@ -444,12 +466,14 @@ class IndustryConversationController extends Controller
     {
         $currentUser = $request->user();
 
+        if (($error = $this->authorizeConversation($conversation, $currentUser->id)) instanceof JsonResponse) {
+            return $error;
+        }
+
         if ($this->isIndustryOwner($currentUser, $conversation)) {
             $conversation->markAsUnreadForIndustry();
-        } elseif ((int) $conversation->user_id === (int) $currentUser->id) {
-            $conversation->markAsUnreadForUser();
         } else {
-            return response()->json(['success' => false, 'message' => 'Unauthorized.'], 403);
+            $conversation->markAsUnreadForUser();
         }
 
         $this->broadcastUnreadSummary($conversation, $currentUser);
@@ -461,46 +485,64 @@ class IndustryConversationController extends Controller
     {
         $currentUser = $request->user();
 
+        if (($error = $this->authorizeConversation($conversation, $currentUser->id)) instanceof JsonResponse) {
+            return $error;
+        }
+
         if ($this->isIndustryOwner($currentUser, $conversation)) {
+            if ($conversation->isArchivedForIndustry()) {
+                return response()->json(['success' => false, 'message' => 'Conversation is already archived.'], 409);
+            }
             $conversation->archiveForIndustry();
-        } elseif ((int) $conversation->user_id === (int) $currentUser->id) {
-            $conversation->archiveForUser();
         } else {
-            return response()->json(['success' => false, 'message' => 'Unauthorized.'], 403);
+            if ($conversation->isArchivedForUser()) {
+                return response()->json(['success' => false, 'message' => 'Conversation is already archived.'], 409);
+            }
+            $conversation->archiveForUser();
         }
 
         $this->broadcastUnreadSummary($conversation, $currentUser);
 
-        return response()->json(['success' => true, 'message' => 'Archived.']);
+        return response()->json(['success' => true, 'message' => 'Archived.', 'is_archived' => true]);
     }
 
     public function unarchive(Request $request, IndustryConversation $conversation): JsonResponse
     {
         $currentUser = $request->user();
 
+        if (($error = $this->authorizeConversation($conversation, $currentUser->id)) instanceof JsonResponse) {
+            return $error;
+        }
+
         if ($this->isIndustryOwner($currentUser, $conversation)) {
+            if (! $conversation->isArchivedForIndustry()) {
+                return response()->json(['success' => false, 'message' => 'Conversation is not archived.'], 409);
+            }
             $conversation->unarchiveForIndustry();
-        } elseif ((int) $conversation->user_id === (int) $currentUser->id) {
-            $conversation->unarchiveForUser();
         } else {
-            return response()->json(['success' => false, 'message' => 'Unauthorized.'], 403);
+            if (! $conversation->isArchivedForUser()) {
+                return response()->json(['success' => false, 'message' => 'Conversation is not archived.'], 409);
+            }
+            $conversation->unarchiveForUser();
         }
 
         $this->broadcastUnreadSummary($conversation, $currentUser);
 
-        return response()->json(['success' => true, 'message' => 'Unarchived.']);
+        return response()->json(['success' => true, 'message' => 'Unarchived.', 'is_archived' => false]);
     }
 
     public function destroy(Request $request, IndustryConversation $conversation): JsonResponse
     {
         $currentUser = $request->user();
 
+        if (($error = $this->authorizeConversation($conversation, $currentUser->id)) instanceof JsonResponse) {
+            return $error;
+        }
+
         if ($this->isIndustryOwner($currentUser, $conversation)) {
             $conversation->deleteForIndustry();
-        } elseif ((int) $conversation->user_id === (int) $currentUser->id) {
-            $conversation->deleteForUser();
         } else {
-            return response()->json(['success' => false, 'message' => 'Unauthorized.'], 403);
+            $conversation->deleteForUser();
         }
 
         $this->broadcastUnreadSummary($conversation, $currentUser);
@@ -525,6 +567,41 @@ class IndustryConversationController extends Controller
             $unreadSummary['total_unread_messages'],
             $isOwner ? 'industry' : 'user',
         ));
+    }
+
+    private function visibleLastMessageFor(IndustryConversation $conversation, bool $forIndustry): ?IndustryMessage
+    {
+        $lastMessage = $conversation->lastMessage;
+        if (! $lastMessage instanceof IndustryMessage) {
+            return null;
+        }
+
+        $clearedId = $forIndustry
+            ? $conversation->industry_cleared_message_id
+            : $conversation->user_cleared_message_id;
+
+        if ($clearedId !== null && $lastMessage->id <= $clearedId) {
+            return null;
+        }
+
+        return $lastMessage;
+    }
+
+    private function authorizeConversation(IndustryConversation $conversation, int $userId): ?JsonResponse
+    {
+        $conversation->loadMissing(['industry' => fn ($q) => $q->withTrashed()]);
+        $isOwner = (int) $conversation->industry?->created_by === $userId;
+        $isUser = (int) $conversation->user_id === $userId;
+
+        if (! $isOwner && ! $isUser) {
+            return response()->json(['success' => false, 'message' => 'Unauthorized.'], 403);
+        }
+
+        if (($isOwner && $conversation->isDeletedForIndustry()) || ($isUser && $conversation->isDeletedForUser())) {
+            return response()->json(['success' => false, 'message' => 'Conversation not found.'], 404);
+        }
+
+        return null;
     }
 
     protected function isIndustryOwner(User $user, IndustryConversation $conversation): bool

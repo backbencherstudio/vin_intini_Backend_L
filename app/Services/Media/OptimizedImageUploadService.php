@@ -4,6 +4,7 @@ namespace App\Services\Media;
 
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Image;
+use Illuminate\Support\Facades\Storage;
 
 class OptimizedImageUploadService
 {
@@ -34,5 +35,35 @@ class OptimizedImageUploadService
         return Image::fromUpload($file)
             ->optimize()
             ->storePublicly($folder, 'public');
+    }
+
+    /**
+     * Store an upload and return the persisted path alongside normalized
+     * filename and byte size reflecting any WebP re-encoding.
+     *
+     * @return array{path: string, name: string, size: int}
+     */
+    public function storeWithMetadata(UploadedFile $file, string $folder): array
+    {
+        $path = $this->store($file, $folder);
+        $originalName = $file->getClientOriginalName() ?: basename($path);
+
+        if (! in_array($file->getMimeType(), self::PROCESSABLE_MIMES, true)) {
+            return [
+                'path' => $path,
+                'name' => $originalName,
+                'size' => (int) ($file->getSize() ?? 0),
+            ];
+        }
+
+        $storedSize = Storage::disk('public')->exists($path)
+            ? (int) Storage::disk('public')->size($path)
+            : (int) ($file->getSize() ?? 0);
+
+        return [
+            'path' => $path,
+            'name' => $originalName,
+            'size' => $storedSize,
+        ];
     }
 }

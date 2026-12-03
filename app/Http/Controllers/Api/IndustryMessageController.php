@@ -18,6 +18,7 @@ use App\Notifications\NewIndustryMessageNotification;
 use App\Services\Media\OptimizedImageUploadService;
 use App\Services\Messaging\MessageSupportService;
 use Closure;
+use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -102,7 +103,10 @@ class IndustryMessageController extends Controller
             )
             ->cursorPaginate(50);
 
-        $conversation->load(['industry', 'user' => fn ($q) => $q->withTrashed()]);
+        $conversation->load([
+            'industry' => fn ($q) => $q->withTrashed(),
+            'user' => fn ($q) => $q->withTrashed(),
+        ]);
         $otherUser = $conversation->user;
         $industry = $conversation->industry;
 
@@ -146,7 +150,7 @@ class IndustryMessageController extends Controller
             : false;
 
         $participantInfo = $isIndustryOwner ? [
-            'user' => [
+            'user' => $otherUser ? [
                 'id' => $otherUser->id,
                 'username' => $otherUser->username,
                 'name' => trim(($otherUser->first_name ?? '').' '.($otherUser->last_name ?? '')),
@@ -159,18 +163,18 @@ class IndustryMessageController extends Controller
                 'is_blocked' => $isBlocked,
                 'blocked_by_me' => $blockedByMe,
                 'other_last_read_message_id' => $conversation->user_last_read_message_id,
-            ],
+            ] : null,
             'mode' => 'industry',
         ] : [
             'industry' => [
-                'id' => $industry->id,
-                'owner_id' => $industry->created_by,
-                'name' => $industry->name,
-                'tagline' => $industry->tagline,
-                'industry' => $industry->industry,
-                'address' => $industry->address,
-                'logo' => $industry->logo,
-                'cover_image' => $industry->cover_image,
+                'id' => $industry?->id ?? $conversation->industry_id,
+                'owner_id' => $industry?->created_by,
+                'name' => $industry?->name ?? 'Deleted Company',
+                'tagline' => $industry?->tagline,
+                'industry' => $industry?->industry,
+                'address' => $industry?->address,
+                'logo' => $industry?->logo,
+                'cover_image' => $industry?->cover_image,
                 'has_premium' => true,
                 'is_blocked' => $isBlocked,
                 'blocked_by_me' => $blockedByMe,
@@ -204,20 +208,21 @@ class IndustryMessageController extends Controller
             return $error;
         }
 
-        $isIndustryOwner = $this->isIndustryOwner($currentUser, $conversation);
-        $partnerUserId = $isIndustryOwner ? (int) $conversation->user_id : (int) ($conversation->industry?->created_by ?? 0);
-        if (($error = $this->ensureNotBlocked($currentUser->id, $partnerUserId)) instanceof JsonResponse) {
-            return $error;
-        }
+        $conversation->loadMissing([
+            'industry' => fn ($q) => $q->withTrashed()->with(['creator' => fn ($cq) => $cq->withTrashed()]),
+            'user' => fn ($q) => $q->withTrashed(),
+        ]);
 
         $isIndustryOwner = $this->isIndustryOwner($currentUser, $conversation);
         $senderType = $isIndustryOwner ? 'industry' : 'user';
-
-        $conversation->loadMissing(['industry', 'user' => fn ($q) => $q->withTrashed()]);
         $partnerUserId = $isIndustryOwner ? (int) $conversation->user_id : (int) ($conversation->industry?->created_by ?? 0);
 
         if ($isIndustryOwner && (! $conversation->user || $conversation->user->trashed())) {
             return response()->json(['success' => false, 'message' => 'Cannot send messages to a deleted user.'], 403);
+        }
+
+        if (! $isIndustryOwner && (! $conversation->industry || $conversation->industry->trashed() || ! $conversation->industry->creator || $conversation->industry->creator->trashed())) {
+            return response()->json(['success' => false, 'message' => 'Cannot send messages to a deleted company.'], 403);
         }
 
         if (($error = $this->ensureNotBlocked($currentUser->id, $partnerUserId)) instanceof JsonResponse) {
@@ -235,7 +240,11 @@ class IndustryMessageController extends Controller
                 'nullable',
                 'file',
                 'max:102400',
-                fn (string $attribute, mixed $value, Closure $fail) => $this->support->validateUploadedFile($value, $fail),
+                fn (string $attribute, mixed $value, Closure $fail) => $this->support->validateUploadedFile(
+                    $value,
+                    $fail,
+                    is_string($request->input('type')) ? $request->input('type') : null
+                ),
             ],
             'duration' => 'nullable|integer|min:0',
             'reply_to_id' => [
@@ -267,10 +276,11 @@ class IndustryMessageController extends Controller
 
         if ($request->hasFile('file')) {
             $file = $request->file('file');
-            $path = $imageUploadService->store($file, 'industry-conversations/'.$conversation->id);
-            $data['file_path'] = $path;
-            $data['file_name'] = $file->getClientOriginalName();
-            $data['file_size'] = $file->getSize();
+            $storedMeta = $imageUploadService->storeWithMetadata($file, 'industry-conversations/'.$conversation->id);
+            $path = $storedMeta['path'];
+            $data['file_path'] = $storedMeta['path'];
+            $data['file_name'] = $storedMeta['name'];
+            $data['file_size'] = $storedMeta['size'];
 
             if (($data['duration'] ?? null) === null && $this->support->isMediaFile($file)) {
                 $data['duration'] = $this->support->extractMediaDuration($file);
@@ -329,6 +339,7 @@ class IndustryMessageController extends Controller
                     $receiverId,
                     $unreadCount,
                     $message,
+                    $isIndustryOwner ? 'user' : 'industry',
                 ));
             }
         } catch (\Throwable $e) {
@@ -387,7 +398,7 @@ class IndustryMessageController extends Controller
             return response()->json(['success' => false, 'message' => 'Attachment not found.'], 404);
         }
 
-        $downloadName = $message->file_name ?: basename($message->file_path);
+        $downloadName = $this->support->resolveDownloadFilename($message->file_name, $message->file_path);
 
         return Storage::disk('public')->download($message->file_path, $downloadName);
     }
@@ -425,26 +436,46 @@ class IndustryMessageController extends Controller
             $conversation->update(['last_message_id' => $conversation->messages()->max('id')]);
         }
 
-        $conversation->loadMissing('industry');
+        $conversation->loadMissing(['industry' => fn ($q) => $q->withTrashed()]);
         $receiverId = $isIndustryOwner ? (int) $conversation->user_id : (int) ($conversation->industry?->created_by ?? 0);
+        $receiverScope = $isIndustryOwner ? 'user' : 'industry';
+        $actorScope = $isIndustryOwner ? 'industry' : 'user';
         $recipientArchived = $isIndustryOwner
             ? $conversation->isArchivedForUser()
             : $conversation->isArchivedForIndustry();
+        $recipientDeleted = $isIndustryOwner
+            ? $conversation->isDeletedForUser()
+            : $conversation->isDeletedForIndustry();
 
-        if (! $recipientArchived && $receiverId > 0) {
-            $unreadCount = $isIndustryOwner ? $conversation->unreadCountForUser() : $conversation->unreadCountForIndustry();
-            $unreadSummary = $isIndustryOwner
-                ? IndustryConversation::unreadSummaryForUser($conversation->user_id)
-                : IndustryConversation::unreadSummaryForIndustry($conversation->industry_id);
+        if (! $recipientDeleted && $receiverId > 0) {
+            if (! $recipientArchived) {
+                $unreadCount = $isIndustryOwner ? $conversation->unreadCountForUser() : $conversation->unreadCountForIndustry();
+                $unreadSummary = $isIndustryOwner
+                    ? IndustryConversation::unreadSummaryForUser($conversation->user_id)
+                    : IndustryConversation::unreadSummaryForIndustry($conversation->industry_id);
 
-            event(new IndustryConversationUpdated(
-                $conversation,
-                $receiverId,
-                $unreadCount,
-                null,
-                $unreadSummary['unread_conversation_count'],
-                $unreadSummary['total_unread_messages'],
-            ));
+                event(new IndustryConversationUpdated(
+                    $conversation,
+                    $receiverId,
+                    $unreadCount,
+                    null,
+                    $unreadSummary['unread_conversation_count'],
+                    $unreadSummary['total_unread_messages'],
+                    $receiverScope,
+                ));
+            } else {
+                $unreadCount = $isIndustryOwner
+                    ? $conversation->unreadCountForUser(true)
+                    : $conversation->unreadCountForIndustry(true);
+
+                event(new ArchivedIndustryConversationUpdated(
+                    $conversation,
+                    $receiverId,
+                    $unreadCount,
+                    null,
+                    $receiverScope,
+                ));
+            }
         }
 
         $actorUnreadCount = $isIndustryOwner ? $conversation->unreadCountForIndustry() : $conversation->unreadCountForUser();
@@ -459,6 +490,7 @@ class IndustryMessageController extends Controller
             null,
             $actorSummary['unread_conversation_count'],
             $actorSummary['total_unread_messages'],
+            $actorScope,
         ));
 
         return response()->json([
@@ -473,15 +505,8 @@ class IndustryMessageController extends Controller
     public function react(Request $request, IndustryMessage $message): JsonResponse
     {
         $currentUser = $request->user();
-        $conversation = $message->conversation;
 
-        if (($error = $this->authorizeConversation($conversation, $currentUser->id)) instanceof JsonResponse) {
-            return $error;
-        }
-
-        $isIndustryOwner = $this->isIndustryOwner($currentUser, $conversation);
-        $partnerUserId = $isIndustryOwner ? (int) $conversation->user_id : (int) ($conversation->industry?->created_by ?? 0);
-        if (($error = $this->ensureNotBlocked($currentUser->id, $partnerUserId)) instanceof JsonResponse) {
+        if (($error = $this->authorizeReactionTarget($message, $currentUser)) instanceof JsonResponse) {
             return $error;
         }
 
@@ -504,21 +529,30 @@ class IndustryMessageController extends Controller
 
         if ($reaction && $reaction->reaction === $validated['reaction']) {
             $reaction->delete();
+            $changed = null;
         } else {
-            IndustryMessageReaction::updateOrCreate(
-                ['industry_message_id' => $message->id, 'user_id' => $currentUser->id],
-                ['reaction' => $validated['reaction']]
-            );
+            try {
+                IndustryMessageReaction::updateOrCreate(
+                    ['industry_message_id' => $message->id, 'user_id' => $currentUser->id],
+                    ['reaction' => $validated['reaction']]
+                );
+            } catch (UniqueConstraintViolationException) {
+                IndustryMessageReaction::where('industry_message_id', $message->id)
+                    ->where('user_id', $currentUser->id)
+                    ->update(['reaction' => $validated['reaction']]);
+            }
+            $changed = $validated['reaction'];
         }
 
         $message->load('reactions.user');
         $reactions = $this->support->reactionSummary($message->reactions);
 
-        event(new IndustryMessageReactionChanged($message->industry_conversation_id, $message->id, $reactions));
+        event(new IndustryMessageReactionChanged($message->industry_conversation_id, $message->id, $reactions, $currentUser->id));
 
         return response()->json([
             'success' => true,
-            'message' => 'Reaction updated.',
+            'message' => $changed ? 'Reaction added.' : 'Reaction removed.',
+            'my_reaction' => $changed,
             'reactions' => $reactions,
         ]);
     }
@@ -529,15 +563,8 @@ class IndustryMessageController extends Controller
     public function unreact(Request $request, IndustryMessage $message): JsonResponse
     {
         $currentUser = $request->user();
-        $conversation = $message->conversation;
 
-        if (($error = $this->authorizeConversation($conversation, $currentUser->id)) instanceof JsonResponse) {
-            return $error;
-        }
-
-        $isIndustryOwner = $this->isIndustryOwner($currentUser, $conversation);
-        $partnerUserId = $isIndustryOwner ? (int) $conversation->user_id : (int) ($conversation->industry?->created_by ?? 0);
-        if (($error = $this->ensureNotBlocked($currentUser->id, $partnerUserId)) instanceof JsonResponse) {
+        if (($error = $this->authorizeReactionTarget($message, $currentUser)) instanceof JsonResponse) {
             return $error;
         }
 
@@ -548,18 +575,41 @@ class IndustryMessageController extends Controller
         $message->load('reactions.user');
         $reactions = $this->support->reactionSummary($message->reactions);
 
-        event(new IndustryMessageReactionChanged($message->industry_conversation_id, $message->id, $reactions));
+        event(new IndustryMessageReactionChanged($message->industry_conversation_id, $message->id, $reactions, $currentUser->id));
 
         return response()->json([
             'success' => true,
             'message' => 'Reaction removed.',
+            'my_reaction' => null,
             'reactions' => $reactions,
         ]);
     }
 
+    private function authorizeReactionTarget(IndustryMessage $message, User $currentUser): ?JsonResponse
+    {
+        $conversation = $message->conversation;
+
+        if (($error = $this->authorizeConversation($conversation, $currentUser->id)) instanceof JsonResponse) {
+            return $error;
+        }
+
+        $isIndustryOwner = $this->isIndustryOwner($currentUser, $conversation);
+        $clearedId = $isIndustryOwner
+            ? $conversation->industry_cleared_message_id
+            : $conversation->user_cleared_message_id;
+
+        if ($clearedId !== null && $message->id <= $clearedId) {
+            return response()->json(['success' => false, 'message' => 'Message not found.'], 404);
+        }
+
+        $partnerUserId = $isIndustryOwner ? (int) $conversation->user_id : (int) ($conversation->industry?->created_by ?? 0);
+
+        return $this->ensureNotBlocked($currentUser->id, $partnerUserId);
+    }
+
     private function authorizeConversation(IndustryConversation $conversation, int $userId): ?JsonResponse
     {
-        $conversation->loadMissing('industry');
+        $conversation->loadMissing(['industry' => fn ($q) => $q->withTrashed()]);
         $isIndustryOwner = (int) $conversation->industry?->created_by === $userId;
         $isUser = (int) $conversation->user_id === $userId;
 

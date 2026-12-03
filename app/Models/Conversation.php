@@ -160,7 +160,7 @@ class Conversation extends Model
         } elseif ($userId === $this->user_id_2) {
             $this->user_2_archived_at = now();
         }
-        $this->save();
+        $this->saveWithoutTouchingTimestamps();
     }
 
     public function unarchiveFor(int $userId): void
@@ -170,7 +170,7 @@ class Conversation extends Model
         } elseif ($userId === $this->user_id_2) {
             $this->user_2_archived_at = null;
         }
-        $this->save();
+        $this->saveWithoutTouchingTimestamps();
     }
 
     public function isArchivedFor(int $userId): bool
@@ -198,7 +198,7 @@ class Conversation extends Model
             $this->user_2_deleted_at = now();
             $this->user_2_cleared_message_id = $this->messages()->max('id');
         }
-        $this->save();
+        $this->saveWithoutTouchingTimestamps();
     }
 
     /**
@@ -213,7 +213,7 @@ class Conversation extends Model
         }
 
         if ($this->isDirty()) {
-            $this->save();
+            $this->saveWithoutTouchingTimestamps();
         }
     }
 
@@ -287,7 +287,7 @@ class Conversation extends Model
 
     public static function betweenUsers(int $a, int $b): self
     {
-        return static::firstOrCreate([
+        return static::createOrFirst([
             'user_id_1' => min($a, $b),
             'user_id_2' => max($a, $b),
         ]);

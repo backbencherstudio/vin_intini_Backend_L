@@ -5,6 +5,8 @@ declare(strict_types=1);
 namespace App\Services\Safety;
 
 use App\Enums\IndustryJobPostStatus;
+use App\Events\IndustryMessageDeleted;
+use App\Events\MessageDeleted;
 use App\Events\UserBlockUpdated;
 use App\Models\Conversation;
 use App\Models\Industry;
@@ -609,10 +611,20 @@ class ReportService
         } elseif ($type === UserReport::TYPE_MESSAGE && $target instanceof Message) {
             if (! $target->trashed()) {
                 $target->delete();
+                event(new MessageDeleted($target->id, $target->conversation_id));
+                $conversation = $target->conversation;
+                if ($conversation && $conversation->last_message_id === $target->id) {
+                    $conversation->update(['last_message_id' => $conversation->messages()->max('id')]);
+                }
             }
         } elseif ($type === UserReport::TYPE_INDUSTRY_MESSAGE && $target instanceof IndustryMessage) {
             if (! $target->trashed()) {
                 $target->delete();
+                event(new IndustryMessageDeleted($target->industry_conversation_id, $target->id));
+                $conversation = $target->conversation;
+                if ($conversation && $conversation->last_message_id === $target->id) {
+                    $conversation->update(['last_message_id' => $conversation->messages()->max('id')]);
+                }
             }
         }
     }

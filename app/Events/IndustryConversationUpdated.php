@@ -26,10 +26,13 @@ class IndustryConversationUpdated implements ShouldBroadcastNow
 
     public function broadcastOn(): array
     {
-        return [
-            new PrivateChannel('App.Models.User.'.$this->receiverId),
-            new PrivateChannel('industry.'.$this->conversation->industry_id),
-        ];
+        $channels = [new PrivateChannel('App.Models.User.'.$this->receiverId)];
+
+        if ($this->resolveScope() === 'industry') {
+            $channels[] = new PrivateChannel('industry.'.$this->conversation->industry_id);
+        }
+
+        return $channels;
     }
 
     public function broadcastAs(): string
@@ -39,9 +42,7 @@ class IndustryConversationUpdated implements ShouldBroadcastNow
 
     public function broadcastWith(): array
     {
-        $resolvedScope = $this->scope ?? ($this->message instanceof IndustryMessage
-            ? ($this->message->sender_type === 'user' ? 'industry' : 'user')
-            : null);
+        $resolvedScope = $this->resolveScope();
 
         $payload = [
             'conversation_id' => $this->conversation->id,
@@ -56,7 +57,10 @@ class IndustryConversationUpdated implements ShouldBroadcastNow
         ];
 
         if ($this->message instanceof IndustryMessage) {
-            $this->conversation->loadMissing(['industry', 'user']);
+            $this->conversation->loadMissing([
+                'industry' => fn ($q) => $q->withTrashed(),
+                'user' => fn ($q) => $q->withTrashed(),
+            ]);
             $industry = $this->conversation->industry;
             $otherUser = $this->conversation->user;
 
@@ -83,5 +87,18 @@ class IndustryConversationUpdated implements ShouldBroadcastNow
         }
 
         return $payload;
+    }
+
+    private function resolveScope(): ?string
+    {
+        if ($this->scope !== null) {
+            return $this->scope;
+        }
+
+        if ($this->message instanceof IndustryMessage) {
+            return $this->message->sender_type === 'user' ? 'industry' : 'user';
+        }
+
+        return null;
     }
 }

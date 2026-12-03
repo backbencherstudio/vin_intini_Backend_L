@@ -34,8 +34,10 @@ class MessageDeliveryService
         ?int $extractedDuration = null
     ): Message {
         $path = null;
+        $storedMeta = null;
         if ($file instanceof UploadedFile) {
-            $path = $this->imageUploadService->store($file, 'conversations/'.$conversation->id);
+            $storedMeta = $this->imageUploadService->storeWithMetadata($file, 'conversations/'.$conversation->id);
+            $path = $storedMeta['path'];
         }
 
         try {
@@ -48,10 +50,10 @@ class MessageDeliveryService
                 'duration' => $validated['duration'] ?? $extractedDuration,
             ];
 
-            if ($path && $file instanceof UploadedFile) {
-                $data['file_path'] = $path;
-                $data['file_name'] = $file->getClientOriginalName();
-                $data['file_size'] = $file->getSize();
+            if ($storedMeta !== null) {
+                $data['file_path'] = $storedMeta['path'];
+                $data['file_name'] = $storedMeta['name'];
+                $data['file_size'] = $storedMeta['size'];
             }
 
             /** @var Message $message */

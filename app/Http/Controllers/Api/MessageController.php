@@ -17,6 +17,7 @@ use App\Models\UserBlock;
 use App\Services\Messaging\MessageDeliveryService;
 use App\Services\Messaging\MessageSupportService;
 use Closure;
+use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Storage;
@@ -218,7 +219,11 @@ class MessageController extends Controller
                 'nullable',
                 'file',
                 'max:102400',
-                fn (string $attribute, mixed $value, Closure $fail) => $this->support->validateUploadedFile($value, $fail),
+                fn (string $attribute, mixed $value, Closure $fail) => $this->support->validateUploadedFile(
+                    $value,
+                    $fail,
+                    is_string($request->input('type')) ? $request->input('type') : null
+                ),
             ],
             'duration' => 'nullable|integer|min:0',
             'reply_to_id' => [
@@ -292,7 +297,7 @@ class MessageController extends Controller
             return response()->json(['success' => false, 'message' => 'Attachment not found.'], 404);
         }
 
-        $downloadName = $message->file_name ?: basename($message->file_path);
+        $downloadName = $this->support->resolveDownloadFilename($message->file_name, $message->file_path);
 
         return Storage::disk('public')->download($message->file_path, $downloadName);
     }
@@ -304,12 +309,7 @@ class MessageController extends Controller
     {
         $currentUser = $request->user();
 
-        if (($error = $this->authorizeMessage($message, $currentUser->id)) instanceof JsonResponse) {
-            return $error;
-        }
-
-        $otherUser = $message->conversation->getOtherUser($currentUser->id);
-        if ($otherUser instanceof User && ($error = $this->ensureNotBlocked($currentUser->id, $otherUser->id)) instanceof JsonResponse) {
+        if (($error = $this->authorizeReactionTarget($message, $currentUser->id)) instanceof JsonResponse) {
             return $error;
         }
 
@@ -335,10 +335,16 @@ class MessageController extends Controller
             $reaction->update(['reaction' => $validated['reaction']]);
             $changed = $validated['reaction'];
         } else {
-            $message->reactions()->create([
-                'user_id' => $currentUser->id,
-                'reaction' => $validated['reaction'],
-            ]);
+            try {
+                $message->reactions()->create([
+                    'user_id' => $currentUser->id,
+                    'reaction' => $validated['reaction'],
+                ]);
+            } catch (UniqueConstraintViolationException) {
+                $message->reactions()->where('user_id', $currentUser->id)->update([
+                    'reaction' => $validated['reaction'],
+                ]);
+            }
             $changed = $validated['reaction'];
         }
 
@@ -363,12 +369,7 @@ class MessageController extends Controller
     {
         $currentUser = $request->user();
 
-        if (($error = $this->authorizeMessage($message, $currentUser->id)) instanceof JsonResponse) {
-            return $error;
-        }
-
-        $otherUser = $message->conversation->getOtherUser($currentUser->id);
-        if ($otherUser instanceof User && ($error = $this->ensureNotBlocked($currentUser->id, $otherUser->id)) instanceof JsonResponse) {
+        if (($error = $this->authorizeReactionTarget($message, $currentUser->id)) instanceof JsonResponse) {
             return $error;
         }
 
@@ -451,24 +452,26 @@ class MessageController extends Controller
 
         $otherUser = $conversation->getOtherUser($currentUser->id);
 
-        if ($otherUser && ! $conversation->isArchivedFor($otherUser->id)) {
-            $unreadSummary = Conversation::unreadSummaryFor($otherUser->id);
+        if ($otherUser && ! $conversation->isDeletedFor($otherUser->id)) {
+            if (! $conversation->isArchivedFor($otherUser->id)) {
+                $unreadSummary = Conversation::unreadSummaryFor($otherUser->id);
 
-            event(new ConversationUpdated(
-                $conversation,
-                $otherUser,
-                $conversation->unreadCountFor($otherUser->id),
-                null,
-                $unreadSummary['unread_conversation_count'],
-                $unreadSummary['total_unread_messages'],
-            ));
-        } elseif ($otherUser) {
-            event(new ArchivedConversationUpdated(
-                $conversation,
-                $otherUser,
-                $conversation->unreadCountFor($otherUser->id, true),
-                null,
-            ));
+                event(new ConversationUpdated(
+                    $conversation,
+                    $otherUser,
+                    $conversation->unreadCountFor($otherUser->id),
+                    null,
+                    $unreadSummary['unread_conversation_count'],
+                    $unreadSummary['total_unread_messages'],
+                ));
+            } else {
+                event(new ArchivedConversationUpdated(
+                    $conversation,
+                    $otherUser,
+                    $conversation->unreadCountFor($otherUser->id, true),
+                    null,
+                ));
+            }
         }
 
         $actorUnreadSummary = Conversation::unreadSummaryFor($currentUser->id);
@@ -499,6 +502,25 @@ class MessageController extends Controller
 
         if ($message->conversation->isDeletedFor($userId)) {
             return response()->json(['success' => false, 'message' => 'Conversation not found.'], 404);
+        }
+
+        return null;
+    }
+
+    private function authorizeReactionTarget(Message $message, int $userId): ?JsonResponse
+    {
+        if (($error = $this->authorizeMessage($message, $userId)) instanceof JsonResponse) {
+            return $error;
+        }
+
+        $clearedId = $message->conversation->clearedMessageIdFor($userId);
+        if ($clearedId !== null && $message->id <= $clearedId) {
+            return response()->json(['success' => false, 'message' => 'Message not found.'], 404);
+        }
+
+        $otherUser = $message->conversation->getOtherUser($userId);
+        if ($otherUser instanceof User) {
+            return $this->ensureNotBlocked($userId, $otherUser->id);
         }
 
         return null;

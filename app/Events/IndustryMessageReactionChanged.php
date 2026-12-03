@@ -18,6 +18,7 @@ class IndustryMessageReactionChanged implements ShouldBroadcastNow
         public int $conversationId,
         public int $messageId,
         public array $reactions,
+        public ?int $userId = null,
     ) {}
 
     public function broadcastOn(): array
@@ -38,6 +39,7 @@ class IndustryMessageReactionChanged implements ShouldBroadcastNow
             'conversation_id' => $this->conversationId,
             'message_id' => $this->messageId,
             'reactions' => $this->reactions,
+            'user_id' => $this->userId,
         ];
     }
 }

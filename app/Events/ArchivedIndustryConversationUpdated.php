@@ -19,14 +19,18 @@ class ArchivedIndustryConversationUpdated implements ShouldBroadcastNow
         public int $receiverId,
         public int $unreadCount,
         public ?IndustryMessage $message = null,
+        public ?string $scope = null,
     ) {}
 
     public function broadcastOn(): array
     {
-        return [
-            new PrivateChannel('App.Models.User.'.$this->receiverId),
-            new PrivateChannel('industry.'.$this->conversation->industry_id),
-        ];
+        $channels = [new PrivateChannel('App.Models.User.'.$this->receiverId)];
+
+        if ($this->resolveScope() === 'industry') {
+            $channels[] = new PrivateChannel('industry.'.$this->conversation->industry_id);
+        }
+
+        return $channels;
     }
 
     public function broadcastAs(): string
@@ -39,6 +43,7 @@ class ArchivedIndustryConversationUpdated implements ShouldBroadcastNow
         return [
             'conversation_id' => $this->conversation->id,
             'industry_id' => $this->conversation->industry_id,
+            'scope' => $this->resolveScope(),
             'unread_count' => $this->unreadCount,
             'last_message' => $this->message instanceof IndustryMessage ? [
                 'id' => $this->message->id,
@@ -51,5 +56,18 @@ class ArchivedIndustryConversationUpdated implements ShouldBroadcastNow
                 'created_at' => $this->message->created_at->toISOString(),
             ] : null,
         ];
+    }
+
+    private function resolveScope(): ?string
+    {
+        if ($this->scope !== null) {
+            return $this->scope;
+        }
+
+        if ($this->message instanceof IndustryMessage) {
+            return $this->message->sender_type === 'user' ? 'industry' : 'user';
+        }
+
+        return null;
     }
 }

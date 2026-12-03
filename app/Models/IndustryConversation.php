@@ -174,13 +174,13 @@ class IndustryConversation extends Model
     public function archiveForIndustry(): void
     {
         $this->industry_archived_at = now();
-        $this->save();
+        $this->saveWithoutTouchingTimestamps();
     }
 
     public function unarchiveForIndustry(): void
     {
         $this->industry_archived_at = null;
-        $this->save();
+        $this->saveWithoutTouchingTimestamps();
     }
 
     public function isArchivedForIndustry(): bool
@@ -191,13 +191,13 @@ class IndustryConversation extends Model
     public function archiveForUser(): void
     {
         $this->user_archived_at = now();
-        $this->save();
+        $this->saveWithoutTouchingTimestamps();
     }
 
     public function unarchiveForUser(): void
     {
         $this->user_archived_at = null;
-        $this->save();
+        $this->saveWithoutTouchingTimestamps();
     }
 
     public function isArchivedForUser(): bool
@@ -209,21 +209,21 @@ class IndustryConversation extends Model
     {
         $this->industry_deleted_at = now();
         $this->industry_cleared_message_id = $this->messages()->max('id');
-        $this->save();
+        $this->saveWithoutTouchingTimestamps();
     }
 
     public function deleteForUser(): void
     {
         $this->user_deleted_at = now();
         $this->user_cleared_message_id = $this->messages()->max('id');
-        $this->save();
+        $this->saveWithoutTouchingTimestamps();
     }
 
     public function restoreForIndustry(): void
     {
         $this->industry_deleted_at = null;
         if ($this->isDirty()) {
-            $this->save();
+            $this->saveWithoutTouchingTimestamps();
         }
     }
 
@@ -231,7 +231,7 @@ class IndustryConversation extends Model
     {
         $this->user_deleted_at = null;
         if ($this->isDirty()) {
-            $this->save();
+            $this->saveWithoutTouchingTimestamps();
         }
     }
 
@@ -294,7 +294,7 @@ class IndustryConversation extends Model
 
     public static function between(int $industryId, int $userId): self
     {
-        return static::firstOrCreate([
+        return static::createOrFirst([
             'industry_id' => $industryId,
             'user_id' => $userId,
         ]);

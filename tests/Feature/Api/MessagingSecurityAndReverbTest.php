@@ -5,10 +5,14 @@ declare(strict_types=1);
 namespace Tests\Feature\Api;
 
 use App\Events\ArchivedConversationUpdated;
+use App\Events\ArchivedIndustryConversationUpdated;
 use App\Events\ConversationRead;
 use App\Events\ConversationUpdated;
 use App\Events\IndustryConversationRead;
 use App\Events\IndustryConversationUpdated;
+use App\Events\IndustryMessageDeleted;
+use App\Events\IndustryMessageReactionChanged;
+use App\Events\MessageDeleted;
 use App\Events\UserBlockUpdated;
 use App\Models\Connection;
 use App\Models\Conversation;
@@ -17,10 +21,14 @@ use App\Models\FcmToken;
 use App\Models\Industry;
 use App\Models\IndustryConversation;
 use App\Models\Institution;
+use App\Models\Message;
 use App\Models\User;
+use App\Models\UserBlock;
 use App\Models\UserProfile;
+use App\Models\UserReport;
 use App\Notifications\ConnectionRequestReceivedNotification;
 use App\Notifications\NewIndustryMessageNotification;
+use App\Services\Safety\ReportService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Event;
@@ -430,6 +438,21 @@ class MessagingSecurityAndReverbTest extends TestCase
 
         $this->assertStringContainsString('attachment', (string) $response->headers->get('content-disposition'));
         $this->assertStringContainsString('close-up-portrait.png', (string) $response->headers->get('content-disposition'));
+
+        // Re-encoded WebP stored path downloads with .webp extension matching actual bytes
+        Storage::disk('public')->put('conversations/'.$conv->id.'/reencoded.webp', 'webp-bytes');
+        $webpMessage = $conv->messages()->create([
+            'sender_id' => $alice->id,
+            'type' => 'image',
+            'file_path' => 'conversations/'.$conv->id.'/reencoded.webp',
+            'file_name' => 'original-photo.jpg',
+            'file_size' => 10,
+        ]);
+
+        $webpDownload = $this->actingAs($bob, 'api')
+            ->get("/api/messages/{$webpMessage->id}/download")
+            ->assertOk();
+        $this->assertStringContainsString('original-photo.webp', (string) $webpDownload->headers->get('content-disposition'));
     }
 
     public function test_fetching_messages_with_mark_read_false_or_after_id_preserves_unread_count(): void
@@ -539,5 +562,261 @@ class MessagingSecurityAndReverbTest extends TestCase
                 && $event->message?->message === 'Real-time archived ping'
         );
         Event::assertNotDispatched(ConversationUpdated::class);
+    }
+
+    public function test_soft_deleted_industry_does_not_crash_index_and_blocks_sending(): void
+    {
+        Notification::fake();
+
+        $user = $this->makeUser('user', 'Alice', 'Reader');
+        [$owner, $industry] = $this->createIndustryOwner();
+        $conv = IndustryConversation::between($industry->id, $user->id);
+        $msg = $conv->messages()->create([
+            'sender_type' => 'industry',
+            'sender_id' => $owner->id,
+            'type' => 'text',
+            'message' => 'Before delete',
+        ]);
+        $conv->update(['last_message_id' => $msg->id]);
+
+        $industry->delete();
+
+        $this->actingAs($user, 'api')
+            ->getJson("/api/industry-conversations/{$conv->id}/messages")
+            ->assertOk()
+            ->assertJsonPath('industry.id', $industry->id)
+            ->assertJsonPath('data.0.message', 'Before delete');
+
+        $this->actingAs($user, 'api')
+            ->postJson("/api/industry-conversations/{$conv->id}/messages", [
+                'type' => 'text',
+                'message' => 'Should fail',
+            ])
+            ->assertForbidden();
+
+        $this->assertSame(1, $conv->messages()->count());
+    }
+
+    public function test_industry_conversation_updated_scopes_channel_and_destroy_includes_scope(): void
+    {
+        Event::fake([IndustryConversationUpdated::class, ArchivedIndustryConversationUpdated::class]);
+        Notification::fake();
+
+        $user = $this->makeUser('user', 'User', 'One');
+        [$owner, $industry] = $this->createIndustryOwner();
+        $conv = IndustryConversation::between($industry->id, $user->id);
+
+        $msg = $conv->messages()->create([
+            'sender_type' => 'industry',
+            'sender_id' => $owner->id,
+            'type' => 'text',
+            'message' => 'Hello user',
+        ]);
+        $conv->update(['last_message_id' => $msg->id]);
+        $conv->archiveForUser();
+
+        $this->actingAs($owner, 'api')
+            ->deleteJson("/api/industry-messages/{$msg->id}")
+            ->assertOk();
+
+        Event::assertDispatched(
+            ArchivedIndustryConversationUpdated::class,
+            function (ArchivedIndustryConversationUpdated $event) use ($user, $industry): bool {
+                $channels = array_map(fn ($c) => $c->name, $event->broadcastOn());
+
+                return $event->receiverId === $user->id
+                    && $event->scope === 'user'
+                    && in_array('private-App.Models.User.'.$user->id, $channels, true)
+                    && ! in_array('private-industry.'.$industry->id, $channels, true);
+            }
+        );
+
+        Event::assertDispatched(
+            IndustryConversationUpdated::class,
+            function (IndustryConversationUpdated $event) use ($owner, $industry): bool {
+                $channels = array_map(fn ($c) => $c->name, $event->broadcastOn());
+
+                return $event->receiverId === $owner->id
+                    && $event->scope === 'industry'
+                    && in_array('private-industry.'.$industry->id, $channels, true);
+            }
+        );
+    }
+
+    public function test_industry_conversation_enforces_block_cleared_preview_and_deleted_guards(): void
+    {
+        Notification::fake();
+
+        $user = $this->makeUser('user', 'Bob', 'User');
+        [$owner, $industry] = $this->createIndustryOwner();
+        $conv = IndustryConversation::between($industry->id, $user->id);
+
+        $msg = $conv->messages()->create([
+            'sender_type' => 'industry',
+            'sender_id' => $owner->id,
+            'type' => 'text',
+            'message' => 'Secret cleared text',
+        ]);
+        $conv->update(['last_message_id' => $msg->id]);
+
+        // Clear/delete for user, then restore via showOrCreateForUser -> cleared last_message stays hidden
+        $this->actingAs($user, 'api')
+            ->deleteJson("/api/industry-conversations/{$conv->id}")
+            ->assertOk();
+
+        // Mutating a deleted conversation returns 404
+        $this->actingAs($user, 'api')
+            ->postJson("/api/industry-conversations/{$conv->id}/mark-read")
+            ->assertNotFound();
+
+        $this->actingAs($user, 'api')
+            ->postJson("/api/industry-conversations/with-industry/{$industry->id}")
+            ->assertOk()
+            ->assertJsonPath('data.last_message', null);
+
+        // Archive duplicate returns 409; unarchive when not archived returns 409
+        $this->actingAs($user, 'api')
+            ->postJson("/api/industry-conversations/{$conv->id}/unarchive")
+            ->assertStatus(409);
+
+        // Blocking prevents showOrCreateForUser and surfaces is_blocked in user-mode index
+        UserBlock::create(['blocker_id' => $owner->id, 'blocked_id' => $user->id]);
+
+        $this->actingAs($user, 'api')
+            ->getJson('/api/industry-conversations?mode=user')
+            ->assertOk()
+            ->assertJsonPath('data.0.industry.is_blocked', true);
+
+        $this->actingAs($user, 'api')
+            ->postJson("/api/industry-conversations/with-industry/{$industry->id}")
+            ->assertForbidden();
+    }
+
+    public function test_archive_and_delete_do_not_bump_updated_at_and_cleared_messages_cannot_be_reacted(): void
+    {
+        Event::fake([IndustryMessageReactionChanged::class]);
+        Notification::fake();
+
+        $alice = $this->makeUser('user', 'Alice', 'Test');
+        $bob = $this->makeUser('user', 'Bob', 'Test');
+        $this->connectUsers($alice, $bob);
+
+        $conv = Conversation::betweenUsers($alice->id, $bob->id);
+        $oldUpdatedAt = now()->subDays(2)->startOfSecond();
+        Conversation::whereKey($conv->id)->update(['updated_at' => $oldUpdatedAt]);
+        $conv->refresh();
+
+        $msg = $conv->messages()->create([
+            'sender_id' => $alice->id,
+            'type' => 'text',
+            'message' => 'Old message',
+        ]);
+
+        $this->actingAs($bob, 'api')
+            ->postJson("/api/conversations/{$conv->id}/archive")
+            ->assertOk();
+
+        $this->assertTrue($conv->fresh()->updated_at->equalTo($oldUpdatedAt));
+
+        $this->actingAs($bob, 'api')
+            ->deleteJson("/api/conversations/{$conv->id}")
+            ->assertOk();
+
+        $this->assertTrue($conv->fresh()->updated_at->equalTo($oldUpdatedAt));
+
+        // Restore Bob's chat via showOrCreate; cleared pre-deletion message cannot be reacted to
+        $this->actingAs($bob, 'api')
+            ->postJson("/api/conversations/with/{$alice->id}")
+            ->assertOk();
+
+        $this->actingAs($bob, 'api')
+            ->postJson("/api/messages/{$msg->id}/react", ['reaction' => '👍'])
+            ->assertNotFound();
+
+        // Industry reaction includes my_reaction and user_id on event
+        [$owner, $industry] = $this->createIndustryOwner();
+        $indConv = IndustryConversation::between($industry->id, $alice->id);
+        $indMsg = $indConv->messages()->create([
+            'sender_type' => 'industry',
+            'sender_id' => $owner->id,
+            'type' => 'text',
+            'message' => 'Hi',
+        ]);
+
+        $this->actingAs($alice, 'api')
+            ->postJson("/api/industry-messages/{$indMsg->id}/react", ['reaction' => '❤️'])
+            ->assertOk()
+            ->assertJsonPath('my_reaction', '❤️');
+
+        Event::assertDispatched(
+            IndustryMessageReactionChanged::class,
+            fn (IndustryMessageReactionChanged $e): bool => $e->userId === $alice->id
+                && $e->messageId === $indMsg->id
+        );
+    }
+
+    public function test_mismatched_extension_rejected_for_image_type_and_suspended_user_blocked_from_broadcast_auth(): void
+    {
+        Notification::fake();
+
+        $alice = $this->makeUser('user', 'Alice', 'Upload');
+        $bob = $this->makeUser('user', 'Bob', 'Upload');
+        $this->connectUsers($alice, $bob);
+        $conv = Conversation::betweenUsers($alice->id, $bob->id);
+
+        $zipFile = UploadedFile::fake()->create('archive.zip', 10, 'application/zip');
+        $this->actingAs($alice, 'api')
+            ->postJson("/api/conversations/{$conv->id}/messages", [
+                'type' => 'image',
+                'file' => $zipFile,
+            ])
+            ->assertUnprocessable();
+
+        $alice->update(['is_suspended' => true, 'suspended_at' => now()]);
+        $this->actingAs($alice, 'api')
+            ->postJson('/api/broadcasting/auth', [
+                'socket_id' => '1234.5678',
+                'channel_name' => 'private-App.Models.User.'.$alice->id,
+            ])
+            ->assertForbidden();
+    }
+
+    public function test_admin_message_takedown_updates_last_message_id(): void
+    {
+        Event::fake([MessageDeleted::class, IndustryMessageDeleted::class]);
+        Notification::fake();
+
+        $admin = $this->makeUser('admin', 'Mod', 'Admin');
+        $alice = $this->makeUser('user', 'Alice', 'Mod');
+        $bob = $this->makeUser('user', 'Bob', 'Mod');
+        $this->connectUsers($alice, $bob);
+
+        $conv = Conversation::betweenUsers($alice->id, $bob->id);
+        $first = $conv->messages()->create([
+            'sender_id' => $alice->id,
+            'type' => 'text',
+            'message' => 'Safe message',
+        ]);
+        $bad = $conv->messages()->create([
+            'sender_id' => $bob->id,
+            'type' => 'text',
+            'message' => 'Abusive message',
+        ]);
+        $conv->update(['last_message_id' => $bad->id]);
+
+        $report = UserReport::create([
+            'reporter_id' => $alice->id,
+            'reported_user_id' => $bob->id,
+            'reportable_type' => UserReport::TYPE_MESSAGE,
+            'reportable_id' => $bad->id,
+            'reason' => 'harassment',
+            'status' => UserReport::STATUS_PENDING,
+        ]);
+
+        app(ReportService::class)->applyModerationAction($report, UserReport::ACTION_REMOVE_CONTENT, 'Removed', $admin);
+
+        $this->assertSoftDeleted('messages', ['id' => $bad->id]);
+        $this->assertSame($first->id, $conv->fresh()->last_message_id);
+        Event::assertDispatched(MessageDeleted::class, fn (MessageDeleted $e): bool => $e->messageId === $bad->id);
     }
 }
