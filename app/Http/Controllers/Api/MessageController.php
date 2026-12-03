@@ -13,7 +13,6 @@ use App\Models\Connection;
 use App\Models\Conversation;
 use App\Models\Message;
 use App\Models\User;
-use App\Models\UserBlock;
 use App\Services\Messaging\MessageDeliveryService;
 use App\Services\Messaging\MessageSupportService;
 use Closure;
@@ -96,8 +95,9 @@ class MessageController extends Controller
 
         $messageItems = collect($messages->items());
 
-        $canDirectMessage = $this->isProIndustryUser($currentUser) || ($otherUser instanceof User && $this->isProIndustryUser($otherUser));
-        $effectiveConnected = $isConnected || $canDirectMessage;
+        $effectiveConnected = $isConnected
+            || $this->isProIndustryUser($currentUser)
+            || ($otherUser instanceof User && $this->isProIndustryUser($otherUser));
 
         if ($afterId === null) {
             $messageItems = $messageItems->reverse();
@@ -129,21 +129,21 @@ class MessageController extends Controller
             event(new ConversationUpdated(
                 $conversation,
                 $currentUser,
-                $conversation->unreadCountFor($currentUser->id),
+                0,
                 null,
                 $unreadSummary['unread_conversation_count'],
                 $unreadSummary['total_unread_messages'],
             ));
+            $unreadCount = 0;
+        } else {
+            $unreadCount = $conversation->unreadCountFor($currentUser->id, true);
         }
 
-        $unreadCount = $conversation->unreadCountFor($currentUser->id, true);
-
-        $blockedByMe = $otherUser instanceof User
-            ? UserBlock::where('blocker_id', $currentUser->id)->where('blocked_id', $otherUser->id)->exists()
-            : false;
-        $isBlocked = $otherUser instanceof User
-            ? $this->support->isBlockedBetween($currentUser->id, $otherUser->id)
-            : false;
+        $blockStatus = $otherUser instanceof User
+            ? $this->support->blockPairStatus($currentUser->id, $otherUser->id)
+            : ['is_blocked' => false, 'blocked_by_me' => false];
+        $blockedByMe = $blockStatus['blocked_by_me'];
+        $isBlocked = $blockStatus['is_blocked'];
         $otherLastReadMessageId = $otherUser instanceof User
             ? $conversation->lastReadMessageIdFor($otherUser->id)
             : null;

@@ -545,6 +545,7 @@ class IndustryConversationController extends Controller
             $conversation->deleteForUser();
         }
 
+        $this->support->purgeClearedConversationAttachments($conversation);
         $this->broadcastUnreadSummary($conversation, $currentUser);
 
         return response()->json(['success' => true, 'message' => 'Deleted.']);

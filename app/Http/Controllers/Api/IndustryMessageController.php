@@ -13,7 +13,6 @@ use App\Models\IndustryConversation;
 use App\Models\IndustryMessage;
 use App\Models\IndustryMessageReaction;
 use App\Models\User;
-use App\Models\UserBlock;
 use App\Notifications\NewIndustryMessageNotification;
 use App\Services\Media\OptimizedImageUploadService;
 use App\Services\Messaging\MessageSupportService;
@@ -82,7 +81,7 @@ class IndustryMessageController extends Controller
             event(new IndustryConversationUpdated(
                 $conversation,
                 $currentUser->id,
-                $isIndustryOwner ? $conversation->unreadCountForIndustry() : $conversation->unreadCountForUser(),
+                0,
                 null,
                 $unreadSummary['unread_conversation_count'],
                 $unreadSummary['total_unread_messages'],
@@ -143,11 +142,10 @@ class IndustryMessageController extends Controller
             ];
         })->values();
 
-        $partnerUserId = $isIndustryOwner ? $otherUser?->id : (int) ($industry?->created_by ?? 0);
-        $isBlocked = $partnerUserId ? $this->support->isBlockedBetween($currentUser->id, $partnerUserId) : false;
-        $blockedByMe = $partnerUserId
-            ? UserBlock::where('blocker_id', $currentUser->id)->where('blocked_id', $partnerUserId)->exists()
-            : false;
+        $partnerUserId = $isIndustryOwner ? (int) ($otherUser?->id ?? 0) : (int) ($industry?->created_by ?? 0);
+        $blockStatus = $this->support->blockPairStatus($currentUser->id, $partnerUserId);
+        $isBlocked = $blockStatus['is_blocked'];
+        $blockedByMe = $blockStatus['blocked_by_me'];
 
         $participantInfo = $isIndustryOwner ? [
             'user' => $otherUser ? [

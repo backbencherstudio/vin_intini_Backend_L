@@ -296,7 +296,7 @@ class ConversationController extends Controller
      * a new message or when they open it again via show-or-create, but every
      * message created before the deletion stays permanently hidden from them.
      */
-    public function destroy(Request $request, Conversation $conversation): JsonResponse
+    public function destroy(Request $request, Conversation $conversation, MessageSupportService $support): JsonResponse
     {
         if (($error = $this->authorizeConversation($request, $conversation)) instanceof JsonResponse) {
             return $error;
@@ -305,6 +305,7 @@ class ConversationController extends Controller
         $currentUser = $request->user();
 
         $conversation->deleteFor($currentUser->id);
+        $support->purgeClearedConversationAttachments($conversation);
         $this->broadcastUnreadSummary($conversation, $currentUser);
 
         return response()->json([

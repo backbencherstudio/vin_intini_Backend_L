@@ -617,6 +617,7 @@ class ReportService
                     $conversation->update(['last_message_id' => $conversation->messages()->max('id')]);
                 }
             }
+            $this->support->purgeStoredAttachment($target, respectActiveReports: false);
         } elseif ($type === UserReport::TYPE_INDUSTRY_MESSAGE && $target instanceof IndustryMessage) {
             if (! $target->trashed()) {
                 $target->delete();
@@ -626,6 +627,7 @@ class ReportService
                     $conversation->update(['last_message_id' => $conversation->messages()->max('id')]);
                 }
             }
+            $this->support->purgeStoredAttachment($target, respectActiveReports: false);
         }
     }
 

@@ -4,11 +4,17 @@ declare(strict_types=1);
 
 namespace App\Services\Messaging;
 
+use App\Models\Conversation;
+use App\Models\IndustryConversation;
+use App\Models\IndustryMessage;
+use App\Models\Message;
 use App\Models\Subscription;
 use App\Models\UserBlock;
+use App\Models\UserReport;
 use Closure;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Collection;
+use Illuminate\Support\Facades\Storage;
 
 class MessageSupportService
 {
@@ -237,5 +243,124 @@ class MessageSupportService
     public function isBlockedBetween(int $userAId, int $userBId): bool
     {
         return UserBlock::isBlockedBetween($userAId, $userBId);
+    }
+
+    /**
+     * Resolve mutual block status and whether $viewerId initiated the block in a single query.
+     *
+     * @return array{is_blocked: bool, blocked_by_me: bool}
+     */
+    public function blockPairStatus(int $viewerId, int $otherUserId): array
+    {
+        if ($viewerId <= 0 || $otherUserId <= 0 || $viewerId === $otherUserId) {
+            return ['is_blocked' => false, 'blocked_by_me' => false];
+        }
+
+        $blockerIds = UserBlock::query()
+            ->where(function ($q) use ($viewerId, $otherUserId): void {
+                $q->where('blocker_id', $viewerId)->where('blocked_id', $otherUserId)
+                    ->orWhere(function ($q) use ($viewerId, $otherUserId): void {
+                        $q->where('blocker_id', $otherUserId)->where('blocked_id', $viewerId);
+                    });
+            })
+            ->pluck('blocker_id')
+            ->map(fn ($id): int => (int) $id)
+            ->all();
+
+        return [
+            'is_blocked' => $blockerIds !== [],
+            'blocked_by_me' => in_array($viewerId, $blockerIds, true),
+        ];
+    }
+
+    /**
+     * Delete a deleted message's attachment from public storage unless an active
+     * moderation report still needs it as evidence.
+     */
+    public function purgeStoredAttachment(Message|IndustryMessage $message, bool $respectActiveReports = true): void
+    {
+        if (! $message->file_path) {
+            return;
+        }
+
+        if ($respectActiveReports) {
+            $reportType = $message instanceof IndustryMessage
+                ? UserReport::TYPE_INDUSTRY_MESSAGE
+                : UserReport::TYPE_MESSAGE;
+
+            $hasOpenReport = UserReport::query()
+                ->where('reportable_type', $reportType)
+                ->where('reportable_id', $message->id)
+                ->whereIn('status', [UserReport::STATUS_PENDING, UserReport::STATUS_REVIEWED])
+                ->exists();
+
+            if ($hasOpenReport) {
+                return;
+            }
+        }
+
+        Storage::disk('public')->delete($message->file_path);
+
+        $message->timestamps = false;
+        $message->forceFill(['file_path' => null])->saveQuietly();
+        $message->timestamps = true;
+    }
+
+    /**
+     * Delete stored attachments for messages cleared by both sides of a conversation,
+     * since neither participant can ever view or download them again.
+     */
+    public function purgeClearedConversationAttachments(Conversation|IndustryConversation $conversation): void
+    {
+        if ($conversation instanceof Conversation) {
+            $clearedA = $conversation->user_1_cleared_message_id;
+            $clearedB = $conversation->user_2_cleared_message_id;
+            $reportType = UserReport::TYPE_MESSAGE;
+            $query = Message::withTrashed()->where('conversation_id', $conversation->id);
+        } else {
+            $clearedA = $conversation->industry_cleared_message_id;
+            $clearedB = $conversation->user_cleared_message_id;
+            $reportType = UserReport::TYPE_INDUSTRY_MESSAGE;
+            $query = IndustryMessage::withTrashed()->where('industry_conversation_id', $conversation->id);
+        }
+
+        if (! $clearedA || ! $clearedB) {
+            return;
+        }
+
+        $cutoffId = min((int) $clearedA, (int) $clearedB);
+        $candidates = $query
+            ->where('id', '<=', $cutoffId)
+            ->whereNotNull('file_path')
+            ->get(['id', 'file_path']);
+
+        if ($candidates->isEmpty()) {
+            return;
+        }
+
+        $protectedIds = UserReport::query()
+            ->where('reportable_type', $reportType)
+            ->whereIn('reportable_id', $candidates->pluck('id'))
+            ->whereIn('status', [UserReport::STATUS_PENDING, UserReport::STATUS_REVIEWED])
+            ->pluck('reportable_id')
+            ->map(fn ($id): int => (int) $id)
+            ->all();
+
+        $removable = $candidates->reject(fn ($msg): bool => in_array((int) $msg->id, $protectedIds, true));
+        if ($removable->isEmpty()) {
+            return;
+        }
+
+        $paths = $removable->pluck('file_path')->filter()->values()->all();
+        if ($paths !== []) {
+            Storage::disk('public')->delete($paths);
+        }
+
+        $removableIds = $removable->pluck('id')->all();
+        if ($conversation instanceof Conversation) {
+            Message::withTrashed()->whereIn('id', $removableIds)->update(['file_path' => null]);
+        } else {
+            IndustryMessage::withTrashed()->whereIn('id', $removableIds)->update(['file_path' => null]);
+        }
     }
 }

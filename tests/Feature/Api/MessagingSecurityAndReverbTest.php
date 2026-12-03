@@ -819,4 +819,94 @@ class MessagingSecurityAndReverbTest extends TestCase
         $this->assertSame($first->id, $conv->fresh()->last_message_id);
         Event::assertDispatched(MessageDeleted::class, fn (MessageDeleted $e): bool => $e->messageId === $bad->id);
     }
+
+    public function test_deleting_messages_and_mutual_conversations_cleans_up_stored_attachments(): void
+    {
+        Storage::fake('public');
+        Notification::fake();
+
+        $admin = $this->makeUser('admin', 'Mod', 'Storage');
+        $alice = $this->makeUser('user', 'Alice', 'Storage');
+        $bob = $this->makeUser('user', 'Bob', 'Storage');
+        $this->connectUsers($alice, $bob);
+
+        $conv = Conversation::betweenUsers($alice->id, $bob->id);
+
+        // 1. Direct message attachment is deleted immediately when message is deleted
+        Storage::disk('public')->put('conversations/'.$conv->id.'/direct.png', 'bytes');
+        $directMsg = $conv->messages()->create([
+            'sender_id' => $alice->id,
+            'type' => 'image',
+            'file_path' => 'conversations/'.$conv->id.'/direct.png',
+            'file_name' => 'direct.png',
+            'file_size' => 5,
+        ]);
+
+        $this->actingAs($alice, 'api')
+            ->deleteJson("/api/messages/{$directMsg->id}")
+            ->assertOk();
+
+        Storage::disk('public')->assertMissing('conversations/'.$conv->id.'/direct.png');
+        $this->assertNull($directMsg->fresh()->file_path);
+
+        // 2. Reported attachment stays on disk until admin takedown removes it
+        Storage::disk('public')->put('conversations/'.$conv->id.'/evidence.png', 'bytes');
+        $reportedMsg = $conv->messages()->create([
+            'sender_id' => $alice->id,
+            'type' => 'image',
+            'file_path' => 'conversations/'.$conv->id.'/evidence.png',
+            'file_name' => 'evidence.png',
+            'file_size' => 5,
+        ]);
+        $report = UserReport::create([
+            'reporter_id' => $bob->id,
+            'reported_user_id' => $alice->id,
+            'reportable_type' => UserReport::TYPE_MESSAGE,
+            'reportable_id' => $reportedMsg->id,
+            'reason' => 'inappropriate',
+            'status' => UserReport::STATUS_PENDING,
+        ]);
+
+        $this->actingAs($alice, 'api')
+            ->deleteJson("/api/messages/{$reportedMsg->id}")
+            ->assertOk();
+        Storage::disk('public')->assertExists('conversations/'.$conv->id.'/evidence.png');
+
+        app(ReportService::class)->applyModerationAction($report, UserReport::ACTION_REMOVE_CONTENT, 'Removed', $admin);
+        Storage::disk('public')->assertMissing('conversations/'.$conv->id.'/evidence.png');
+        $this->assertNull($reportedMsg->fresh()->file_path);
+
+        // 3. Conversation attachment remains when one user deletes, and is purged when both delete
+        Storage::disk('public')->put('conversations/'.$conv->id.'/shared.pdf', 'pdf');
+        $sharedMsg = $conv->messages()->create([
+            'sender_id' => $alice->id,
+            'type' => 'file',
+            'file_path' => 'conversations/'.$conv->id.'/shared.pdf',
+            'file_name' => 'shared.pdf',
+            'file_size' => 3,
+        ]);
+
+        $this->actingAs($alice, 'api')->deleteJson("/api/conversations/{$conv->id}")->assertOk();
+        Storage::disk('public')->assertExists('conversations/'.$conv->id.'/shared.pdf');
+
+        $this->actingAs($bob, 'api')->deleteJson("/api/conversations/{$conv->id}")->assertOk();
+        Storage::disk('public')->assertMissing('conversations/'.$conv->id.'/shared.pdf');
+        $this->assertNull($sharedMsg->fresh()->file_path);
+
+        // 4. Industry message attachment is also deleted immediately on message delete
+        [$owner, $industry] = $this->createIndustryOwner();
+        $indConv = IndustryConversation::between($industry->id, $alice->id);
+        Storage::disk('public')->put('industry-conversations/'.$indConv->id.'/brochure.pdf', 'pdf');
+        $indMsg = $indConv->messages()->create([
+            'sender_type' => 'industry',
+            'sender_id' => $owner->id,
+            'type' => 'file',
+            'file_path' => 'industry-conversations/'.$indConv->id.'/brochure.pdf',
+            'file_name' => 'brochure.pdf',
+            'file_size' => 3,
+        ]);
+
+        $this->actingAs($owner, 'api')->deleteJson("/api/industry-messages/{$indMsg->id}")->assertOk();
+        Storage::disk('public')->assertMissing('industry-conversations/'.$indConv->id.'/brochure.pdf');
+    }
 }
