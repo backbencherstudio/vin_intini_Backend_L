@@ -62,7 +62,7 @@ class IndustryController extends Controller
         $validated = $request->validate([
             'name' => ['required', 'string', 'max:255'],
             'slug' => ['nullable', 'string', 'max:255', 'alpha_dash', 'unique:industries,slug'],
-            'industry' => ['required', 'string', Rule::in(['psychotropics', 'biotechnology'])],
+            'industry' => ['required', 'string', Rule::in(['psychotropics', 'biotechnology', 'publications'])],
             'website' => ['nullable', 'url', 'max:255'],
             'address' => ['nullable', 'string', 'max:2000'],
             'company_size' => ['nullable', 'string', 'max:100'],
@@ -250,7 +250,7 @@ class IndustryController extends Controller
                 'alpha_dash',
                 Rule::unique('industries', 'slug')->ignore($industry->id),
             ],
-            'industry' => ['sometimes', 'string', Rule::in(['psychotropics', 'biotechnology'])],
+            'industry' => ['sometimes', 'string', Rule::in(['psychotropics', 'biotechnology', 'publications'])],
             'website' => ['sometimes', 'nullable', 'url', 'max:255'],
             'address' => ['sometimes', 'nullable', 'string', 'max:2000'],
             'company_size' => ['sometimes', 'nullable', 'string', 'max:100'],
