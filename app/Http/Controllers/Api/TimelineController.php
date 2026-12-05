@@ -124,9 +124,9 @@ class TimelineController extends Controller
     {
         $user = auth('api')->user();
 
-        $group = Group::findOrFail($groupId);
+        $group = Group::findByIdentifierOrFail($groupId);
 
-        $membership = GroupUser::where('group_id', $groupId)
+        $membership = GroupUser::where('group_id', $group->id)
             ->where('user_id', $user->id)
             ->first();
 
@@ -174,8 +174,8 @@ class TimelineController extends Controller
                 },
             ])
             ->where('visibility', 'groups')
-            ->whereHas('groups', function ($q) use ($groupId): void {
-                $q->where('groups.id', $groupId);
+            ->whereHas('groups', function ($q) use ($group): void {
+                $q->where('groups.id', $group->id);
             })
             ->latest()
             ->paginate($request->get('per_page', 10));

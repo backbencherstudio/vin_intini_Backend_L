@@ -243,4 +243,32 @@ class GroupInvitationNotificationFlowTest extends TestCase
 
         Notification::assertSentTo($this->inviter, GroupInvitationAcceptedNotification::class);
     }
+
+    public function test_group_endpoints_support_slug_and_invitation_notifications_point_to_invitations_page(): void
+    {
+        $invitation = GroupInvitation::create([
+            'group_id' => $this->group->id,
+            'inviter_id' => $this->inviter->id,
+            'invited_user_id' => $this->invitee->id,
+        ]);
+
+        $this->invitee->notify(new GroupInvitationNotification($invitation, $this->group, $this->inviter));
+
+        $this->actingAs($this->invitee, 'api')
+            ->getJson('/api/notifications')
+            ->assertOk()
+            ->assertJsonPath('data.0.type', 'GroupInvitationNotification')
+            ->assertJsonPath('data.0.data.action_url', '/mu/my-network/groups/group-invitation');
+
+        $this->actingAs($this->inviter, 'api')
+            ->getJson('/api/group-show/'.$this->group->slug)
+            ->assertOk()
+            ->assertJsonPath('data.group.id', $this->group->id)
+            ->assertJsonPath('data.group.slug', $this->group->slug);
+
+        $this->actingAs($this->inviter, 'api')
+            ->getJson('/api/group-posts/'.$this->group->slug)
+            ->assertOk()
+            ->assertJsonPath('success', true);
+    }
 }

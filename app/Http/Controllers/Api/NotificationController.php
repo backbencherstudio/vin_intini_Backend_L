@@ -285,6 +285,12 @@ class NotificationController extends Controller
             unset($data['profile_image_url'], $data['username']);
         }
 
+        if ($type === 'GroupInvitationNotification') {
+            $data['action_url'] = '/mu/my-network/groups/group-invitation';
+        } elseif ($type === 'GroupInvitationAcceptedNotification' && ! empty($data['group_id'])) {
+            $data['action_url'] = '/mu/my-network/group/'.$data['group_id'];
+        }
+
         // Remove irrelevant cross-domain keys if this is NOT that type of notification
         if (! in_array($type, ['ConnectionRequestAcceptedNotification', 'ConnectionRequestReceivedNotification', 'GroupInvitationAcceptedNotification'])) {
             unset($data['acceptor_username'], $data['acceptor_name'], $data['acceptor_profile_image_url'], $data['acceptor_profile_image']);

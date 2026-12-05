@@ -153,7 +153,8 @@ class GroupController extends Controller
             ->withCount(['members' => function ($query): void {
                 $query->where('group_users.status', 'active');
             }])
-            ->find($id);
+            ->byIdentifier($id)
+            ->first();
 
         if (! $group) {
             return response()->json(['status' => 'error', 'message' => 'Group not found'], 404);
@@ -417,7 +418,7 @@ class GroupController extends Controller
 
     public function update(Request $request, $id, OptimizedImageUploadService $imageUploadService)
     {
-        $group = Group::findOrFail($id);
+        $group = Group::findByIdentifierOrFail($id);
 
         if ($group->creator_id !== auth()->id()) {
             return response()->json([
@@ -493,7 +494,7 @@ class GroupController extends Controller
             ], 422);
         }
 
-        $group = Group::findOrFail($id);
+        $group = Group::findByIdentifierOrFail($id);
 
         if ($group->creator_id !== auth()->id()) {
             return response()->json([
@@ -691,7 +692,7 @@ class GroupController extends Controller
             return response()->json(['status' => 'error', 'message' => 'Group ID is required'], 422);
         }
 
-        $group = Group::findOrFail($targetGroupId);
+        $group = Group::findByIdentifierOrFail($targetGroupId);
         $user = $request->user() ?? auth()->user();
         $userId = auth()->id();
 
@@ -1023,7 +1024,7 @@ class GroupController extends Controller
 
     public function banUser(Request $request, $groupId, $userId)
     {
-        $group = Group::findOrFail($groupId);
+        $group = Group::findByIdentifierOrFail($groupId);
 
         $currentUser = $request->user();
 

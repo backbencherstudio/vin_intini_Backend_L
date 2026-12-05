@@ -2,6 +2,7 @@
 
 namespace App\Models;
 
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
@@ -74,6 +75,27 @@ class Group extends Model
     public function getCoverPhotoUrlAttribute(): ?string
     {
         return $this->cover_photo ? Storage::disk('public')->url($this->cover_photo) : null;
+    }
+
+    public function resolveRouteBinding($value, $field = null): ?Model
+    {
+        if ($field) {
+            return $this->where($field, $value)->firstOrFail();
+        }
+
+        return static::byIdentifier($value)->firstOrFail();
+    }
+
+    public function scopeByIdentifier(Builder $query, string|int $identifier): Builder
+    {
+        return is_numeric($identifier)
+            ? $query->where('id', (int) $identifier)
+            : $query->where('slug', (string) $identifier);
+    }
+
+    public static function findByIdentifierOrFail(string|int $identifier): self
+    {
+        return static::byIdentifier($identifier)->firstOrFail();
     }
 
     public function users(): BelongsToMany
