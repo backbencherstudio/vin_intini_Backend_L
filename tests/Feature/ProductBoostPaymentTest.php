@@ -1123,3 +1123,82 @@ test('boost-campaigns auto-expires overdue campaigns and reflects real impressio
         ->and($res->json('data.metrics.impressions_growth.badge'))->toBe('+100%')
         ->and($res->json('data.metrics.clicks_growth.badge'))->toBe('+100%');
 });
+
+test('boost-campaigns filters by ad_type and network_type', function (): void {
+    $productPsychCampaign = AdCampaign::create([
+        'boostable_type' => IndustryProduct::class,
+        'boostable_id' => $this->product->id,
+        'user_id' => $this->user->id,
+        'industry_id' => $this->industry->id,
+        'boost_package_id' => $this->package->id,
+        'ad_type' => 'product',
+        'network_type' => 'psychology',
+        'placements' => ['newsfeed'],
+        'amount_paid' => 9.00,
+        'currency' => 'USD',
+        'duration_days' => 3,
+        'starts_at' => now()->subHour(),
+        'ends_at' => now()->addDays(3),
+        'status' => AdCampaignStatus::ACTIVE,
+    ]);
+
+    $neuroPublication = \App\Models\Publication::create([
+        'creator_id' => $this->user->id,
+        'industry_id' => $this->industry->id,
+        'network_type' => 'neuroscience',
+        'publication_type' => 'case_studies_clinical_publications',
+        'publication_focus' => 'Cognitive Neuroscience',
+        'title' => 'Neuroscience Boosted Study',
+        'slug' => 'neuroscience-boosted-study',
+        'authors' => 'Dr. Test',
+        'abstract' => 'Study summary',
+        'status' => 'published',
+        'is_boosted' => true,
+        'boost_expires_at' => now()->addDays(5),
+    ]);
+
+    $publicationNeuroCampaign = AdCampaign::create([
+        'boostable_type' => \App\Models\Publication::class,
+        'boostable_id' => $neuroPublication->id,
+        'user_id' => $this->user->id,
+        'industry_id' => $this->industry->id,
+        'boost_package_id' => $this->package->id,
+        'ad_type' => 'publication',
+        'network_type' => 'neuroscience',
+        'placements' => ['publication_feed', 'newsfeed'],
+        'amount_paid' => 19.99,
+        'currency' => 'USD',
+        'duration_days' => 7,
+        'starts_at' => now()->subHour(),
+        'ends_at' => now()->addDays(7),
+        'status' => AdCampaignStatus::ACTIVE,
+    ]);
+
+    $byProduct = $this->actingAs($this->user, 'api')
+        ->getJson('/api/industry/boost-campaigns?ad_type=product')
+        ->assertOk();
+    expect(collect($byProduct->json('data.campaigns.data'))->pluck('id')->all())
+        ->toContain($productPsychCampaign->id)
+        ->not->toContain($publicationNeuroCampaign->id);
+
+    $byPublication = $this->actingAs($this->user, 'api')
+        ->getJson('/api/industry/boost-campaigns?ad_type=publication')
+        ->assertOk();
+    expect(collect($byPublication->json('data.campaigns.data'))->pluck('id')->all())
+        ->toContain($publicationNeuroCampaign->id)
+        ->not->toContain($productPsychCampaign->id);
+
+    $byPsych = $this->actingAs($this->user, 'api')
+        ->getJson('/api/industry/boost-campaigns?network_type=psychology')
+        ->assertOk();
+    expect(collect($byPsych->json('data.campaigns.data'))->pluck('id')->all())
+        ->toContain($productPsychCampaign->id)
+        ->not->toContain($publicationNeuroCampaign->id);
+
+    $byNeuroPub = $this->actingAs($this->user, 'api')
+        ->getJson('/api/industry/boost-campaigns?ad_type=publication&network_type=neuroscience')
+        ->assertOk();
+    expect(collect($byNeuroPub->json('data.campaigns.data'))->pluck('id')->all())
+        ->toContain($publicationNeuroCampaign->id)
+        ->not->toContain($productPsychCampaign->id);
+});

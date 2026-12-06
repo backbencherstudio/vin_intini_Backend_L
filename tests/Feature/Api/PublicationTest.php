@@ -770,4 +770,45 @@ class PublicationTest extends TestCase
         $this->assertCount(1, $chipRes->json('data'));
         $this->assertSame($premRes->json('data.id'), $chipRes->json('data.0.id'));
     }
+
+    public function test_my_listings_filters_by_network_type(): void
+    {
+        $psychPub = Publication::create([
+            'creator_id' => $this->industryUser->id,
+            'industry_id' => $this->industry->id,
+            'network_type' => 'psychology',
+            'publication_type' => 'academic_peer_reviewed_journals',
+            'publication_focus' => 'Clinical Psychology',
+            'title' => 'Psychology My Listing Study',
+            'slug' => 'psychology-my-listing-study',
+            'abstract' => 'Psychology abstract',
+            'status' => 'published',
+        ]);
+
+        $neuroPub = Publication::create([
+            'creator_id' => $this->industryUser->id,
+            'industry_id' => $this->industry->id,
+            'network_type' => 'neuroscience',
+            'publication_type' => 'case_studies_clinical_publications',
+            'publication_focus' => 'Neuroimaging',
+            'title' => 'Neuroscience My Listing Study',
+            'slug' => 'neuroscience-my-listing-study',
+            'abstract' => 'Neuroscience abstract',
+            'status' => 'published',
+        ]);
+
+        $psychRes = $this->actingAs($this->industryUser, 'api')
+            ->getJson('/api/publications/my-listings?network_type=psychology')
+            ->assertOk();
+        $psychIds = collect($psychRes->json('data'))->pluck('id')->all();
+        $this->assertContains($psychPub->id, $psychIds);
+        $this->assertNotContains($neuroPub->id, $psychIds);
+
+        $neuroRes = $this->actingAs($this->industryUser, 'api')
+            ->getJson('/api/publications/my-listings?network_type=neuroscience')
+            ->assertOk();
+        $neuroIds = collect($neuroRes->json('data'))->pluck('id')->all();
+        $this->assertContains($neuroPub->id, $neuroIds);
+        $this->assertNotContains($psychPub->id, $neuroIds);
+    }
 }

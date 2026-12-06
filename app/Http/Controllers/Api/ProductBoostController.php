@@ -410,6 +410,40 @@ class ProductBoostController extends Controller
             }
         }
 
+        if ($request->filled('ad_type')) {
+            $adType = strtolower(trim((string) $request->query('ad_type')));
+            if ($adType === 'product') {
+                $query->where(function ($q): void {
+                    $q->where('ad_type', 'product')
+                        ->orWhere('boostable_type', IndustryProduct::class);
+                });
+            } elseif ($adType === 'publication') {
+                $query->where(function ($q): void {
+                    $q->where('ad_type', 'publication')
+                        ->orWhere('boostable_type', Publication::class);
+                });
+            }
+        }
+
+        if ($request->filled('network_type')) {
+            $network = strtolower(trim((string) $request->query('network_type')));
+            if (in_array($network, ['psychology', 'neuroscience'], true)) {
+                $query->where(function ($q) use ($network): void {
+                    $q->where('network_type', $network)
+                        ->orWhere(function ($sub) use ($network): void {
+                            $sub->where(function ($nullOrBoth): void {
+                                $nullOrBoth->whereNull('network_type')
+                                    ->orWhere('network_type', 'both');
+                            })->whereHasMorph(
+                                'boostable',
+                                [IndustryProduct::class, Publication::class],
+                                fn ($sq) => $sq->where('network_type', $network)
+                            );
+                        });
+                });
+            }
+        }
+
         if ($search = $request->query('search')) {
             $query->where(function ($q) use ($search): void {
                 $q->whereHasMorph('boostable', [IndustryProduct::class], function ($sq) use ($search): void {
