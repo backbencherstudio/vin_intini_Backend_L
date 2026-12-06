@@ -37,9 +37,16 @@ class PublicationController extends Controller
             }
         }
 
+        if ($request->filled('publication_type')) {
+            $request->merge([
+                'publication_type' => Publication::normalizePublicationTypeInput((string) $request->input('publication_type')),
+            ]);
+        }
+
         $request->validate([
             'network_type' => ['required', 'string', 'in:psychology,neuroscience'],
-            'publication_type' => ['nullable', 'string', 'in:professional,university,freelance,other'],
+            'publication_type' => ['nullable', 'string', 'in:'.implode(',', Publication::ALLOWED_PUBLICATION_TYPES)],
+            'publication_focus' => ['nullable', 'string', 'max:150'],
             'per_page' => ['nullable', 'integer', 'min:1', 'max:100'],
             'cursor' => ['nullable', 'string'],
         ]);
@@ -56,14 +63,20 @@ class PublicationController extends Controller
             ->update(['is_new_release' => false]);
 
         $query = Publication::query()
-            ->where('status', 'active')
+            ->whereIn('status', Publication::LIVE_STATUSES)
             ->where('network_type', $request->input('network_type'))
             ->with(['creator', 'industry', 'activeCampaign'])
             ->feedOrder();
 
-        // Filter by the 4 UI tabs: professional, university, freelance, other
+        // Filter by Publication Category
         if ($request->filled('publication_type')) {
             $query->where('publication_type', $request->input('publication_type'));
+        }
+
+        // Optional filter by Publication Focus
+        if ($request->filled('publication_focus')) {
+            $focus = trim((string) $request->input('publication_focus'));
+            $query->whereRaw('LOWER(COALESCE(publication_focus, \'\')) = ?', [strtolower($focus)]);
         }
 
         $perPage = min(max($request->integer('per_page', 12), 1), 100);
@@ -93,6 +106,125 @@ class PublicationController extends Controller
     }
 
     /**
+     * Personalized Homepage Publications Feed matched against the user's Brain Health Fields of Interest.
+     */
+    public function recommended(Request $request): JsonResponse
+    {
+        /** @var User|null $user */
+        $user = auth('api')->user();
+        $userInterests = [];
+        if ($user) {
+            $rawInterests = $user->profile?->interests;
+            if (is_array($rawInterests)) {
+                $userInterests = array_values(array_filter(array_map(
+                    fn ($item): string => trim((string) $item),
+                    $rawInterests
+                )));
+            }
+        }
+
+        if ($request->filled('network_type')) {
+            $rawNet = strtolower(str_replace(['_', '-'], '', (string) $request->input('network_type')));
+            if (str_contains($rawNet, 'neuro')) {
+                $request->merge(['network_type' => 'neuroscience']);
+            } elseif (str_contains($rawNet, 'psych')) {
+                $request->merge(['network_type' => 'psychology']);
+            }
+        }
+
+        if ($request->filled('publication_type')) {
+            $request->merge([
+                'publication_type' => Publication::normalizePublicationTypeInput((string) $request->input('publication_type')),
+            ]);
+        }
+
+        $request->validate([
+            'focus' => ['nullable', 'string', 'max:150'],
+            'network_type' => ['nullable', 'string', 'in:psychology,neuroscience'],
+            'publication_type' => ['nullable', 'string', 'in:'.implode(',', Publication::ALLOWED_PUBLICATION_TYPES)],
+            'per_page' => ['nullable', 'integer', 'min:1', 'max:50'],
+            'cursor' => ['nullable', 'string'],
+        ]);
+
+        $requestedFocus = trim((string) $request->input('focus', ''));
+        $targetFocuses = $requestedFocus !== '' ? [$requestedFocus] : $userInterests;
+        $lowerFocuses = array_values(array_unique(array_map(strtolower(...), $targetFocuses)));
+
+        $perPage = min(max($request->integer('per_page', 10), 1), 50);
+
+        $baseQuery = Publication::query()
+            ->whereIn('status', Publication::LIVE_STATUSES)
+            ->with(['creator', 'industry', 'activeCampaign'])
+            ->feedOrder();
+
+        if ($request->filled('network_type')) {
+            $baseQuery->where('network_type', $request->input('network_type'));
+        }
+
+        if ($request->filled('publication_type')) {
+            $baseQuery->where('publication_type', $request->input('publication_type'));
+        }
+
+        $isFallback = false;
+        if ($lowerFocuses !== []) {
+            $matchedQuery = (clone $baseQuery)->whereIn(DB::raw('LOWER(COALESCE(publication_focus, \'\'))'), $lowerFocuses);
+            $matchedCount = (clone $matchedQuery)->count();
+
+            if ($matchedCount > 0 || $requestedFocus !== '') {
+                $paginated = $matchedQuery->cursorPaginate(perPage: $perPage, cursor: $request->input('cursor'));
+            } elseif ($request->boolean('include_fallback', true)) {
+                $isFallback = true;
+                $paginated = $baseQuery->cursorPaginate(perPage: $perPage, cursor: $request->input('cursor'));
+            } else {
+                $paginated = $matchedQuery->cursorPaginate(perPage: $perPage, cursor: $request->input('cursor'));
+            }
+        } elseif ($request->boolean('include_fallback', true)) {
+            $isFallback = true;
+            $paginated = $baseQuery->cursorPaginate(perPage: $perPage, cursor: $request->input('cursor'));
+        } else {
+            return response()->json([
+                'success' => true,
+                'message' => 'No brain health interests configured yet.',
+                'user_interests' => [],
+                'is_fallback' => false,
+                'data' => [],
+                'pagination' => [
+                    'per_page' => $perPage,
+                    'next_cursor' => null,
+                    'prev_cursor' => null,
+                    'has_more_pages' => false,
+                ],
+            ]);
+        }
+
+        $likedIds = [];
+        if ($user) {
+            $pubIds = collect($paginated->items())->pluck('id')->all();
+            if ($pubIds !== []) {
+                $likedIds = PublicationLike::whereIn('publication_id', $pubIds)
+                    ->where('user_id', $user->id)
+                    ->pluck('publication_id', 'publication_id')
+                    ->all();
+            }
+        }
+
+        return response()->json([
+            'success' => true,
+            'message' => 'Recommended publications retrieved successfully.',
+            'user_interests' => $userInterests,
+            'active_focus' => $requestedFocus !== '' ? $requestedFocus : null,
+            'is_fallback' => $isFallback,
+            'data' => PublicationResource::collection($paginated->items())->map(fn ($res) => (new PublicationResource($res->resource, $likedIds))->resolve()),
+            'pagination' => [
+                'per_page' => $paginated->perPage(),
+                'next_cursor' => $paginated->nextCursor()?->encode(),
+                'prev_cursor' => $paginated->previousCursor()?->encode(),
+                'has_more_pages' => $paginated->hasMorePages(),
+            ],
+        ]);
+    }
+
+    /**
      * Show single publication details and record unique view.
      */
     public function show(Request $request, int|string $id): JsonResponse
@@ -100,7 +232,19 @@ class PublicationController extends Controller
         $publication = $this->findPublication($id, ['creator', 'industry', 'activeCampaign']);
 
         $user = auth('api')->user();
-        $this->recordView($publication, $user, $request->ip());
+        $isAdmin = $user && method_exists($user, 'hasRole') && ($user->hasRole('admin') || $user->hasRole('super-admin'));
+        $isLive = in_array((string) $publication->status, Publication::LIVE_STATUSES, true);
+
+        if (! $isLive && ! $publication->isOwnedBy($user) && ! $isAdmin) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Publication not found.',
+            ], 404);
+        }
+
+        if ($isLive) {
+            $publication->recordView($user, $request->ip());
+        }
 
         return response()->json([
             'success' => true,
@@ -143,8 +287,10 @@ class PublicationController extends Controller
                 $isLiked = true;
                 $message = 'Publication liked successfully.';
 
-                // Automatically count view if user has not yet viewed
-                $this->recordView($publication, $user, $request->ip());
+                // Automatically count view if user has not yet viewed and publication is live
+                if (in_array((string) $publication->status, Publication::LIVE_STATUSES, true)) {
+                    $publication->recordView($user, $request->ip());
+                }
             }
 
             $freshPub = $publication->fresh();
@@ -157,6 +303,7 @@ class PublicationController extends Controller
                     'is_liked' => $isLiked,
                     'likes_count' => (int) $freshPub->likes_count,
                     'views_count' => (int) $freshPub->views_count,
+                    'unique_views_count' => (int) ($freshPub->unique_views_count ?? 0),
                 ],
             ]);
         });
@@ -176,7 +323,7 @@ class PublicationController extends Controller
         // Determine ownership and publication type
         if ($hasIndustryPlan && $user->industry) {
             $industryId = $user->industry->id;
-            $publicationType = 'professional';
+            $publicationType = $validated['publication_type'] ?? Publication::TYPE_PROFESSIONAL;
         } else {
             // Premium individual researcher
             $industryId = null;
@@ -196,8 +343,9 @@ class PublicationController extends Controller
         $baseSlug = Str::slug($validated['title']);
         $uniqueSlug = $baseSlug.'-'.Str::lower(Str::random(6));
 
+        $status = $validated['status'] ?? Publication::STATUS_PUBLISHED;
         $newReleaseHours = app(BoostSettingService::class)->getNewReleaseHours();
-        $isNewRelease = ($validated['status'] ?? 'active') === 'active' && $newReleaseHours > 0;
+        $isNewRelease = in_array($status, Publication::LIVE_STATUSES, true) && $newReleaseHours > 0;
         $newReleaseExpiresAt = $isNewRelease ? now()->addHours($newReleaseHours) : null;
 
         $publication = Publication::create([
@@ -205,17 +353,19 @@ class PublicationController extends Controller
             'industry_id' => $industryId,
             'network_type' => $validated['network_type'],
             'publication_type' => $publicationType,
+            'publication_focus' => $validated['publication_focus'] ?? null,
             'title' => $validated['title'],
             'slug' => $uniqueSlug,
             'authors' => $authors,
             'abstract' => $validated['abstract'],
-            'website_url' => $validated['website_url'],
+            'website_url' => $validated['website_url'] ?? null,
             'attachment' => $attachmentPath,
             'information_confirmed' => (bool) $request->boolean('information_confirmed', true),
-            'status' => $validated['status'] ?? 'active',
+            'status' => $status,
             'is_new_release' => $isNewRelease,
             'new_release_expires_at' => $newReleaseExpiresAt,
             'views_count' => 0,
+            'unique_views_count' => 0,
             'likes_count' => 0,
         ]);
 
@@ -250,7 +400,12 @@ class PublicationController extends Controller
         }
 
         if ($request->filled('status')) {
-            $query->where('status', $request->input('status'));
+            $requestedStatus = Publication::normalizeStatusInput((string) $request->input('status'));
+            if ($requestedStatus === Publication::STATUS_PUBLISHED) {
+                $query->whereIn('status', [Publication::STATUS_PUBLISHED, Publication::STATUS_ACTIVE]);
+            } elseif ($requestedStatus !== null) {
+                $query->where('status', $requestedStatus);
+            }
         }
 
         if ($request->filled('search')) {
@@ -347,18 +502,22 @@ class PublicationController extends Controller
             $publication->authors = $this->formatAuthors($validated['authors']);
         }
 
-        foreach (['network_type', 'abstract', 'website_url', 'status'] as $field) {
+        foreach (['network_type', 'abstract', 'status'] as $field) {
             if (isset($validated[$field])) {
                 $publication->{$field} = $validated[$field];
             }
         }
 
+        if (array_key_exists('website_url', $validated)) {
+            $publication->website_url = $validated['website_url'];
+        }
+
+        if (array_key_exists('publication_focus', $validated)) {
+            $publication->publication_focus = $validated['publication_focus'];
+        }
+
         if (isset($validated['publication_type'])) {
-            if ($publication->industry_id || ($user->hasActiveSubscription(PlanType::INDUSTRY) && $user->industry)) {
-                $publication->publication_type = 'professional';
-            } else {
-                $publication->publication_type = $validated['publication_type'];
-            }
+            $publication->publication_type = $validated['publication_type'];
         }
 
         $publication->save();
@@ -381,8 +540,14 @@ class PublicationController extends Controller
             return response()->json(['success' => false, 'message' => 'Unauthorized.'], 401);
         }
 
+        if ($request->filled('status')) {
+            $request->merge([
+                'status' => Publication::normalizeStatusInput((string) $request->input('status')),
+            ]);
+        }
+
         $request->validate([
-            'status' => ['required', 'string', 'in:active,inactive,draft'],
+            'status' => ['required', 'string', 'in:'.implode(',', Publication::ALLOWED_STATUSES)],
         ]);
 
         $publication = $this->findPublication($id);
@@ -476,34 +641,6 @@ class PublicationController extends Controller
     }
 
     /**
-     * Unique view recording: exactly 1 view per user / IP.
-     */
-    private function recordView(Publication $publication, ?User $user, ?string $ip): void
-    {
-        if ($user instanceof User && ((int) $user->id === (int) $publication->creator_id || (int) $user->id === (int) ($publication->industry?->created_by ?? 0))) {
-            return;
-        }
-
-        $viewCriteria = [
-            'publication_id' => $publication->id,
-            'user_id' => $user?->id,
-        ];
-
-        if (! $user instanceof User) {
-            $viewCriteria['ip_address'] = $ip;
-        }
-
-        $view = PublicationView::firstOrCreate(
-            $viewCriteria,
-            ['ip_address' => $ip]
-        );
-
-        if ($view->wasRecentlyCreated) {
-            $publication->increment('views_count');
-        }
-    }
-
-    /**
      * Format authors array or string.
      */
     private function formatAuthors(mixed $authors): ?array
@@ -557,20 +694,24 @@ class PublicationController extends Controller
             ->count();
         $publicationsGrowth = $this->calculatePercentageChange($totalPublications, $lastMonthPublications);
 
-        // 2. Active Publications
+        // 2. Active / Live Publications (published, complete, seeking_peer_review, legacy active)
         $activePublications = (clone $publicationScope)
-            ->where('status', 'active')
+            ->whereIn('status', Publication::LIVE_STATUSES)
             ->count();
         $lastMonthActive = (clone $publicationScope)
-            ->where('status', 'active')
+            ->whereIn('status', Publication::LIVE_STATUSES)
             ->where('created_at', '<=', $endOfLastMonth)
             ->count();
         $activeGrowth = $this->calculatePercentageChange($activePublications, $lastMonthActive);
 
-        // 3. Publications Views
+        // 3. Publications Views (Total + Unique)
         $storedViewsCount = (int) (clone $publicationScope)->sum('views_count');
         $logViewsCount = PublicationView::whereIn('publication_id', $publicationIds)->count();
         $totalViews = max($storedViewsCount, $logViewsCount);
+        $totalUniqueViews = max(
+            (int) (clone $publicationScope)->sum('unique_views_count'),
+            $logViewsCount
+        );
 
         $currentMonthViews = PublicationView::whereIn('publication_id', $publicationIds)
             ->whereBetween('created_at', [$startOfCurrentMonth, $endOfCurrentMonth])
@@ -615,6 +756,7 @@ class PublicationController extends Controller
         $viewsCard = [
             'title' => 'Publication Views',
             'total' => (int) $totalViews,
+            'unique_total' => (int) $totalUniqueViews,
             'growth' => sprintf('%s%s%%', $viewsGrowth >= 0 ? '+' : '-', abs($viewsGrowth)),
             'growth_text' => sprintf('%s%s%% from last month', $viewsGrowth >= 0 ? '+' : '-', abs($viewsGrowth)),
             'growth_percentage' => abs($viewsGrowth),

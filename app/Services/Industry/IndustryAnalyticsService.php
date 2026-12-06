@@ -923,20 +923,24 @@ class IndustryAnalyticsService
             ->count();
         $publicationsGrowth = $this->calculatePercentageChange($totalPublications, $lastMonthPublications);
 
-        // Active Publications (status = 'active')
+        // Active / Live Publications (published, complete, seeking_peer_review, legacy active)
         $activePublications = Publication::where('industry_id', $industryId)
-            ->where('status', 'active')
+            ->whereIn('status', Publication::LIVE_STATUSES)
             ->count();
         $lastMonthActive = Publication::where('industry_id', $industryId)
-            ->where('status', 'active')
+            ->whereIn('status', Publication::LIVE_STATUSES)
             ->where('created_at', '<=', $endLast)
             ->count();
         $activeGrowth = $this->calculatePercentageChange($activePublications, $lastMonthActive);
 
-        // Publications Views
+        // Publications Views (Total + Unique)
         $storedViewsCount = (int) Publication::where('industry_id', $industryId)->sum('views_count');
         $logViewsCount = PublicationView::whereIn('publication_id', $publicationIds)->count();
         $totalViews = max($storedViewsCount, $logViewsCount);
+        $totalUniqueViews = max(
+            (int) Publication::where('industry_id', $industryId)->sum('unique_views_count'),
+            $logViewsCount
+        );
 
         $currentMonthViews = PublicationView::whereIn('publication_id', $publicationIds)
             ->whereBetween('created_at', [$startCurrent, $endCurrent])
@@ -974,6 +978,7 @@ class IndustryAnalyticsService
             ],
             'publications_views' => [
                 'total' => (int) $totalViews,
+                'unique_total' => (int) $totalUniqueViews,
                 'growth_percentage' => abs($viewsGrowth),
                 'growth' => sprintf('%s%s%% from last month', $viewsGrowth >= 0 ? '+' : '-', abs($viewsGrowth)),
                 'is_positive' => $viewsGrowth >= 0,

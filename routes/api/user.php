@@ -352,6 +352,7 @@ Route::middleware('profile_completed')->group(function (): void {
     Route::prefix('publications')->group(function (): void {
         // Public Reader Endpoints & Interactions
         Route::get('feed', [PublicationController::class, 'feed']);
+        Route::get('recommended', [PublicationController::class, 'recommended']);
         Route::get('{id}/details', [PublicationController::class, 'show']);
         Route::post('{id}/like', [PublicationController::class, 'toggleLike'])->middleware('setup_completed');
 

@@ -12,6 +12,7 @@ use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Database\Eloquent\Relations\MorphMany;
 use Illuminate\Database\Eloquent\Relations\MorphOne;
 use Illuminate\Database\Eloquent\SoftDeletes;
+use Illuminate\Support\Facades\Cache;
 
 /**
  * @property-read string|null $attachment_url
@@ -21,12 +22,151 @@ class Publication extends Model
 {
     use HasFactory, SoftDeletes;
 
+    public const STATUS_PUBLISHED = 'published';
+
+    public const STATUS_COMPLETE = 'complete';
+
+    public const STATUS_SEEKING_PEER_REVIEW = 'seeking_peer_review';
+
+    public const STATUS_ACTIVE = 'active';
+
+    public const STATUS_INACTIVE = 'inactive';
+
+    public const STATUS_DRAFT = 'draft';
+
+    public const LIVE_STATUSES = [
+        self::STATUS_PUBLISHED,
+        self::STATUS_COMPLETE,
+        self::STATUS_SEEKING_PEER_REVIEW,
+        self::STATUS_ACTIVE,
+    ];
+
+    public const ALLOWED_STATUSES = [
+        self::STATUS_PUBLISHED,
+        self::STATUS_COMPLETE,
+        self::STATUS_SEEKING_PEER_REVIEW,
+        self::STATUS_ACTIVE,
+        self::STATUS_INACTIVE,
+        self::STATUS_DRAFT,
+    ];
+
+    public const TYPE_ACADEMIC_JOURNALS = 'academic_peer_reviewed_journals';
+
+    public const TYPE_CASE_STUDIES = 'case_studies_clinical_publications';
+
+    public const TYPE_GOVERNMENT_REPORTS = 'government_institutional_reports';
+
+    public const TYPE_POPULAR_MEDIA = 'popular_news_magazines_tertiary_overviews';
+
+    public const TYPE_STUDENT_RESEARCH = 'student_research_papers';
+
+    public const TYPE_PROFESSIONAL = 'professional';
+
+    public const TYPE_UNIVERSITY = 'university';
+
+    public const TYPE_FREELANCE = 'freelance';
+
+    public const TYPE_OTHER = 'other';
+
+    public const ALLOWED_PUBLICATION_TYPES = [
+        self::TYPE_ACADEMIC_JOURNALS,
+        self::TYPE_CASE_STUDIES,
+        self::TYPE_GOVERNMENT_REPORTS,
+        self::TYPE_POPULAR_MEDIA,
+        self::TYPE_STUDENT_RESEARCH,
+        self::TYPE_PROFESSIONAL,
+        self::TYPE_UNIVERSITY,
+        self::TYPE_FREELANCE,
+        self::TYPE_OTHER,
+    ];
+
+    public static function normalizePublicationTypeInput(?string $type): ?string
+    {
+        if ($type === null) {
+            return null;
+        }
+
+        $trimmed = trim($type);
+        if ($trimmed === '') {
+            return null;
+        }
+
+        $token = strtolower((string) preg_replace('/[^a-z0-9]+/i', '_', $trimmed));
+        $token = trim($token, '_');
+
+        return match ($token) {
+            'academic_peer_reviewed_journals', 'academic_journals', 'peer_reviewed_journals' => self::TYPE_ACADEMIC_JOURNALS,
+            'case_studies_clinical_publications', 'case_studies', 'clinical_publications' => self::TYPE_CASE_STUDIES,
+            'government_institutional_reports', 'government_reports', 'institutional_reports' => self::TYPE_GOVERNMENT_REPORTS,
+            'popular_news_magazines_tertiary_overviews', 'popular_news', 'magazines', 'tertiary_overviews' => self::TYPE_POPULAR_MEDIA,
+            'student_research_papers', 'student_research' => self::TYPE_STUDENT_RESEARCH,
+            'professional', 'professional_publications' => self::TYPE_PROFESSIONAL,
+            'university', 'university_publications' => self::TYPE_UNIVERSITY,
+            'freelance', 'freelance_publications' => self::TYPE_FREELANCE,
+            'other', 'other_publications' => self::TYPE_OTHER,
+            default => $token,
+        };
+    }
+
+    public static function publicationTypeLabel(?string $type): string
+    {
+        return match (static::normalizePublicationTypeInput($type)) {
+            self::TYPE_ACADEMIC_JOURNALS => 'Academic/Peer-Reviewed Journals',
+            self::TYPE_CASE_STUDIES => 'Case Studies & Clinical Publications',
+            self::TYPE_GOVERNMENT_REPORTS => 'Government & Institutional Reports',
+            self::TYPE_POPULAR_MEDIA => 'Popular News, Magazines, Tertiary Overviews',
+            self::TYPE_STUDENT_RESEARCH => 'Student Research & Papers',
+            self::TYPE_PROFESSIONAL => 'Professional Publications',
+            self::TYPE_UNIVERSITY => 'University Publications',
+            self::TYPE_FREELANCE => 'Freelance Publications',
+            self::TYPE_OTHER => 'Other Publications',
+            default => $type ? ucwords(str_replace('_', ' ', (string) $type)) : 'Research',
+        };
+    }
+
+    public static function normalizeStatusInput(?string $status): ?string
+    {
+        if ($status === null) {
+            return null;
+        }
+
+        $trimmed = trim($status);
+        if ($trimmed === '') {
+            return null;
+        }
+
+        $token = strtolower(str_replace([' ', '-'], '_', $trimmed));
+
+        return match ($token) {
+            'published', 'publish' => self::STATUS_PUBLISHED,
+            'complete', 'completed' => self::STATUS_COMPLETE,
+            'seeking_peer_review', 'peer_review' => self::STATUS_SEEKING_PEER_REVIEW,
+            'active' => self::STATUS_ACTIVE,
+            'inactive' => self::STATUS_INACTIVE,
+            'draft' => self::STATUS_DRAFT,
+            default => $token,
+        };
+    }
+
+    public static function statusLabel(?string $status): string
+    {
+        return match (static::normalizeStatusInput($status)) {
+            self::STATUS_PUBLISHED, self::STATUS_ACTIVE => 'Published',
+            self::STATUS_COMPLETE => 'Complete',
+            self::STATUS_SEEKING_PEER_REVIEW => 'Seeking Peer Review',
+            self::STATUS_INACTIVE => 'Inactive',
+            self::STATUS_DRAFT => 'Draft',
+            default => ucfirst((string) $status),
+        };
+    }
+
     protected $fillable = [
         'publication_id',
         'creator_id',
         'industry_id',
         'network_type',
         'publication_type',
+        'publication_focus',
         'title',
         'slug',
         'authors',
@@ -44,6 +184,7 @@ class Publication extends Model
         'impressions_count',
         'clicks_count',
         'views_count',
+        'unique_views_count',
         'likes_count',
     ];
 
@@ -61,7 +202,7 @@ class Publication extends Model
                 } catch (\Throwable) {
                     $newReleaseHours = (int) config('boosting.new_release_hours', 24);
                 }
-                if (($publication->status ?? 'active') === 'active' && $newReleaseHours > 0) {
+                if (in_array($publication->status ?? self::STATUS_PUBLISHED, self::LIVE_STATUSES, true) && $newReleaseHours > 0) {
                     $publication->is_new_release = true;
                     $publication->new_release_expires_at = now()->addHours($newReleaseHours);
                 }
@@ -69,7 +210,7 @@ class Publication extends Model
         });
 
         static::updating(function (Publication $publication): void {
-            if ($publication->isDirty('status') && $publication->status === 'active' && empty($publication->new_release_expires_at)) {
+            if ($publication->isDirty('status') && in_array($publication->status, self::LIVE_STATUSES, true) && empty($publication->new_release_expires_at)) {
                 try {
                     $newReleaseHours = app(\App\Services\Advertising\BoostSettingService::class)->getNewReleaseHours();
                 } catch (\Throwable) {
@@ -117,6 +258,7 @@ class Publication extends Model
         'impressions_count' => 'integer',
         'clicks_count' => 'integer',
         'views_count' => 'integer',
+        'unique_views_count' => 'integer',
         'likes_count' => 'integer',
     ];
 
@@ -331,5 +473,66 @@ class Publication extends Model
         }
 
         return url("/mu/publications/{$this->id}");
+    }
+
+    /**
+     * Check whether the given user owns or represents this publication.
+     */
+    public function isOwnedBy(?User $user): bool
+    {
+        if (! $user instanceof User) {
+            return false;
+        }
+
+        if ((int) $user->id === (int) $this->creator_id) {
+            return true;
+        }
+
+        if ($this->industry_id && $user->industry && (int) $user->industry->id === (int) $this->industry_id) {
+            return true;
+        }
+
+        return $this->industry && (int) $this->industry->created_by === (int) $user->id;
+    }
+
+    /**
+     * Record a publication view with unique reader deduplication and 30-second cooldown protection.
+     */
+    public function recordView(?User $user = null, ?string $ip = null): void
+    {
+        if (! in_array((string) $this->status, self::LIVE_STATUSES, true)) {
+            return;
+        }
+
+        if ($this->isOwnedBy($user)) {
+            return;
+        }
+
+        $viewCriteria = [
+            'publication_id' => $this->id,
+            'user_id' => $user?->id,
+        ];
+
+        if (! $user instanceof User) {
+            $viewCriteria['ip_address'] = $ip;
+        }
+
+        $view = PublicationView::firstOrCreate(
+            $viewCriteria,
+            ['ip_address' => $ip]
+        );
+
+        if ($view->wasRecentlyCreated) {
+            $this->increment('unique_views_count');
+        }
+
+        $userIdentifier = $user instanceof User ? 'user_'.$user->id : 'ip_'.($ip ?: 'unknown');
+        $cooldownKey = "publication_view_throttle_{$this->id}_{$userIdentifier}";
+
+        if (Cache::add($cooldownKey, true, now()->addSeconds(30))) {
+            $this->increment('views_count');
+        } elseif ($view->wasRecentlyCreated && (int) $this->views_count === 0) {
+            $this->increment('views_count');
+        }
     }
 }

@@ -3,8 +3,10 @@
 namespace App\Http\Requests;
 
 use App\Enums\PlanType;
+use App\Models\Publication;
 use App\Models\User;
 use Illuminate\Foundation\Http\FormRequest;
+use Illuminate\Validation\Rule;
 
 class StorePublicationRequest extends FormRequest
 {
@@ -27,13 +29,34 @@ class StorePublicationRequest extends FormRequest
             }
         }
 
-        // Pro Industry subscribers automatically have their publications set to 'professional'.
-        // Frontend does not need to send publication_type for industry users.
-        if ($user && $user->hasActiveSubscription(PlanType::INDUSTRY)) {
-            $this->merge(['publication_type' => 'professional']);
-        } elseif ($this->filled('publication_type')) {
+        if ($this->filled('publication_type')) {
             $this->merge([
-                'publication_type' => strtolower(trim((string) $this->input('publication_type'))),
+                'publication_type' => Publication::normalizePublicationTypeInput((string) $this->input('publication_type')),
+            ]);
+        } elseif ($user && $user->hasActiveSubscription(PlanType::INDUSTRY)) {
+            // Backward-compatible default when legacy Industry Pro API callers omit publication_type
+            $this->merge(['publication_type' => Publication::TYPE_PROFESSIONAL]);
+        }
+
+        if ($this->has('publication_focus')) {
+            $focus = trim((string) $this->input('publication_focus', ''));
+            $this->merge(['publication_focus' => $focus === '' ? null : $focus]);
+        }
+
+        if ($this->has('website_url')) {
+            $rawUrl = trim((string) $this->input('website_url', ''));
+            if ($rawUrl === '') {
+                $this->merge(['website_url' => null]);
+            } elseif (preg_match('/^www\./i', $rawUrl)) {
+                $this->merge(['website_url' => 'https://'.$rawUrl]);
+            } else {
+                $this->merge(['website_url' => $rawUrl]);
+            }
+        }
+
+        if ($this->filled('status')) {
+            $this->merge([
+                'status' => Publication::normalizeStatusInput((string) $this->input('status')),
             ]);
         }
     }
@@ -46,25 +69,25 @@ class StorePublicationRequest extends FormRequest
 
         return [
             'network_type' => ['required', 'string', 'in:psychology,neuroscience'],
-            // Pro Industry automatically gets 'professional'. Premium users must select from university, freelance, other.
             'publication_type' => $isIndustry
-                ? ['nullable', 'string', 'in:professional']
-                : ['required', 'string', 'in:university,freelance,other'],
+                ? ['nullable', 'string', Rule::in(Publication::ALLOWED_PUBLICATION_TYPES)]
+                : ['required', 'string', Rule::in(Publication::ALLOWED_PUBLICATION_TYPES)],
+            'publication_focus' => ['nullable', 'string', 'max:150'],
             'title' => ['required', 'string', 'max:255'],
             'abstract' => ['required', 'string', 'max:5000'],
             'authors' => ['nullable'],
-            'website_url' => ['required', 'string', 'url', 'max:1000'],
+            'website_url' => ['nullable', 'string', 'url', 'max:1000'],
             'attachment' => ['nullable', 'file', 'mimes:pdf,doc,docx', 'max:20480'],
             'information_confirmed' => ['required', 'accepted'],
-            'status' => ['nullable', 'string', 'in:active,inactive,draft'],
+            'status' => ['nullable', 'string', Rule::in(Publication::ALLOWED_STATUSES)],
         ];
     }
 
     public function messages(): array
     {
         return [
-            'publication_type.in' => 'The professional publications category is reserved exclusively for Industry Pro subscribers. You can select university, freelance, or other.',
-            'publication_type.required' => 'Please select a publication category (university, freelance, or other).',
+            'publication_type.in' => 'Please select a valid publication category.',
+            'publication_type.required' => 'Please select a publication category.',
         ];
     }
 

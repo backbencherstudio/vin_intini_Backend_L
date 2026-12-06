@@ -47,6 +47,8 @@ class PublicationResource extends JsonResource
             $rawLogo = $this->industry->logo ?? null;
             $logo = $rawLogo ? (str_starts_with($rawLogo, 'http') ? $rawLogo : asset('storage/'.ltrim($rawLogo, '/'))) : null;
             $industry = [
+                'id' => $this->industry->id,
+                'slug' => $this->industry->slug ?? null,
                 'name' => $this->industry->name,
                 'image' => $logo,
             ];
@@ -55,6 +57,8 @@ class PublicationResource extends JsonResource
             $userImage = $this->creator->profile_image_url
                 ?? ($this->creator->profile_image ? asset('storage/'.ltrim($this->creator->profile_image, '/')) : null);
             $user = [
+                'id' => $this->creator->id,
+                'username' => $this->creator->username ?? null,
                 'name' => $userName ?: ($this->creator->username ?? ''),
                 'image' => $userImage,
             ];
@@ -119,18 +123,25 @@ class PublicationResource extends JsonResource
             'industry' => $industry,
             'network_type' => $this->network_type,
             'publication_type' => $this->publication_type,
+            'publication_type_label' => Publication::publicationTypeLabel($this->publication_type),
+            'publication_focus' => $this->publication_focus,
             'title' => $this->title,
             'slug' => $this->slug,
             'authors' => $this->authors,
             'abstract' => $this->abstract,
-            'short_abstract' => Str::limit(strip_tags((string) $this->abstract), 150),
+            'short_abstract' => Str::limit(
+                trim(preg_replace('/\s+/u', ' ', html_entity_decode(strip_tags((string) $this->abstract), ENT_QUOTES | ENT_HTML5, 'UTF-8')) ?? ''),
+                150
+            ),
             'website_url' => $this->website_url,
             'attachment' => $this->attachment,
             'attachment_url' => $this->attachment_url,
             'file_extension' => $this->file_extension,
             'information_confirmed' => (bool) $this->information_confirmed,
             'status' => $this->status,
+            'status_label' => Publication::statusLabel($this->status),
             'views_count' => (int) ($this->views_count ?? 0),
+            'unique_views_count' => (int) ($this->unique_views_count ?? 0),
             'likes_count' => (int) ($this->likes_count ?? 0),
             'impressions_count' => (int) ($this->impressions_count ?? 0),
             'clicks_count' => (int) ($this->clicks_count ?? 0),

@@ -70,12 +70,16 @@ class FairPlayAdRotationService
 
         // Filter valid candidates in-memory for database engine independence
         $eligibleCampaigns = $campaigns->filter(function (AdCampaign $campaign) use ($placement, $userId, $maxDailyImpressionsPerUser, $bypassFrequencyCapping): bool {
-            // 1. Boostable entity must exist and be active
+            // 1. Boostable entity must exist and be live/active
             if (! $campaign->boostable) {
                 return false;
             }
 
-            if (isset($campaign->boostable->status) && $campaign->boostable->status !== 'active') {
+            if ($campaign->boostable instanceof \App\Models\Publication) {
+                if (! in_array((string) $campaign->boostable->status, \App\Models\Publication::LIVE_STATUSES, true)) {
+                    return false;
+                }
+            } elseif (isset($campaign->boostable->status) && $campaign->boostable->status !== 'active') {
                 return false;
             }
 

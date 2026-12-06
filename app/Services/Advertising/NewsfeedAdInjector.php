@@ -148,7 +148,9 @@ class NewsfeedAdInjector
         $productName = $isPublication ? ($boostable?->title ?? $title) : ($boostable?->product_name ?? $title);
         $productCode = $isPublication ? ($boostable?->publication_id ?? null) : ($boostable?->product_id ?? null);
         $sectionName = $isPublication ? 'Publication' : ($boostable?->section?->name ?? null);
-        $categoryName = $isPublication ? ucfirst((string) ($boostable?->publication_type ?? 'Research')) : ($boostable?->category?->category_name ?? null);
+        $categoryName = $isPublication
+            ? \App\Models\Publication::publicationTypeLabel($boostable?->publication_type)
+            : ($boostable?->category?->category_name ?? null);
         $ctaText = $isPublication ? 'View Publication' : 'View Product';
 
         $likesCount = (int) ($boostable?->likes_count ?? 0);
@@ -179,6 +181,20 @@ class NewsfeedAdInjector
             'tagline' => $campaign->industry->tagline,
         ] : null;
 
+        $creatorData = null;
+        if (! $industryData && $isPublication && $boostable?->creator) {
+            $creatorUser = $boostable->creator;
+            $creatorName = trim(($creatorUser->first_name ?? '').' '.($creatorUser->last_name ?? ''));
+            $creatorData = [
+                'id' => $creatorUser->id,
+                'name' => $creatorName ?: ($creatorUser->username ?? 'Researcher'),
+                'username' => $creatorUser->username,
+                'title' => $creatorUser->title,
+                'profile_image' => $creatorUser->profile_image_url
+                    ?? ($creatorUser->profile_image ? asset('storage/'.ltrim($creatorUser->profile_image, '/')) : null),
+            ];
+        }
+
         // 1. Clean, lightweight, industry-standard API payload (Production newsfeed)
         $card = [
             'id' => 'sponsored_ad_'.$campaign->id,
@@ -203,8 +219,11 @@ class NewsfeedAdInjector
             'views_count' => $viewsCount,
             'is_liked' => $isLiked,
             'industry' => $industryData,
+            'creator' => $creatorData,
+            'network_type' => $boostable?->network_type ?? $campaign->network_type ?? null,
             'section_name' => $sectionName,
             'category_name' => $categoryName,
+            'publication_focus' => $isPublication ? ($boostable?->publication_focus ?? null) : null,
             'tags' => $tags,
             'is_new_release' => (bool) ($boostable?->is_new_release ?? false),
             'created_at' => now()->toISOString(),

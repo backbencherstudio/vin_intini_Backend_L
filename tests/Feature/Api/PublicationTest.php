@@ -455,26 +455,55 @@ class PublicationTest extends TestCase
             'views_count' => 0,
         ]);
 
-        // First view by user A
+        // First view by user A -> increments both unique & total views
+        $this->actingAs($this->industryUser, 'api')
+            ->getJson("/api/publications/{$publication->id}/details")
+            ->assertStatus(200)
+            ->assertJsonPath('data.views_count', 1)
+            ->assertJsonPath('data.unique_views_count', 1);
+        $this->assertEquals(1, $publication->fresh()->views_count);
+        $this->assertEquals(1, $publication->fresh()->unique_views_count);
+
+        // Same user A repeats within 30s cooldown -> neither should increment
         $this->actingAs($this->industryUser, 'api')
             ->getJson("/api/publications/{$publication->id}/details")
             ->assertStatus(200);
         $this->assertEquals(1, $publication->fresh()->views_count);
+        $this->assertEquals(1, $publication->fresh()->unique_views_count);
 
-        // Same user A repeats - view should NOT increment
+        // After 30s cooldown expires, user A returns -> total views increments, unique views stays 1
+        \Illuminate\Support\Facades\Cache::forget("publication_view_throttle_{$publication->id}_user_{$this->industryUser->id}");
         $this->actingAs($this->industryUser, 'api')
             ->getJson("/api/publications/{$publication->id}/details")
-            ->assertStatus(200);
-        $this->assertEquals(1, $publication->fresh()->views_count);
+            ->assertStatus(200)
+            ->assertJsonPath('data.views_count', 2)
+            ->assertJsonPath('data.unique_views_count', 1);
 
-        // Distinct user B views
+        // Distinct user B views -> both total (3) and unique (2) increment
         $distinctUser = User::factory()->create();
         $distinctUser->assignRole('user');
         UserProfile::create(['user_id' => $distinctUser->id]);
         $this->actingAs($distinctUser, 'api')
             ->getJson("/api/publications/{$publication->id}/details")
+            ->assertStatus(200)
+            ->assertJsonPath('data.views_count', 3)
+            ->assertJsonPath('data.unique_views_count', 2);
+        $this->assertEquals(3, $publication->fresh()->views_count);
+        $this->assertEquals(2, $publication->fresh()->unique_views_count);
+
+        // Owner views own publication -> never increments either count
+        $this->actingAs($this->premiumUser, 'api')
+            ->getJson("/api/publications/{$publication->id}/details")
             ->assertStatus(200);
-        $this->assertEquals(2, $publication->fresh()->views_count);
+        $this->assertEquals(3, $publication->fresh()->views_count);
+        $this->assertEquals(2, $publication->fresh()->unique_views_count);
+
+        // Inactive publication cannot be viewed by non-owner (404) and does not increment views
+        $publication->update(['status' => Publication::STATUS_INACTIVE]);
+        $this->actingAs($distinctUser, 'api')
+            ->getJson("/api/publications/{$publication->id}/details")
+            ->assertStatus(404);
+        $this->assertEquals(3, $publication->fresh()->views_count);
     }
 
     public function test_show_publication_details_returns_file_extensions(): void
@@ -589,5 +618,156 @@ class PublicationTest extends TestCase
         $res->assertJsonPath('cards.all_publications.total', 1);
         $res->assertJsonPath('cards.active_publications.total', 1);
         $res->assertJsonPath('cards.publication_views.total', 150);
+    }
+
+    public function test_website_url_is_optional_and_new_statuses_work_across_create_update_and_feed(): void
+    {
+        // 1. Premium user creates publication WITHOUT website_url and with status 'seeking_peer_review'
+        $createRes = $this->actingAs($this->premiumUser, 'api')->postJson('/api/publications/create', [
+            'network_type' => 'psychology',
+            'publication_type' => 'university',
+            'title' => 'Student Peer Review Paper',
+            'abstract' => 'Seeking peer review without external reference URL.',
+            'authors' => ['Student Researcher'],
+            'status' => 'seeking_peer_review',
+            'information_confirmed' => true,
+        ]);
+
+        $createRes->assertStatus(201)
+            ->assertJsonPath('data.website_url', null)
+            ->assertJsonPath('data.status', 'seeking_peer_review')
+            ->assertJsonPath('data.status_label', 'Seeking Peer Review');
+
+        $pubId = $createRes->json('data.id');
+
+        // 2. Pro Industry user creates publication with www. reference URL and status 'complete'
+        $industryRes = $this->actingAs($this->industryUser, 'api')->postJson('/api/publications/create', [
+            'network_type' => 'psychology',
+            'title' => 'Completed Industry Monograph',
+            'abstract' => 'Completed study.',
+            'website_url' => 'www.example.com/study',
+            'status' => 'complete',
+            'information_confirmed' => true,
+        ]);
+
+        $industryRes->assertStatus(201)
+            ->assertJsonPath('data.website_url', 'https://www.example.com/study')
+            ->assertJsonPath('data.status', 'complete')
+            ->assertJsonPath('data.status_label', 'Complete');
+
+        // 3. Public feed includes published, complete, and seeking_peer_review
+        $feedRes = $this->actingAs($this->premiumUser, 'api')
+            ->getJson('/api/publications/feed?network_type=psychology');
+        $feedRes->assertOk();
+        $feedIds = collect($feedRes->json('data'))->pluck('id')->all();
+        $this->assertContains($pubId, $feedIds);
+        $this->assertContains($industryRes->json('data.id'), $feedIds);
+
+        // 4. Update publication status to 'inactive' -> hidden from public feed, still in my-listings
+        $this->actingAs($this->premiumUser, 'api')
+            ->patchJson("/api/publications/{$pubId}/status", ['status' => 'inactive'])
+            ->assertOk()
+            ->assertJsonPath('data.status', 'inactive');
+
+        $afterInactiveFeed = $this->actingAs($this->premiumUser, 'api')
+            ->getJson('/api/publications/feed?network_type=psychology')
+            ->assertOk();
+        $this->assertNotContains($pubId, collect($afterInactiveFeed->json('data'))->pluck('id')->all());
+
+        $myListingsRes = $this->actingAs($this->premiumUser, 'api')
+            ->getJson('/api/publications/my-listings')
+            ->assertOk();
+        $this->assertContains($pubId, collect($myListingsRes->json('data'))->pluck('id')->all());
+
+        // 5. Re-publish to 'published' -> visible again on public feed
+        $this->actingAs($this->premiumUser, 'api')
+            ->patchJson("/api/publications/{$pubId}/status", ['status' => 'published'])
+            ->assertOk()
+            ->assertJsonPath('data.status', 'published');
+
+        $republishedFeed = $this->actingAs($this->premiumUser, 'api')
+            ->getJson('/api/publications/feed?network_type=psychology')
+            ->assertOk();
+        $this->assertContains($pubId, collect($republishedFeed->json('data'))->pluck('id')->all());
+
+        $this->actingAs($this->industryUser, 'api')
+            ->putJson("/api/publications/{$industryRes->json('data.id')}/update", ['website_url' => ''])
+            ->assertOk()
+            ->assertJsonPath('data.website_url', null);
+    }
+
+    public function test_new_publication_categories_and_publication_focus_feed_and_homepage_recommendations(): void
+    {
+        // 1. Industry Pro creates a publication with one of the 5 new categories + publication_focus
+        $indRes = $this->actingAs($this->industryUser, 'api')->postJson('/api/publications/create', [
+            'network_type' => 'psychology',
+            'publication_type' => 'Academic/Peer-Reviewed Journals',
+            'publication_focus' => 'Clinical Psychology',
+            'title' => 'Clinical CBT Trial 2026',
+            'abstract' => 'Randomized trial on CBT outcomes.',
+            'status' => 'published',
+            'information_confirmed' => true,
+        ]);
+
+        $indRes->assertStatus(201)
+            ->assertJsonPath('data.publication_type', 'academic_peer_reviewed_journals')
+            ->assertJsonPath('data.publication_type_label', 'Academic/Peer-Reviewed Journals')
+            ->assertJsonPath('data.publication_focus', 'Clinical Psychology');
+
+        // 2. Premium user creates Student Research & Papers with Neuroimaging focus
+        $premRes = $this->actingAs($this->premiumUser, 'api')->postJson('/api/publications/create', [
+            'network_type' => 'neuroscience',
+            'publication_type' => 'student_research_papers',
+            'publication_focus' => 'Neuroimaging',
+            'title' => 'fMRI Connectivity in Adolescents',
+            'abstract' => 'Student thesis paper on neuroimaging.',
+            'status' => 'seeking_peer_review',
+            'information_confirmed' => true,
+        ]);
+
+        $premRes->assertStatus(201)
+            ->assertJsonPath('data.publication_type', 'student_research_papers')
+            ->assertJsonPath('data.publication_type_label', 'Student Research & Papers')
+            ->assertJsonPath('data.publication_focus', 'Neuroimaging');
+
+        // 3. Unrelated focus publication
+        Publication::create([
+            'creator_id' => $this->industryUser->id,
+            'industry_id' => $this->industry->id,
+            'network_type' => 'psychology',
+            'publication_type' => 'case_studies_clinical_publications',
+            'publication_focus' => 'Forensic Psychology',
+            'title' => 'Forensic Assessment Study',
+            'slug' => 'forensic-assessment-study',
+            'abstract' => 'Forensic case study.',
+            'status' => 'published',
+        ]);
+
+        // 4. Feed filters by publication_type & publication_focus
+        $feedRes = $this->actingAs($this->premiumUser, 'api')
+            ->getJson('/api/publications/feed?network_type=psychology&publication_type=academic_peer_reviewed_journals&publication_focus=Clinical+Psychology')
+            ->assertOk();
+        $this->assertCount(1, $feedRes->json('data'));
+        $this->assertSame($indRes->json('data.id'), $feedRes->json('data.0.id'));
+
+        // 5. Recommended homepage feed matches user's profile interests (Psychology -> update to Clinical Psychology + Neuroimaging)
+        $this->premiumUser->profile->update(['interests' => ['Clinical Psychology', 'Neuroimaging']]);
+
+        $recRes = $this->actingAs($this->premiumUser->fresh(), 'api')
+            ->getJson('/api/publications/recommended')
+            ->assertOk();
+
+        $recIds = collect($recRes->json('data'))->pluck('id')->all();
+        $this->assertContains($indRes->json('data.id'), $recIds);
+        $this->assertContains($premRes->json('data.id'), $recIds);
+        $this->assertCount(2, $recIds);
+        $this->assertFalse($recRes->json('is_fallback'));
+
+        // 6. Specific focus chip filter on recommended endpoint
+        $chipRes = $this->actingAs($this->premiumUser->fresh(), 'api')
+            ->getJson('/api/publications/recommended?focus=Neuroimaging')
+            ->assertOk();
+        $this->assertCount(1, $chipRes->json('data'));
+        $this->assertSame($premRes->json('data.id'), $chipRes->json('data.0.id'));
     }
 }

@@ -467,3 +467,93 @@ test('ad rotation alternates campaigns across consecutive feed batches using exc
     $batch4 = $rotationService->resolveAdForFeed('product', 'both', 'newsfeed', [$campaignA->id, $campaignB->id, $campaignA->id]);
     expect($batch4->id)->toBe($campaignB->id);
 });
+
+test('newsfeed injects boosted premium user publication with live status and includes creator info', function (): void {
+    for ($i = 1; $i <= 5; $i++) {
+        Post::create([
+            'user_id' => $this->user->id,
+            'description' => "Feed post #{$i}",
+            'visibility' => 'public',
+        ]);
+    }
+
+    $premiumPub = \App\Models\Publication::create([
+        'creator_id' => $this->user->id,
+        'industry_id' => null,
+        'network_type' => 'neuroscience',
+        'publication_type' => \App\Models\Publication::TYPE_STUDENT_RESEARCH,
+        'publication_focus' => 'Counseling',
+        'title' => 'Premium Boosted Neuroscience Paper',
+        'slug' => 'premium-boosted-neuroscience-paper',
+        'authors' => ['Dr. Niaz', 'Tajul Islam'],
+        'abstract' => 'Clinical cognitive neuroscience abstract.',
+        'website_url' => 'https://example.org/paper',
+        'information_confirmed' => true,
+        'status' => \App\Models\Publication::STATUS_PUBLISHED,
+        'is_boosted' => true,
+        'boost_expires_at' => now()->addDays(7),
+    ]);
+
+    $inactivePub = \App\Models\Publication::create([
+        'creator_id' => $this->user->id,
+        'industry_id' => null,
+        'network_type' => 'psychology',
+        'publication_type' => \App\Models\Publication::TYPE_STUDENT_RESEARCH,
+        'title' => 'Inactive Boosted Paper',
+        'slug' => 'inactive-boosted-paper',
+        'authors' => ['Author Two'],
+        'abstract' => 'Should never inject when inactive.',
+        'information_confirmed' => true,
+        'status' => \App\Models\Publication::STATUS_INACTIVE,
+        'is_boosted' => true,
+        'boost_expires_at' => now()->addDays(7),
+    ]);
+
+    AdCampaign::create([
+        'boostable_type' => \App\Models\Publication::class,
+        'boostable_id' => $premiumPub->id,
+        'user_id' => $this->user->id,
+        'industry_id' => null,
+        'boost_package_id' => $this->packageStarter->id,
+        'ad_type' => 'publication',
+        'network_type' => 'neuroscience',
+        'placements' => ['product_feed', 'newsfeed'],
+        'amount_paid' => 19.99,
+        'currency' => 'USD',
+        'duration_days' => 7,
+        'starts_at' => now(),
+        'ends_at' => now()->addDays(7),
+        'status' => AdCampaignStatus::ACTIVE,
+        'total_impressions' => 0,
+    ]);
+
+    AdCampaign::create([
+        'boostable_type' => \App\Models\Publication::class,
+        'boostable_id' => $inactivePub->id,
+        'user_id' => $this->user->id,
+        'industry_id' => null,
+        'boost_package_id' => $this->packageStarter->id,
+        'ad_type' => 'publication',
+        'network_type' => 'psychology',
+        'placements' => ['product_feed', 'newsfeed'],
+        'amount_paid' => 19.99,
+        'currency' => 'USD',
+        'duration_days' => 7,
+        'starts_at' => now(),
+        'ends_at' => now()->addDays(7),
+        'status' => AdCampaignStatus::ACTIVE,
+        'total_impressions' => 0,
+    ]);
+
+    $response = $this->actingAs($this->user, 'api')
+        ->getJson('/api/newsfeed');
+
+    $response->assertOk()->assertJson(['success' => true]);
+
+    $sponsored = collect($response->json('data'))->where('is_sponsored', true)->values();
+    expect($sponsored)->toHaveCount(1);
+    expect($sponsored->first()['ad_type'])->toBe('publication')
+        ->and($sponsored->first()['title'])->toBe('Premium Boosted Neuroscience Paper')
+        ->and($sponsored->first()['industry'])->toBeNull()
+        ->and($sponsored->first()['creator']['id'])->toBe($this->user->id);
+});

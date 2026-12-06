@@ -23,6 +23,7 @@ class PublicationManagementController extends Controller
         $status = $request->input('status', 'all');
         $networkType = $request->input('network_type', 'all');
         $publicationType = $request->input('publication_type', 'all');
+        $publicationFocus = $request->input('publication_focus', 'all');
         $perPage = min(max($request->integer('per_page', 15), 1), 100);
 
         // Normalize network type aliases (e.g. 'neuro' -> 'neuroscience', 'psych' -> 'psychology')
@@ -43,7 +44,10 @@ class PublicationManagementController extends Controller
 
         $statistics = [
             'total_publications' => (clone $baseScope)->count(),
-            'active_publications' => (clone $baseScope)->where('status', 'active')->count(),
+            'active_publications' => (clone $baseScope)->whereIn('status', Publication::LIVE_STATUSES)->count(),
+            'published_publications' => (clone $baseScope)->whereIn('status', [Publication::STATUS_PUBLISHED, Publication::STATUS_ACTIVE])->count(),
+            'complete_publications' => (clone $baseScope)->where('status', Publication::STATUS_COMPLETE)->count(),
+            'seeking_peer_review_publications' => (clone $baseScope)->where('status', Publication::STATUS_SEEKING_PEER_REVIEW)->count(),
             'industry_publications' => (clone $baseScope)->whereNotNull('industry_id')->count(),
             'premium_user_publications' => (clone $baseScope)->whereNull('industry_id')->where(function ($q) {
                 $q->whereDoesntHave('creator', function ($cq) {
@@ -63,6 +67,8 @@ class PublicationManagementController extends Controller
             })->count(),
             'inactive_publications' => (clone $baseScope)->where('status', 'inactive')->count(),
             'draft_publications' => (clone $baseScope)->where('status', 'draft')->count(),
+            'total_views' => (int) (clone $baseScope)->sum('views_count'),
+            'total_unique_views' => (int) (clone $baseScope)->sum('unique_views_count'),
         ];
 
         $query = Publication::query()
@@ -76,6 +82,7 @@ class PublicationManagementController extends Controller
                     ->orWhere('publication_id', 'like', "%{$search}%")
                     ->orWhere('slug', 'like', "%{$search}%")
                     ->orWhere('abstract', 'like', "%{$search}%")
+                    ->orWhere('publication_focus', 'like', "%{$search}%")
                     ->orWhere('website_url', 'like', "%{$search}%")
                     ->orWhereHas('creator', function (Builder $creator) use ($search): void {
                         $creator->where('first_name', 'like', "%{$search}%")
@@ -90,8 +97,13 @@ class PublicationManagementController extends Controller
         }
 
         // Status filter
-        if ($status !== 'all' && in_array($status, ['active', 'inactive', 'draft'], true)) {
-            $query->where('status', $status);
+        if ($status !== 'all') {
+            $normalizedStatus = Publication::normalizeStatusInput((string) $status);
+            if ($normalizedStatus === Publication::STATUS_PUBLISHED) {
+                $query->whereIn('status', [Publication::STATUS_PUBLISHED, Publication::STATUS_ACTIVE]);
+            } elseif ($normalizedStatus !== null && in_array($normalizedStatus, Publication::ALLOWED_STATUSES, true)) {
+                $query->where('status', $normalizedStatus);
+            }
         }
 
         // Network filter ('psychology', 'neuroscience')
@@ -99,9 +111,17 @@ class PublicationManagementController extends Controller
             $query->where('network_type', $networkType);
         }
 
-        // Publication type filter ('professional', 'university', 'freelance', 'other')
+        // Publication type filter
         if ($publicationType !== 'all') {
-            $query->where('publication_type', $publicationType);
+            $normalizedType = Publication::normalizePublicationTypeInput((string) $publicationType);
+            if ($normalizedType !== null) {
+                $query->where('publication_type', $normalizedType);
+            }
+        }
+
+        // Publication focus filter
+        if ($publicationFocus !== 'all' && trim((string) $publicationFocus) !== '') {
+            $query->whereRaw('LOWER(COALESCE(publication_focus, \'\')) = ?', [strtolower(trim((string) $publicationFocus))]);
         }
 
         $paginated = $query->paginate($perPage)->withQueryString();
@@ -130,6 +150,8 @@ class PublicationManagementController extends Controller
                 'slug' => $pub->slug,
                 'network_type' => $pub->network_type,
                 'publication_type' => $pub->publication_type,
+                'publication_type_label' => Publication::publicationTypeLabel($pub->publication_type),
+                'publication_focus' => $pub->publication_focus,
                 'status' => $pub->status,
                 'authors' => $pub->authors ?? [],
                 'short_abstract' => Str::limit(strip_tags((string) $pub->abstract), 140),
@@ -138,6 +160,7 @@ class PublicationManagementController extends Controller
                 'file_extension' => $pub->file_extension,
                 'information_confirmed' => (bool) $pub->information_confirmed,
                 'views_count' => (int) $pub->views_count,
+                'unique_views_count' => (int) ($pub->unique_views_count ?? 0),
                 'likes_count' => (int) $pub->likes_count,
                 'is_boosted' => (bool) $pub->is_boosted,
                 'is_sponsored' => (bool) ($pub->is_boosted && $pub->boost_expires_at && $pub->boost_expires_at->isFuture()),
@@ -189,15 +212,18 @@ class PublicationManagementController extends Controller
      */
     public function store(Request $request): JsonResponse
     {
+        $this->normalizePublicationInput($request);
+
         $validated = $request->validate([
             'title' => ['required', 'string', 'max:255'],
             'network_type' => ['required', 'string', 'in:psychology,neuroscience'],
-            'publication_type' => ['required', 'string', 'in:professional,university,freelance,other'],
+            'publication_type' => ['required', 'string', 'in:'.implode(',', Publication::ALLOWED_PUBLICATION_TYPES)],
+            'publication_focus' => ['nullable', 'string', 'max:150'],
             'abstract' => ['required', 'string', 'max:10000'],
-            'website_url' => ['required', 'string', 'url', 'max:1000'],
+            'website_url' => ['nullable', 'string', 'url', 'max:1000'],
             'authors' => ['nullable'],
             'attachment' => ['nullable', 'file', 'mimes:pdf,doc,docx', 'max:25600'],
-            'status' => ['nullable', 'string', 'in:active,inactive,draft'],
+            'status' => ['nullable', 'string', 'in:'.implode(',', Publication::ALLOWED_STATUSES)],
             'owner_type' => ['nullable', 'string', 'in:industry,premium_user,official'],
             'industry_id' => ['nullable', 'integer', 'exists:industries,id'],
             'creator_id' => ['nullable', 'integer', 'exists:users,id'],
@@ -232,8 +258,9 @@ class PublicationManagementController extends Controller
             $industryId = null;
         }
 
+        $status = $validated['status'] ?? Publication::STATUS_PUBLISHED;
         $newReleaseHours = app(\App\Services\Advertising\BoostSettingService::class)->getNewReleaseHours();
-        $isNewRelease = ($validated['status'] ?? 'active') === 'active' && $newReleaseHours > 0;
+        $isNewRelease = in_array($status, Publication::LIVE_STATUSES, true) && $newReleaseHours > 0;
         $newReleaseExpiresAt = $isNewRelease ? now()->addHours($newReleaseHours) : null;
 
         $publication = Publication::create([
@@ -241,14 +268,15 @@ class PublicationManagementController extends Controller
             'industry_id' => $industryId,
             'network_type' => $validated['network_type'],
             'publication_type' => $validated['publication_type'],
+            'publication_focus' => $validated['publication_focus'] ?? null,
             'title' => $validated['title'],
             'slug' => $uniqueSlug,
             'authors' => $authors,
             'abstract' => $validated['abstract'],
-            'website_url' => $validated['website_url'],
+            'website_url' => $validated['website_url'] ?? null,
             'attachment' => $attachmentPath,
             'information_confirmed' => true,
-            'status' => $validated['status'] ?? 'active',
+            'status' => $status,
             'is_new_release' => $isNewRelease,
             'new_release_expires_at' => $newReleaseExpiresAt,
             'is_boosted' => false,
@@ -256,6 +284,7 @@ class PublicationManagementController extends Controller
             'boost_expires_at' => null,
             'boost_score' => 0,
             'views_count' => 0,
+            'unique_views_count' => 0,
             'likes_count' => 0,
         ]);
 
@@ -274,16 +303,18 @@ class PublicationManagementController extends Controller
     public function update(Request $request, int|string $id): JsonResponse
     {
         $publication = $this->findPublication($id);
+        $this->normalizePublicationInput($request);
 
         $validated = $request->validate([
             'title' => ['sometimes', 'required', 'string', 'max:255'],
             'network_type' => ['sometimes', 'required', 'string', 'in:psychology,neuroscience'],
-            'publication_type' => ['sometimes', 'required', 'string', 'in:professional,university,freelance,other'],
+            'publication_type' => ['sometimes', 'required', 'string', 'in:'.implode(',', Publication::ALLOWED_PUBLICATION_TYPES)],
+            'publication_focus' => ['nullable', 'string', 'max:150'],
             'abstract' => ['sometimes', 'required', 'string', 'max:10000'],
-            'website_url' => ['sometimes', 'required', 'string', 'url', 'max:1000'],
+            'website_url' => ['nullable', 'string', 'url', 'max:1000'],
             'authors' => ['nullable'],
             'attachment' => ['nullable', 'file', 'mimes:pdf,doc,docx', 'max:25600'],
-            'status' => ['sometimes', 'required', 'string', 'in:active,inactive,draft'],
+            'status' => ['sometimes', 'required', 'string', 'in:'.implode(',', Publication::ALLOWED_STATUSES)],
             'owner_type' => ['nullable', 'string', 'in:industry,premium_user,official'],
             'industry_id' => ['nullable', 'integer', 'exists:industries,id'],
             'creator_id' => ['nullable', 'integer', 'exists:users,id'],
@@ -308,10 +339,18 @@ class PublicationManagementController extends Controller
             $publication->authors = $this->formatAuthors($validated['authors']);
         }
 
-        foreach (['network_type', 'publication_type', 'abstract', 'website_url', 'status'] as $field) {
+        foreach (['network_type', 'publication_type', 'abstract', 'status'] as $field) {
             if (isset($validated[$field])) {
                 $publication->{$field} = $validated[$field];
             }
+        }
+
+        if (array_key_exists('website_url', $validated)) {
+            $publication->website_url = $validated['website_url'];
+        }
+
+        if (array_key_exists('publication_focus', $validated)) {
+            $publication->publication_focus = $validated['publication_focus'];
         }
 
         if (array_key_exists('owner_type', $validated) || array_key_exists('industry_id', $validated) || array_key_exists('creator_id', $validated)) {
@@ -408,6 +447,8 @@ class PublicationManagementController extends Controller
                 'slug' => $publication->slug,
                 'network_type' => $publication->network_type,
                 'publication_type' => $publication->publication_type,
+                'publication_type_label' => Publication::publicationTypeLabel($publication->publication_type),
+                'publication_focus' => $publication->publication_focus,
                 'status' => $publication->status,
                 'authors' => $publication->authors ?? [],
                 'abstract' => $publication->abstract,
@@ -417,6 +458,7 @@ class PublicationManagementController extends Controller
                 'file_extension' => $publication->file_extension,
                 'information_confirmed' => (bool) $publication->information_confirmed,
                 'views_count' => (int) $publication->views_count,
+                'unique_views_count' => (int) ($publication->unique_views_count ?? 0),
                 'likes_count' => (int) $publication->likes_count,
                 'created_at' => $publication->created_at?->format('d M Y, h:i A'),
                 'created_at_iso' => $publication->created_at?->toIso8601String(),
@@ -455,12 +497,47 @@ class PublicationManagementController extends Controller
     }
 
     /**
-     * Toggle publication status between active and inactive.
+     * Normalize optional website_url (empty -> null, www. -> https://www.) and status values.
+     */
+    protected function normalizePublicationInput(Request $request): void
+    {
+        if ($request->has('website_url')) {
+            $rawUrl = trim((string) $request->input('website_url', ''));
+            if ($rawUrl === '') {
+                $request->merge(['website_url' => null]);
+            } elseif (preg_match('/^www\./i', $rawUrl)) {
+                $request->merge(['website_url' => 'https://'.$rawUrl]);
+            } else {
+                $request->merge(['website_url' => $rawUrl]);
+            }
+        }
+
+        if ($request->filled('status')) {
+            $request->merge([
+                'status' => Publication::normalizeStatusInput((string) $request->input('status')),
+            ]);
+        }
+
+        if ($request->filled('publication_type')) {
+            $request->merge([
+                'publication_type' => Publication::normalizePublicationTypeInput((string) $request->input('publication_type')),
+            ]);
+        }
+
+        if ($request->has('publication_focus')) {
+            $focus = trim((string) $request->input('publication_focus', ''));
+            $request->merge(['publication_focus' => $focus === '' ? null : $focus]);
+        }
+    }
+
+    /**
+     * Toggle publication status between live (published) and inactive.
      */
     public function toggleStatus(int|string $id): JsonResponse
     {
         $publication = $this->findPublication($id);
-        $publication->status = ($publication->status === 'active') ? 'inactive' : 'active';
+        $isCurrentlyLive = in_array($publication->status, Publication::LIVE_STATUSES, true);
+        $publication->status = $isCurrentlyLive ? Publication::STATUS_INACTIVE : Publication::STATUS_PUBLISHED;
         $publication->save();
 
         return response()->json([

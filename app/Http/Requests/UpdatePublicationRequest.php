@@ -3,8 +3,10 @@
 namespace App\Http\Requests;
 
 use App\Enums\PlanType;
+use App\Models\Publication;
 use App\Models\User;
 use Illuminate\Foundation\Http\FormRequest;
+use Illuminate\Validation\Rule;
 
 class UpdatePublicationRequest extends FormRequest
 {
@@ -27,11 +29,31 @@ class UpdatePublicationRequest extends FormRequest
             }
         }
 
-        if ($user && $user->hasActiveSubscription(PlanType::INDUSTRY)) {
-            $this->merge(['publication_type' => 'professional']);
-        } elseif ($this->filled('publication_type')) {
+        if ($this->filled('publication_type')) {
             $this->merge([
-                'publication_type' => strtolower(trim((string) $this->input('publication_type'))),
+                'publication_type' => Publication::normalizePublicationTypeInput((string) $this->input('publication_type')),
+            ]);
+        }
+
+        if ($this->has('publication_focus')) {
+            $focus = trim((string) $this->input('publication_focus', ''));
+            $this->merge(['publication_focus' => $focus === '' ? null : $focus]);
+        }
+
+        if ($this->has('website_url')) {
+            $rawUrl = trim((string) $this->input('website_url', ''));
+            if ($rawUrl === '') {
+                $this->merge(['website_url' => null]);
+            } elseif (preg_match('/^www\./i', $rawUrl)) {
+                $this->merge(['website_url' => 'https://'.$rawUrl]);
+            } else {
+                $this->merge(['website_url' => $rawUrl]);
+            }
+        }
+
+        if ($this->filled('status')) {
+            $this->merge([
+                'status' => Publication::normalizeStatusInput((string) $this->input('status')),
             ]);
         }
     }
@@ -40,19 +62,16 @@ class UpdatePublicationRequest extends FormRequest
     {
         /** @var User|null $user */
         $user = auth('api')->user();
-        $isIndustry = $user && $user->hasActiveSubscription(PlanType::INDUSTRY);
-
         return [
             'network_type' => ['sometimes', 'required', 'string', 'in:psychology,neuroscience'],
-            'publication_type' => $isIndustry
-                ? ['sometimes', 'nullable', 'string', 'in:professional']
-                : ['sometimes', 'required', 'string', 'in:university,freelance,other'],
+            'publication_type' => ['sometimes', 'required', 'string', Rule::in(Publication::ALLOWED_PUBLICATION_TYPES)],
+            'publication_focus' => ['nullable', 'string', 'max:150'],
             'title' => ['sometimes', 'required', 'string', 'max:255'],
             'abstract' => ['sometimes', 'required', 'string', 'max:5000'],
             'authors' => ['nullable'],
-            'website_url' => ['sometimes', 'required', 'string', 'url', 'max:1000'],
+            'website_url' => ['nullable', 'string', 'url', 'max:1000'],
             'attachment' => ['nullable', 'file', 'mimes:pdf,doc,docx', 'max:20480'],
-            'status' => ['nullable', 'string', 'in:active,inactive,draft'],
+            'status' => ['nullable', 'string', Rule::in(Publication::ALLOWED_STATUSES)],
         ];
     }
 
@@ -73,6 +92,10 @@ class UpdatePublicationRequest extends FormRequest
                 $validator->errors()->add('subscription', 'Authentication required.');
 
                 return;
+            }
+
+            if ($this->input('publication_type') === Publication::TYPE_PROFESSIONAL && ! $user->hasActiveSubscription(PlanType::INDUSTRY)) {
+                $validator->errors()->add('publication_type', 'The professional publications category is reserved exclusively for Industry Pro subscribers.');
             }
         });
     }

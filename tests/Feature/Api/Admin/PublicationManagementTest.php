@@ -203,16 +203,16 @@ class PublicationManagementTest extends TestCase
             'status' => 'inactive',
         ]);
 
-        // Toggle from inactive -> active
+        // Toggle from inactive -> published
         $response2 = $this->actingAs($this->admin, 'api')
             ->postJson("/api/admin/publications/{$publication->id}/toggle-status");
 
         $response2->assertOk()
-            ->assertJsonPath('data.status', 'active');
+            ->assertJsonPath('data.status', 'published');
 
         $this->assertDatabaseHas('publications', [
             'id' => $publication->id,
-            'status' => 'active',
+            'status' => 'published',
         ]);
     }
 
@@ -237,6 +237,31 @@ class PublicationManagementTest extends TestCase
             ->assertJsonPath('message', 'Publication soft-deleted successfully.');
 
         $this->assertSoftDeleted('publications', ['id' => $publication->id]);
+    }
+
+    public function test_admin_can_create_filter_and_update_publication_with_new_category_and_focus(): void
+    {
+        $createRes = $this->actingAs($this->admin, 'api')->postJson('/api/admin/publications', [
+            'title' => 'Admin Clinical Case Study',
+            'network_type' => 'psychology',
+            'publication_type' => 'case_studies_clinical_publications',
+            'publication_focus' => 'Clinical Psychology',
+            'abstract' => 'Admin clinical report.',
+            'status' => 'published',
+        ]);
+
+        $createRes->assertStatus(201)
+            ->assertJsonPath('data.publication_type', 'case_studies_clinical_publications')
+            ->assertJsonPath('data.publication_focus', 'Clinical Psychology')
+            ->assertJsonPath('data.website_url', null);
+
+        $pubId = $createRes->json('data.id');
+
+        $listRes = $this->actingAs($this->admin, 'api')
+            ->getJson('/api/admin/publications?publication_type=case_studies_clinical_publications&publication_focus=Clinical+Psychology')
+            ->assertOk();
+        $this->assertSame(1, $listRes->json('pagination.total'));
+        $this->assertSame($pubId, $listRes->json('data.0.id'));
     }
 
     public function test_admin_can_force_delete_publication(): void
