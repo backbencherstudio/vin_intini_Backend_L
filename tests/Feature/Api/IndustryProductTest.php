@@ -823,4 +823,48 @@ class IndustryProductTest extends TestCase
             ->assertOk();
         $this->assertTrue(collect($alias2->json('data'))->contains('id', $product->id));
     }
+
+    public function test_my_listings_orders_products_chronologically_with_newest_first_even_when_older_is_boosted(): void
+    {
+        $olderBoosted = IndustryProduct::create([
+            'creator_id' => $this->creator->id,
+            'industry_id' => $this->industry->id,
+            'network_type' => 'psychology',
+            'industry_type' => 'biotechnology',
+            'section_id' => $this->section->id,
+            'category_id' => $this->subCategory1->id,
+            'product_name' => 'Older Boosted Product',
+            'slug' => 'older-boosted-product',
+            'description' => 'Older boosted product',
+            'product_url' => 'https://example.com',
+            'information_confirmed' => true,
+            'status' => 'active',
+            'is_boosted' => true,
+            'boost_expires_at' => now()->addDays(2),
+        ]);
+        $olderBoosted->forceFill(['created_at' => now()->subDay()])->saveQuietly();
+
+        $newestOrganic = IndustryProduct::create([
+            'creator_id' => $this->creator->id,
+            'industry_id' => $this->industry->id,
+            'network_type' => 'psychology',
+            'industry_type' => 'biotechnology',
+            'section_id' => $this->section->id,
+            'category_id' => $this->subCategory2->id,
+            'product_name' => "Vin's Test Product",
+            'slug' => 'vins-test-product',
+            'description' => 'Newly created product',
+            'product_url' => 'https://example.com',
+            'information_confirmed' => true,
+            'status' => 'active',
+            'is_boosted' => false,
+        ]);
+
+        $response = $this->actingAs($this->creator, 'api')
+            ->getJson('/api/industry/products/my-listings')
+            ->assertOk();
+
+        $this->assertSame($newestOrganic->id, $response->json('data.0.id'));
+        $this->assertSame($olderBoosted->id, $response->json('data.1.id'));
+    }
 }

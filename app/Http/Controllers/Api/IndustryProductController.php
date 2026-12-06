@@ -630,10 +630,7 @@ class IndustryProductController extends Controller
         $query = IndustryProduct::query()
             ->where('industry_id', $industry->id)
             ->with(['creator', 'industry', 'section', 'category', 'latestCampaign'])
-            ->orderByRaw(
-                'CASE WHEN is_boosted = 1 AND (boost_expires_at IS NULL OR boost_expires_at > ?) THEN 1 ELSE 0 END DESC',
-                [now()]
-            )
+            ->latest('created_at')
             ->latest('id');
 
         if ($request->filled('status')) {
