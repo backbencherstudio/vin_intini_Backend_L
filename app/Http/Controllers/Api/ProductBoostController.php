@@ -19,6 +19,7 @@ use App\Models\Publication;
 use App\Models\User;
 use App\Notifications\BoostOtpNotification;
 use App\Services\Advertising\BoostSettingService;
+use App\Services\Advertising\ProductBoostProjection;
 use App\Services\Billing\ProductBoostPaymentService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -365,6 +366,31 @@ class ProductBoostController extends Controller
 
         $industryId = $user->industry?->id ?? $user->company_id;
 
+        // Auto-complete any overdue active campaigns so Active Ads & Expired Ads stay accurate in real time
+        $overdueCampaigns = AdCampaign::query()
+            ->where('status', AdCampaignStatus::ACTIVE->value)
+            ->whereNotNull('ends_at')
+            ->where('ends_at', '<=', now())
+            ->when($industryId, function ($q) use ($industryId, $user): void {
+                $q->where(function ($sub) use ($industryId, $user): void {
+                    $sub->where('industry_id', $industryId)
+                        ->orWhere('user_id', $user->id);
+                });
+            }, function ($q) use ($user): void {
+                $q->where('user_id', $user->id);
+            })
+            ->with('boostable')
+            ->get();
+
+        foreach ($overdueCampaigns as $overdueCampaign) {
+            $overdueCampaign->update(['status' => AdCampaignStatus::COMPLETED]);
+            if ($overdueCampaign->boostable instanceof IndustryProduct) {
+                ProductBoostProjection::projectFor($overdueCampaign->boostable);
+            } elseif ($overdueCampaign->boostable instanceof Publication) {
+                ProductBoostProjection::projectForPublication($overdueCampaign->boostable);
+            }
+        }
+
         $query = AdCampaign::query()
             ->with(['boostPackage', 'boostable'])
             ->latest('id');
@@ -412,6 +438,47 @@ class ProductBoostController extends Controller
         $totalClicks = (int) $allCampaigns->sum('total_clicks');
         $avgCtr = $totalImpressions > 0 ? round(($totalClicks / $totalImpressions) * 100, 2) : 0.0;
 
+        $startOfCurrentMonth = now()->startOfMonth();
+        $endOfCurrentMonth = now()->endOfMonth();
+        $startOfLastMonth = $startOfCurrentMonth->copy()->subMonthNoOverflow()->startOfMonth();
+        $endOfLastMonth = $startOfLastMonth->copy()->endOfMonth();
+
+        $campaignIds = $allCampaigns->pluck('id');
+        $completedThisMonth = $allCampaigns
+            ->where('status', AdCampaignStatus::COMPLETED->value)
+            ->filter(fn ($c) => $c->ends_at && $c->ends_at->between($startOfCurrentMonth, $endOfCurrentMonth))
+            ->count();
+        $completedLastMonth = $allCampaigns
+            ->where('status', AdCampaignStatus::COMPLETED->value)
+            ->filter(fn ($c) => $c->ends_at && $c->ends_at->between($startOfLastMonth, $endOfLastMonth))
+            ->count();
+
+        $impressionsThisMonth = AdImpression::whereIn('ad_campaign_id', $campaignIds)
+            ->whereBetween('created_at', [$startOfCurrentMonth, $endOfCurrentMonth])
+            ->count();
+        $impressionsLastMonth = AdImpression::whereIn('ad_campaign_id', $campaignIds)
+            ->whereBetween('created_at', [$startOfLastMonth, $endOfLastMonth])
+            ->count();
+
+        $clicksThisMonth = AdClick::whereIn('ad_campaign_id', $campaignIds)
+            ->whereBetween('created_at', [$startOfCurrentMonth, $endOfCurrentMonth])
+            ->count();
+        $clicksLastMonth = AdClick::whereIn('ad_campaign_id', $campaignIds)
+            ->whereBetween('created_at', [$startOfLastMonth, $endOfLastMonth])
+            ->count();
+
+        $formatGrowth = static function (float $current, float $previous): array {
+            $pct = $previous === 0.0
+                ? ($current > 0 ? 100.0 : 0.0)
+                : round((($current - $previous) / $previous) * 100, 1);
+
+            return [
+                'percentage' => abs($pct),
+                'badge' => sprintf('%s%s%%', $pct >= 0 ? '+' : '-', abs($pct)),
+                'is_positive' => $pct >= 0,
+            ];
+        };
+
         $metrics = [
             'total_campaigns' => $allCampaigns->count(),
             'active_campaigns' => $allCampaigns->where('status', AdCampaignStatus::ACTIVE->value)->count(),
@@ -422,6 +489,9 @@ class ProductBoostController extends Controller
             'average_ctr' => $avgCtr,
             'total_spend' => (float) $allCampaigns->sum('amount_paid'),
             'total_spend_formatted' => '$'.number_format((float) $allCampaigns->sum('amount_paid'), 2),
+            'completed_growth' => $formatGrowth($completedThisMonth, $completedLastMonth),
+            'impressions_growth' => $formatGrowth($impressionsThisMonth, $impressionsLastMonth),
+            'clicks_growth' => $formatGrowth($clicksThisMonth, $clicksLastMonth),
         ];
 
         return response()->json([

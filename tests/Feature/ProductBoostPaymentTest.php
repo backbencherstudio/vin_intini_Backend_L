@@ -1052,3 +1052,74 @@ test('advertiser boost campaigns returns accurate remaining hours text when unde
         ->and($campItem['boost_remaining_text'])->toBe('9 hours left')
         ->and($campItem['boostable']['boost_remaining_text'])->toBe('9 hours left');
 });
+
+test('boost-campaigns auto-expires overdue campaigns and reflects real impression and click increments', function (): void {
+    $overdueCampaign = AdCampaign::create([
+        'boostable_type' => IndustryProduct::class,
+        'boostable_id' => $this->product->id,
+        'user_id' => $this->user->id,
+        'industry_id' => $this->industry->id,
+        'boost_package_id' => $this->package->id,
+        'ad_type' => 'product',
+        'network_type' => 'psychology',
+        'placements' => ['newsfeed'],
+        'amount_paid' => 19.99,
+        'currency' => 'USD',
+        'duration_days' => 3,
+        'starts_at' => now()->subDays(4),
+        'ends_at' => now()->subHour(),
+        'status' => AdCampaignStatus::ACTIVE,
+        'total_impressions' => 0,
+        'total_clicks' => 0,
+    ]);
+
+    $activeCampaign = AdCampaign::create([
+        'boostable_type' => IndustryProduct::class,
+        'boostable_id' => $this->product->id,
+        'user_id' => $this->user->id,
+        'industry_id' => $this->industry->id,
+        'boost_package_id' => $this->package->id,
+        'ad_type' => 'product',
+        'network_type' => 'psychology',
+        'placements' => ['newsfeed'],
+        'amount_paid' => 19.99,
+        'currency' => 'USD',
+        'duration_days' => 7,
+        'starts_at' => now()->subHour(),
+        'ends_at' => now()->addDays(7),
+        'status' => AdCampaignStatus::ACTIVE,
+        'total_impressions' => 0,
+        'total_clicks' => 0,
+    ]);
+
+    // Viewer records an impression and a click on the active campaign
+    $viewer = User::factory()->create(['is_verified' => true]);
+    $viewer->assignRole('user');
+
+    $this->actingAs($viewer, 'api')
+        ->postJson('/api/advertisements/impressions', [
+            'campaign_ids' => [$activeCampaign->id],
+            'placement' => 'newsfeed',
+        ])
+        ->assertOk()
+        ->assertJsonPath('recorded_count', 1);
+
+    $this->actingAs($viewer, 'api')
+        ->postJson("/api/advertisements/{$activeCampaign->id}/click", [
+            'placement' => 'newsfeed',
+        ])
+        ->assertOk()
+        ->assertJsonPath('data.total_clicks', 1);
+
+    $res = $this->actingAs($this->user, 'api')
+        ->getJson('/api/industry/boost-campaigns')
+        ->assertOk();
+
+    expect($overdueCampaign->fresh()->status)->toBe(AdCampaignStatus::COMPLETED)
+        ->and($res->json('data.metrics.active_campaigns'))->toBe(1)
+        ->and($res->json('data.metrics.completed_campaigns'))->toBe(1)
+        ->and($res->json('data.metrics.total_impressions'))->toBe(1)
+        ->and($res->json('data.metrics.total_clicks'))->toBe(1)
+        ->and($res->json('data.metrics.impressions_growth.badge'))->toBe('+100%')
+        ->and($res->json('data.metrics.clicks_growth.badge'))->toBe('+100%');
+});
