@@ -381,9 +381,9 @@ class IndustryJobPostController extends Controller
             'email' => $validated['email'] ?? null,
             'phone_number' => $validated['phone_number'] ?? null,
             'website' => $validated['website'] ?? null,
-            'salary_min' => (strtolower((string) ($validated['salary_type'] ?? '')) === 'negotiable') ? null : ($validated['salary_min'] ?? null),
-            'salary_max' => (strtolower((string) ($validated['salary_type'] ?? '')) === 'negotiable') ? null : ($validated['salary_max'] ?? null),
-            'salary_type' => (strtolower((string) ($validated['salary_type'] ?? '')) === 'negotiable') ? 'Negotiable' : ($validated['salary_type'] ?? null),
+            'salary_min' => $this->isNonMonetarySalaryType($validated['salary_type'] ?? null) ? null : ($validated['salary_min'] ?? null),
+            'salary_max' => $this->isNonMonetarySalaryType($validated['salary_type'] ?? null) ? null : ($validated['salary_max'] ?? null),
+            'salary_type' => $this->normalizeSalaryType($validated['salary_type'] ?? null),
             'location_url' => $validated['location_url'] ?? null,
             'announcement_start_date' => $startDate,
             'announcement_end_date' => $endDate,
@@ -505,9 +505,9 @@ class IndustryJobPostController extends Controller
             'email' => array_key_exists('email', $validated) ? $validated['email'] : $jobPost->email,
             'phone_number' => array_key_exists('phone_number', $validated) ? $validated['phone_number'] : $jobPost->phone_number,
             'website' => array_key_exists('website', $validated) ? $validated['website'] : $jobPost->website,
-            'salary_min' => (strtolower((string) ($validated['salary_type'] ?? '')) === 'negotiable') ? null : (array_key_exists('salary_min', $validated) ? $validated['salary_min'] : $jobPost->salary_min),
-            'salary_max' => (strtolower((string) ($validated['salary_type'] ?? '')) === 'negotiable') ? null : (array_key_exists('salary_max', $validated) ? $validated['salary_max'] : $jobPost->salary_max),
-            'salary_type' => (strtolower((string) ($validated['salary_type'] ?? '')) === 'negotiable') ? 'Negotiable' : (array_key_exists('salary_type', $validated) ? $validated['salary_type'] : $jobPost->salary_type),
+            'salary_min' => (array_key_exists('salary_type', $validated) && $this->isNonMonetarySalaryType($validated['salary_type'])) ? null : (array_key_exists('salary_min', $validated) ? $validated['salary_min'] : $jobPost->salary_min),
+            'salary_max' => (array_key_exists('salary_type', $validated) && $this->isNonMonetarySalaryType($validated['salary_type'])) ? null : (array_key_exists('salary_max', $validated) ? $validated['salary_max'] : $jobPost->salary_max),
+            'salary_type' => array_key_exists('salary_type', $validated) ? $this->normalizeSalaryType($validated['salary_type']) : $jobPost->salary_type,
             'location_url' => array_key_exists('location_url', $validated) ? $validated['location_url'] : $jobPost->location_url,
             'employment_offering' => array_key_exists('employment_offering', $validated) ? $validated['employment_offering'] : $jobPost->employment_offering,
             'network_type' => array_key_exists('network_type', $validated) ? $validated['network_type'] : $jobPost->network_type,
@@ -1026,16 +1026,16 @@ class IndustryJobPostController extends Controller
             'phone_number' => [$isRequired, 'string', 'max:50'],
             'website' => ['nullable', 'string', 'max:255', 'not_regex:/^(javascript|vbscript|data):/i'],
 
-            'salary_type' => [$isRequired, 'string', 'in:Monthly,Yearly,Hourly,Negotiable,monthly,yearly,hourly,negotiable'],
+            'salary_type' => [$isRequired, 'string', 'in:Salary,Hourly,Volunteer,Other,Monthly,Yearly,Negotiable,salary,hourly,volunteer,other,monthly,yearly,negotiable'],
             'salary_min' => [
-                (strtolower((string) $request->input('salary_type')) === 'negotiable') ? 'nullable' : $isRequired,
+                $this->isOptionalSalaryRangeType((string) $request->input('salary_type')) ? 'nullable' : $isRequired,
                 'numeric',
                 'min:0',
             ],
             'salary_max' => [
-                (strtolower((string) $request->input('salary_type')) === 'negotiable') ? 'nullable' : $isRequired,
+                $this->isOptionalSalaryRangeType((string) $request->input('salary_type')) ? 'nullable' : $isRequired,
                 'numeric',
-                ($request->filled('salary_min') && strtolower((string) $request->input('salary_type')) !== 'negotiable') ? 'gte:salary_min' : 'min:0',
+                ($request->filled('salary_min') && ! $this->isNonMonetarySalaryType((string) $request->input('salary_type'))) ? 'gte:salary_min' : 'min:0',
             ],
 
             'location_url' => ['nullable', 'string', 'max:1000', 'not_regex:/^(javascript|vbscript|data):/i'],
@@ -1062,6 +1062,43 @@ class IndustryJobPostController extends Controller
         }
 
         return null;
+    }
+
+    /**
+     * Normalize known salary type strings to canonical Title Case.
+     */
+    private function normalizeSalaryType(?string $salaryType): ?string
+    {
+        if ($salaryType === null || trim($salaryType) === '') {
+            return null;
+        }
+
+        return match (strtolower(trim($salaryType))) {
+            'salary' => 'Salary',
+            'hourly' => 'Hourly',
+            'volunteer' => 'Volunteer',
+            'other' => 'Other',
+            'monthly' => 'Monthly',
+            'yearly' => 'Yearly',
+            'negotiable' => 'Negotiable',
+            default => $salaryType,
+        };
+    }
+
+    /**
+     * Determine whether the given salary type has no numeric compensation range.
+     */
+    private function isNonMonetarySalaryType(?string $salaryType): bool
+    {
+        return in_array(strtolower(trim((string) $salaryType)), ['volunteer', 'negotiable'], true);
+    }
+
+    /**
+     * Determine whether min/max numeric salary bounds are optional for the given pay type.
+     */
+    private function isOptionalSalaryRangeType(?string $salaryType): bool
+    {
+        return in_array(strtolower(trim((string) $salaryType)), ['volunteer', 'negotiable', 'other'], true);
     }
 
     /**

@@ -726,4 +726,82 @@ class JobsFeedSearchTest extends TestCase
             ->assertJsonPath('state.id', $state->id)
             ->assertJsonPath('state.name', 'Alabama');
     }
+
+    public function test_jobsfeed_and_recommended_handle_all_employment_type_level_aliases_and_salary_types(): void
+    {
+        $user = $this->createAuthenticatedUser();
+
+        $stateA = State::create(['name' => 'California', 'code' => 'CA', 'slug' => 'california']);
+        $stateB = State::create(['name' => 'Texas', 'code' => 'TX', 'slug' => 'texas']);
+        $cityA = City::create(['name' => 'San Diego', 'state_id' => $stateA->id]);
+        $cityB = City::create(['name' => 'Austin', 'state_id' => $stateB->id]);
+
+        $volunteerJob = $this->createJob([
+            'job_title' => 'Volunteer Clinic Assistant',
+            'category' => 'Other',
+            'level' => "Entry-Level (Bachelor's Degree)",
+            'salary_type' => 'Volunteer',
+            'salary_min' => null,
+            'salary_max' => null,
+            'work_mode' => 'on_site',
+            'network_type' => 'psychology',
+            'state_id' => $stateA->id,
+            'city_id' => $cityA->id,
+        ]);
+
+        $legacySalaryJob = $this->createJob([
+            'job_title' => 'Senior Neuro Researcher',
+            'category' => 'Research / Lab',
+            'level' => 'Mid-Level',
+            'salary_type' => 'Yearly',
+            'salary_min' => 85000,
+            'salary_max' => 115000,
+            'work_mode' => 'remote',
+            'network_type' => 'neuroscience',
+            'state_id' => $stateB->id,
+            'city_id' => $cityB->id,
+        ]);
+
+        // 1. employment_type=all must not yield 0 jobs
+        $allRes = $this->actingAs($user, 'api')->getJson('/api/industry/jobsfeed?employment_type=all');
+        $allRes->assertOk();
+        $this->assertSame(2, $allRes->json('total_jobs'));
+
+        // 2. Legacy experience_level=entry_level matches new Entry-Level (Bachelor's Degree)
+        $legacyParamRes = $this->actingAs($user, 'api')->getJson('/api/industry/jobsfeed?experience_level=entry_level');
+        $legacyParamRes->assertOk();
+        $this->assertSame(1, $legacyParamRes->json('total_jobs'));
+        $this->assertSame($volunteerJob->id, $legacyParamRes->json('data.0.id'));
+
+        // 3. New level="Mid-Level (Master's Degree)" matches legacy "Mid-Level"
+        $newLevelRes = $this->actingAs($user, 'api')->getJson('/api/industry/jobsfeed?'.http_build_query([
+            'level' => "Mid-Level (Master's Degree)",
+        ]));
+        $newLevelRes->assertOk();
+        $this->assertSame(1, $newLevelRes->json('total_jobs'));
+        $this->assertSame($legacySalaryJob->id, $newLevelRes->json('data.0.id'));
+
+        // 4. salary_type=Salary matches Yearly, Volunteer matches Volunteer
+        $salaryRes = $this->actingAs($user, 'api')->getJson('/api/industry/jobsfeed?salary_type=Salary');
+        $salaryRes->assertOk();
+        $this->assertSame(1, $salaryRes->json('total_jobs'));
+        $this->assertSame($legacySalaryJob->id, $salaryRes->json('data.0.id'));
+
+        // 5. category=Other matches Other
+        $otherCategoryRes = $this->actingAs($user, 'api')->getJson('/api/industry/jobsfeed?category=Other');
+        $otherCategoryRes->assertOk();
+        $this->assertSame(1, $otherCategoryRes->json('total_jobs'));
+        $this->assertSame($volunteerJob->id, $otherCategoryRes->json('data.0.id'));
+
+        // 6. Recommended endpoint also applies modal filters (state_id, work_mode, level, salary_type)
+        $recRes = $this->actingAs($user, 'api')->getJson('/api/industry/jobsfeed/recommended?'.http_build_query([
+            'state_id' => $stateA->id,
+            'work_mode' => 'on_site',
+            'salary_type' => 'Volunteer',
+            'level' => "Entry-Level (Bachelor's Degree)",
+        ]));
+        $recRes->assertOk();
+        $this->assertSame(1, $recRes->json('total_jobs'));
+        $this->assertSame($volunteerJob->id, $recRes->json('data.0.id'));
+    }
 }

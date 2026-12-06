@@ -273,4 +273,103 @@ class IndustryJobPostIdTest extends TestCase
         $invalidResponse->assertStatus(422)
             ->assertJsonValidationErrors(['employment_offering']);
     }
+
+    public function test_new_salary_types_category_other_and_updated_levels_are_accepted(): void
+    {
+        $this->withoutMiddleware(\App\Http\Middleware\EnsureSetupChecklistCompleted::class);
+
+        app()[PermissionRegistrar::class]->forgetCachedPermissions();
+        $userRole = Role::firstOrCreate(['name' => 'user', 'guard_name' => 'api']);
+
+        $user = User::factory()->create(['is_verified' => true]);
+        $user->assignRole($userRole);
+
+        UserProfile::create([
+            'user_id' => $user->id,
+            'is_profile_completed' => true,
+        ]);
+
+        $plan = Plan::create([
+            'name' => 'Pro Industry Plan',
+            'plan_type' => PlanType::INDUSTRY->value,
+            'status' => 'active',
+            'billing_rate' => 99.99,
+            'billing_cycle' => 'monthly',
+            'features' => ['post_unlimited_jobs'],
+        ]);
+
+        Subscription::create([
+            'user_id' => $user->id,
+            'plan_id' => $plan->id,
+            'status' => 'active',
+            'ends_at' => now()->addMonth(),
+        ]);
+
+        Industry::create([
+            'created_by' => $user->id,
+            'name' => 'Mind Research Lab',
+            'slug' => 'mind-research-lab',
+            'status' => 'approved',
+        ]);
+
+        $state = State::create(['name' => 'Massachusetts', 'code' => 'MA', 'slug' => 'massachusetts']);
+        $city = City::create(['name' => 'Boston', 'state_id' => $state->id]);
+
+        $basePayload = [
+            'job_title' => 'Behavioral Research Fellow',
+            'position' => 'Research Fellow',
+            'category' => 'Other',
+            'job_description' => 'Conduct clinical research studies and coordinate lab assessments.',
+            'work_mode' => 'on_site',
+            'employment_type' => 'full_time',
+            'level' => 'Mid-Level (Master\'s Degree)',
+            'experience' => '1-Year Required, 5-Years Preferred',
+            'network_type' => 'psychology',
+            'employment_offering' => 'academic_institutions',
+            'state_id' => $state->id,
+            'city_id' => $city->id,
+            'email' => 'jobs@mindresearch.org',
+            'phone_number' => '555-978-1212',
+            'information_confirmed' => true,
+            'status' => 'published',
+        ];
+
+        // Volunteer without salary range clears bounds cleanly
+        $volunteerRes = $this->actingAs($user, 'api')->postJson('/api/industry/job-post/create', array_merge($basePayload, [
+            'job_title' => 'Volunteer Research Assistant',
+            'salary_type' => 'Volunteer',
+            'salary_min' => 50,
+            'salary_max' => 100,
+        ]));
+
+        $volunteerRes->assertCreated()
+            ->assertJsonPath('data.category', 'Other')
+            ->assertJsonPath('data.level', 'Mid-Level (Master\'s Degree)')
+            ->assertJsonPath('data.salary_type', 'Volunteer')
+            ->assertJsonPath('data.salary_min', null)
+            ->assertJsonPath('data.salary_max', null);
+
+        // Other without numeric salary bounds succeeds
+        $otherRes = $this->actingAs($user, 'api')->postJson('/api/industry/job-post/create', array_merge($basePayload, [
+            'job_title' => 'Adjunct Stipend Role',
+            'salary_type' => 'Other',
+            'level' => 'Academic Department Lead',
+        ]));
+
+        $otherRes->assertCreated()
+            ->assertJsonPath('data.salary_type', 'Other')
+            ->assertJsonPath('data.level', 'Academic Department Lead');
+
+        // Salary requires numeric bounds and normalizes case
+        $salaryRes = $this->actingAs($user, 'api')->postJson('/api/industry/job-post/create', array_merge($basePayload, [
+            'job_title' => 'Executive Dean Role',
+            'salary_type' => 'salary',
+            'salary_min' => 50000,
+            'salary_max' => 150000,
+            'level' => 'Executive (ie Dean)',
+        ]));
+
+        $salaryRes->assertCreated()
+            ->assertJsonPath('data.salary_type', 'Salary');
+    }
 }

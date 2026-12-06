@@ -27,16 +27,6 @@ class JobsFeedController extends Controller
     {
         $currentUser = auth('api')->user();
 
-        $tab = strtolower((string) $request->query('tab', 'all'));
-        $search = trim((string) $request->query('search', ''));
-        $networkType = $request->query('network_type');
-        $employmentOffering = $request->query('employment_offering');
-        $workMode = $request->query('work_mode');
-        $employmentType = $request->query('employment_type');
-        $category = $request->query('category');
-        $subCategory = $request->query('sub_category');
-        $salaryType = $request->query('salary_type');
-
         $limit = min($request->integer('limit', 10), 100);
 
         $today = Carbon::today()->toDateString();
@@ -92,150 +82,10 @@ class JobsFeedController extends Controller
                     ->orWhere('announcement_end_date', '>=', $today);
             });
 
-        // Tab filter
-        if ($tab === 'remote') {
-            $query->where('work_mode', 'remote');
-        } elseif ($tab === 'hybrid') {
-            $query->where('work_mode', 'hybrid');
-        } elseif (in_array($tab, ['on_site', 'on-site'])) {
-            $query->where('work_mode', 'on_site');
-        } elseif (in_array($tab, ['full_time', 'full-time'])) {
-            $query->where('employment_type', 'full_time');
-        } elseif (in_array($tab, ['part_time', 'part-time'])) {
-            $query->where('employment_type', 'part_time');
-        } elseif (in_array($tab, ['short_term', 'short-term'])) {
-            $query->where('employment_type', 'short_term');
-        } elseif ($tab === 'contract') {
-            $query->where('employment_type', 'contract');
-        } elseif ($tab === 'internship') {
-            $query->where('employment_type', 'internship');
-        }
-
-        // Search filter
-        if ($search !== '') {
-            $query->where(function ($q) use ($search): void {
-                $q->where('job_title', 'LIKE', "%{$search}%")
-                    ->orWhere('job_id', 'LIKE', "%{$search}%")
-                    ->orWhere('position', 'LIKE', "%{$search}%");
-            });
-        }
-
-        // Network type (supports single, array, comma-separated)
-        $networkTypes = $this->normalizeArrayInput($networkType);
-        if ($networkTypes !== []) {
-            $query->whereIn('network_type', $networkTypes);
-        }
-
-        // Employment offering (supports single, array, comma-separated)
-        $offerings = $this->normalizeArrayInput($employmentOffering);
-        if ($offerings !== []) {
-            $query->whereIn('employment_offering', $offerings);
-        }
-
-        // Work mode (supports single, array, comma-separated)
-        $workModes = $this->normalizeArrayInput($workMode);
-        if ($workModes !== []) {
-            $query->whereIn('work_mode', $workModes);
-        }
-
-        // Employment type (supports single, array, comma-separated: full_time, part_time, etc.)
-        $employmentTypes = $this->normalizeArrayInput($employmentType);
-        if ($employmentTypes !== []) {
-            $query->whereIn('employment_type', $employmentTypes);
-        }
-
-        // State filter (supports state_id, state_ids[], code, codes, and state name strings)
-        $stateFilter = $this->resolveStateFilter($request);
-        $stateIds = $stateFilter['state_ids'];
-        if ($stateFilter['has_filter']) {
-            if (! empty($stateIds)) {
-                $query->whereIn('state_id', $stateIds);
-            } else {
-                $query->whereRaw('1 = 0');
-            }
-        }
-
-        // City filter (supports city_id, city_ids[], and city name strings)
-        $rawCityIds = $request->input('city_ids', $request->input('city_id'));
-        $cityIds = array_filter(array_map(intval(...), $this->normalizeArrayInput($rawCityIds)));
-
-        $rawCityNames = $request->input('cities', $request->input('city'));
-        $cityNames = $this->normalizeArrayInput($rawCityNames);
-        // Exclude generic 'all cities' placeholder if submitted from UI checkbox
-        $cityNames = array_values(array_filter($cityNames, fn ($n): bool => ! in_array(strtolower($n), ['all cities', 'all', 'all_cities'], true)));
-
-        if ($cityIds !== [] && $cityNames !== []) {
-            $query->where(function ($q) use ($cityIds, $cityNames): void {
-                $q->whereIn('city_id', $cityIds)
-                    ->orWhereHas('city', fn ($sub) => $sub->whereIn('name', $cityNames));
-            });
-        } elseif ($cityIds !== []) {
-            $query->whereIn('city_id', $cityIds);
-        } elseif ($cityNames !== []) {
-            $query->whereHas('city', fn ($q) => $q->whereIn('name', $cityNames));
-        }
-
-        // Salary type
-        if (! empty($salaryType)) {
-            $query->where('salary_type', $salaryType);
-        }
-
-        // Salary range filters (minimum and maximum)
-        if ($request->filled('salary_min')) {
-            $salaryMin = (float) $request->query('salary_min');
-            $query->where(function ($q) use ($salaryMin): void {
-                $q->where('salary_max', '>=', $salaryMin)
-                    ->orWhere(function ($sub) use ($salaryMin): void {
-                        $sub->whereNull('salary_max')->where('salary_min', '>=', $salaryMin);
-                    });
-            });
-        }
-
-        if ($request->filled('salary_max')) {
-            $salaryMax = (float) $request->query('salary_max');
-            $query->where(function ($q) use ($salaryMax): void {
-                $q->where('salary_min', '<=', $salaryMax)
-                    ->orWhere(function ($sub) use ($salaryMax): void {
-                        $sub->whereNull('salary_min')->where('salary_max', '<=', $salaryMax);
-                    });
-            });
-        }
-
-        // Position filter
-        $positions = $this->normalizeArrayInput($request->query('position'));
-        if ($positions !== []) {
-            $query->whereIn('position', $positions);
-        }
-
-        // Level / Seniority filter
-        $levels = $this->normalizeArrayInput($request->query('level'));
-        if ($levels !== []) {
-            $query->whereIn('level', $levels);
-        }
-
-        // Experience filter
-        $experiences = $this->normalizeArrayInput($request->query('experience'));
-        if ($experiences !== []) {
-            $query->whereIn('experience', $experiences);
-        }
-
-        // Industry / Company filter
-        $rawIndustryIds = $request->input('industry_ids', $request->input('industry_id'));
-        $industryIds = array_filter(array_map(intval(...), $this->normalizeArrayInput($rawIndustryIds)));
-        if ($industryIds !== []) {
-            $query->whereIn('industry_id', $industryIds);
-        }
-
-        // Category & Sub-category (supports single, array, comma-separated)
-        $categories = $this->normalizeArrayInput($category);
-        if ($categories !== []) {
-            $query->whereIn('category', $categories);
-        }
-
-        $subCategories = $this->normalizeArrayInput($subCategory);
-        if ($subCategories !== []) {
-            $query->whereIn('sub_category', $subCategories);
-        }
+        $filterContext = $this->applyFeedFilters($query, $request);
+        $stateIds = $filterContext['state_ids'];
+        $cityIds = $filterContext['city_ids'];
+        $cityNames = $filterContext['city_names'];
 
         // Filtered total count for accurate statistics
         $totalJobsCount = (clone $query)->count();
@@ -429,35 +279,8 @@ class JobsFeedController extends Controller
                     ->orWhere('industry_job_posts.announcement_end_date', '>=', $today);
             });
 
-        // Tab / employment type filter from UI
-        $tab = strtolower((string) $request->query('tab', $request->query('employment_type', 'all')));
-        if ($tab === 'remote') {
-            $query->where('industry_job_posts.work_mode', 'remote');
-        } elseif ($tab === 'hybrid') {
-            $query->where('industry_job_posts.work_mode', 'hybrid');
-        } elseif (in_array($tab, ['on_site', 'on-site'])) {
-            $query->where('industry_job_posts.work_mode', 'on_site');
-        } elseif (in_array($tab, ['full_time', 'full-time'])) {
-            $query->where('industry_job_posts.employment_type', 'full_time');
-        } elseif (in_array($tab, ['part_time', 'part-time'])) {
-            $query->where('industry_job_posts.employment_type', 'part_time');
-        } elseif (in_array($tab, ['short_term', 'short-term'])) {
-            $query->where('industry_job_posts.employment_type', 'short_term');
-        } elseif ($tab === 'contract') {
-            $query->where('industry_job_posts.employment_type', 'contract');
-        } elseif ($tab === 'internship') {
-            $query->where('industry_job_posts.employment_type', 'internship');
-        }
-
-        // Search filter
-        $search = trim((string) $request->query('search', ''));
-        if ($search !== '') {
-            $query->where(function ($q) use ($search): void {
-                $q->where('industry_job_posts.job_title', 'LIKE', "%{$search}%")
-                    ->orWhere('industry_job_posts.job_id', 'LIKE', "%{$search}%")
-                    ->orWhere('industry_job_posts.position', 'LIKE', "%{$search}%");
-            });
-        }
+        // Apply all feed filters consistently across both All Jobs and Recommended Jobs
+        $this->applyFeedFilters($query, $request, 'industry_job_posts');
 
         $matchedPreference = false;
 
@@ -1360,6 +1183,271 @@ class JobsFeedController extends Controller
         }
 
         return array_values(array_unique($matches));
+    }
+
+    /**
+     * Apply standardized job feed filters across Jobs Feed and Recommended Jobs endpoints.
+     *
+     * @return array{state_ids: int[], city_ids: int[], city_names: string[]}
+     */
+    private function applyFeedFilters($query, Request $request, string $tablePrefix = ''): array
+    {
+        $col = fn (string $column): string => $tablePrefix !== '' ? "{$tablePrefix}.{$column}" : $column;
+
+        $tab = strtolower((string) $request->query('tab', 'all'));
+        $search = trim((string) $request->query('search', ''));
+        $networkType = $request->query('network_type');
+        $employmentOffering = $request->query('employment_offering');
+        $workMode = $request->query('work_mode');
+        $employmentType = $request->query('employment_type');
+        $category = $request->query('category');
+        $subCategory = $request->query('sub_category');
+        $salaryType = $request->query('salary_type');
+
+        // Tab filter
+        if ($tab === 'remote') {
+            $query->where($col('work_mode'), 'remote');
+        } elseif ($tab === 'hybrid') {
+            $query->where($col('work_mode'), 'hybrid');
+        } elseif (in_array($tab, ['on_site', 'on-site'], true)) {
+            $query->where($col('work_mode'), 'on_site');
+        } elseif (in_array($tab, ['full_time', 'full-time'], true)) {
+            $query->where($col('employment_type'), 'full_time');
+        } elseif (in_array($tab, ['part_time', 'part-time'], true)) {
+            $query->where($col('employment_type'), 'part_time');
+        } elseif (in_array($tab, ['short_term', 'short-term'], true)) {
+            $query->where($col('employment_type'), 'short_term');
+        } elseif ($tab === 'contract') {
+            $query->where($col('employment_type'), 'contract');
+        } elseif ($tab === 'internship') {
+            $query->where($col('employment_type'), 'internship');
+        }
+
+        // Search filter
+        if ($search !== '') {
+            $query->where(function ($q) use ($search, $col): void {
+                $q->where($col('job_title'), 'LIKE', "%{$search}%")
+                    ->orWhere($col('job_id'), 'LIKE', "%{$search}%")
+                    ->orWhere($col('position'), 'LIKE', "%{$search}%");
+            });
+        }
+
+        // Network type (supports single, array, comma-separated)
+        $networkTypes = $this->normalizeArrayInput($networkType);
+        if ($networkTypes !== []) {
+            $query->whereIn($col('network_type'), $networkTypes);
+        }
+
+        // Employment offering (supports single, array, comma-separated)
+        $offerings = $this->normalizeArrayInput($employmentOffering);
+        if ($offerings !== []) {
+            $query->whereIn($col('employment_offering'), $offerings);
+        }
+
+        // Work mode (supports single, array, comma-separated; handles on-site/onsite aliases)
+        $rawWorkModes = $this->normalizeArrayInput($workMode);
+        if ($rawWorkModes !== []) {
+            $workModes = array_values(array_unique(array_merge(
+                $rawWorkModes,
+                array_map(function (string $mode): string {
+                    $norm = strtolower($mode);
+                    if (in_array($norm, ['on-site', 'onsite'], true)) {
+                        return 'on_site';
+                    }
+
+                    return $norm;
+                }, $rawWorkModes)
+            )));
+            $query->whereIn($col('work_mode'), $workModes);
+        }
+
+        // Employment type (excludes generic 'all' token so selecting "All" never returns 0 jobs)
+        $rawEmploymentTypes = array_values(array_filter(
+            $this->normalizeArrayInput($employmentType),
+            fn (string $type): bool => strtolower($type) !== 'all'
+        ));
+        if ($rawEmploymentTypes !== []) {
+            $employmentTypes = array_values(array_unique(array_merge(
+                $rawEmploymentTypes,
+                array_map(fn (string $t): string => str_replace('-', '_', strtolower($t)), $rawEmploymentTypes)
+            )));
+            $query->whereIn($col('employment_type'), $employmentTypes);
+        }
+
+        // State filter (supports state_id, state_ids[], code, codes, and state name strings)
+        $stateFilter = $this->resolveStateFilter($request);
+        $stateIds = $stateFilter['state_ids'];
+        if ($stateFilter['has_filter']) {
+            if (! empty($stateIds)) {
+                $query->whereIn($col('state_id'), $stateIds);
+            } else {
+                $query->whereRaw('1 = 0');
+            }
+        }
+
+        // City filter (supports city_id, city_ids[], and city name strings)
+        $rawCityIds = $request->input('city_ids', $request->input('city_id'));
+        $cityIds = array_filter(array_map(intval(...), $this->normalizeArrayInput($rawCityIds)));
+
+        $rawCityNames = $request->input('cities', $request->input('city'));
+        $cityNames = $this->normalizeArrayInput($rawCityNames);
+        $cityNames = array_values(array_filter(
+            $cityNames,
+            fn ($n): bool => ! in_array(strtolower($n), ['all cities', 'all', 'all_cities'], true)
+        ));
+
+        if ($cityIds !== [] && $cityNames !== []) {
+            $query->where(function ($q) use ($cityIds, $cityNames, $col): void {
+                $q->whereIn($col('city_id'), $cityIds)
+                    ->orWhereHas('city', fn ($sub) => $sub->whereIn('name', $cityNames));
+            });
+        } elseif ($cityIds !== []) {
+            $query->whereIn($col('city_id'), $cityIds);
+        } elseif ($cityNames !== []) {
+            $query->whereHas('city', fn ($q) => $q->whereIn('name', $cityNames));
+        }
+
+        // Salary type (supports single, array, comma-separated + Yearly/Monthly/Negotiable aliases)
+        $salaryTypes = $this->expandSalaryTypeFilterValues($this->normalizeArrayInput($salaryType));
+        if ($salaryTypes !== []) {
+            $query->whereIn($col('salary_type'), $salaryTypes);
+        }
+
+        // Salary range filters (minimum and maximum)
+        if ($request->filled('salary_min') && is_numeric($request->query('salary_min'))) {
+            $salaryMin = (float) $request->query('salary_min');
+            $query->where(function ($q) use ($salaryMin, $col): void {
+                $q->where($col('salary_max'), '>=', $salaryMin)
+                    ->orWhere(function ($sub) use ($salaryMin, $col): void {
+                        $sub->whereNull($col('salary_max'))->where($col('salary_min'), '>=', $salaryMin);
+                    });
+            });
+        }
+
+        if ($request->filled('salary_max') && is_numeric($request->query('salary_max'))) {
+            $salaryMax = (float) $request->query('salary_max');
+            $query->where(function ($q) use ($salaryMax, $col): void {
+                $q->where($col('salary_min'), '<=', $salaryMax)
+                    ->orWhere(function ($sub) use ($salaryMax, $col): void {
+                        $sub->whereNull($col('salary_min'))->where($col('salary_max'), '<=', $salaryMax);
+                    });
+            });
+        }
+
+        // Position filter
+        $positions = $this->normalizeArrayInput($request->query('position'));
+        if ($positions !== []) {
+            $query->whereIn($col('position'), $positions);
+        }
+
+        // Level / Seniority filter (supports both `level` and legacy `experience_level` + new & legacy labels)
+        $rawLevels = $this->normalizeArrayInput(
+            $request->input('level', $request->input('experience_level'))
+        );
+        $levels = $this->expandLevelFilterValues($rawLevels);
+        if ($levels !== []) {
+            $query->whereIn($col('level'), $levels);
+        }
+
+        // Experience filter
+        $experiences = $this->normalizeArrayInput($request->query('experience'));
+        if ($experiences !== []) {
+            $query->whereIn($col('experience'), $experiences);
+        }
+
+        // Industry / Company filter
+        $rawIndustryIds = $request->input('industry_ids', $request->input('industry_id'));
+        $industryIds = array_filter(array_map(intval(...), $this->normalizeArrayInput($rawIndustryIds)));
+        if ($industryIds !== []) {
+            $query->whereIn($col('industry_id'), $industryIds);
+        }
+
+        // Category & Sub-category (supports single, array, comma-separated)
+        $categories = $this->normalizeArrayInput($category);
+        if ($categories !== []) {
+            $query->whereIn($col('category'), $categories);
+        }
+
+        $subCategories = $this->normalizeArrayInput($subCategory);
+        if ($subCategories !== []) {
+            $query->whereIn($col('sub_category'), $subCategories);
+        }
+
+        return [
+            'state_ids' => $stateIds,
+            'city_ids' => $cityIds,
+            'city_names' => $cityNames,
+        ];
+    }
+
+    /**
+     * Expand canonical/legacy job level filter values so filtering matches both new and historical posts.
+     *
+     * @param  string[]  $levels
+     * @return string[]
+     */
+    private function expandLevelFilterValues(array $levels): array
+    {
+        if ($levels === []) {
+            return [];
+        }
+
+        $buckets = [
+            ["Entry-Level (Bachelor's Degree)", 'Entry-Level', 'Entry-level', 'entry_level', 'entry-level'],
+            ["Mid-Level (Master's Degree)", 'Mid-Level', 'Mid-level', 'mid_level', 'mid-level'],
+            ['Senior-Level (Doctorate)', 'Senior-Level', 'Senior-level', 'senior_level', 'senior-level'],
+            ['Lab Director / Manager', 'Lead / Manager', 'Director', 'lead / manager', 'director', 'lead_manager'],
+            ['Academic Department Lead', 'Lead / Manager', 'lead / manager'],
+            ['Executive (ie Dean)', 'Executive', 'Executive-level', 'executive_level', 'executive-level', 'executive'],
+        ];
+
+        $expanded = [];
+        foreach ($levels as $token) {
+            $expanded[] = $token;
+            $lower = strtolower(trim($token));
+            foreach ($buckets as $bucket) {
+                $bucketLower = array_map(strtolower(...), $bucket);
+                if (in_array($lower, $bucketLower, true)) {
+                    $expanded = array_merge($expanded, $bucket);
+                }
+            }
+        }
+
+        return array_values(array_unique($expanded));
+    }
+
+    /**
+     * Expand canonical/legacy salary type filter values (e.g. Salary includes Yearly and Monthly).
+     *
+     * @param  string[]  $salaryTypes
+     * @return string[]
+     */
+    private function expandSalaryTypeFilterValues(array $salaryTypes): array
+    {
+        if ($salaryTypes === []) {
+            return [];
+        }
+
+        $map = [
+            'salary' => ['Salary', 'salary', 'Yearly', 'yearly', 'Monthly', 'monthly'],
+            'yearly' => ['Yearly', 'yearly', 'Salary', 'salary'],
+            'monthly' => ['Monthly', 'monthly', 'Salary', 'salary'],
+            'hourly' => ['Hourly', 'hourly'],
+            'volunteer' => ['Volunteer', 'volunteer'],
+            'other' => ['Other', 'other', 'Negotiable', 'negotiable'],
+            'negotiable' => ['Negotiable', 'negotiable', 'Other', 'other'],
+        ];
+
+        $expanded = [];
+        foreach ($salaryTypes as $type) {
+            $expanded[] = $type;
+            $norm = strtolower(trim($type));
+            if (isset($map[$norm])) {
+                $expanded = array_merge($expanded, $map[$norm]);
+            }
+        }
+
+        return array_values(array_unique($expanded));
     }
 
     /**

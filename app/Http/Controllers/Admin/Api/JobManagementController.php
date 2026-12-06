@@ -316,9 +316,16 @@ class JobManagementController extends Controller
             'email' => $validated['email'] ?? null,
             'phone_number' => $validated['phone_number'] ?? null,
             'website' => $validated['website'] ?? null,
-            'salary_min' => (strtolower((string) ($validated['salary_type'] ?? '')) === 'negotiable') ? null : ($validated['salary_min'] ?? null),
-            'salary_max' => (strtolower((string) ($validated['salary_type'] ?? '')) === 'negotiable') ? null : ($validated['salary_max'] ?? null),
-            'salary_type' => (strtolower((string) ($validated['salary_type'] ?? '')) === 'negotiable') ? 'Negotiable' : ($validated['salary_type'] ?? null),
+            'salary_min' => in_array(strtolower((string) ($validated['salary_type'] ?? '')), ['negotiable', 'volunteer'], true) ? null : ($validated['salary_min'] ?? null),
+            'salary_max' => in_array(strtolower((string) ($validated['salary_type'] ?? '')), ['negotiable', 'volunteer'], true) ? null : ($validated['salary_max'] ?? null),
+            'salary_type' => match (strtolower(trim((string) ($validated['salary_type'] ?? '')))) {
+                'salary' => 'Salary',
+                'hourly' => 'Hourly',
+                'volunteer' => 'Volunteer',
+                'other' => 'Other',
+                'negotiable' => 'Negotiable',
+                default => $validated['salary_type'] ?? null,
+            },
             'location_url' => $validated['location_url'] ?? null,
             'network_type' => $validated['network_type'] ?? null,
             'employment_offering' => $validated['employment_offering'] ?? null,
@@ -387,10 +394,20 @@ class JobManagementController extends Controller
             $validated['tags'] = $this->formatTags($validated['tags']);
         }
 
-        if (isset($validated['salary_type']) && strtolower((string) $validated['salary_type']) === 'negotiable') {
-            $validated['salary_min'] = null;
-            $validated['salary_max'] = null;
-            $validated['salary_type'] = 'Negotiable';
+        if (isset($validated['salary_type'])) {
+            $normSalaryType = strtolower(trim((string) $validated['salary_type']));
+            $validated['salary_type'] = match ($normSalaryType) {
+                'salary' => 'Salary',
+                'hourly' => 'Hourly',
+                'volunteer' => 'Volunteer',
+                'other' => 'Other',
+                'negotiable' => 'Negotiable',
+                default => $validated['salary_type'],
+            };
+            if (in_array($normSalaryType, ['negotiable', 'volunteer'], true)) {
+                $validated['salary_min'] = null;
+                $validated['salary_max'] = null;
+            }
         }
 
         if (isset($validated['job_title']) && $validated['job_title'] !== $job->job_title) {
