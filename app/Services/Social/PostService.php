@@ -12,7 +12,8 @@ use Illuminate\Support\Facades\Storage;
 class PostService
 {
     public function __construct(
-        protected MediaUploadService $mediaService
+        protected MediaUploadService $mediaService,
+        protected ?PostRealtimeService $postRealtimeService = null,
     ) {}
 
     /**
@@ -36,7 +37,7 @@ class PostService
                 ];
             }
 
-            return DB::transaction(function () use ($user, $data, $uploadedMedia): array {
+            $posts = DB::transaction(function () use ($user, $data, $uploadedMedia): array {
                 $posts = [];
 
                 if (($data['visibility'] ?? 'public') === 'groups') {
@@ -75,6 +76,13 @@ class PostService
 
                 return $posts;
             });
+
+            $realtimeService = $this->postRealtimeService ?? app(PostRealtimeService::class);
+            foreach ($posts as $createdPost) {
+                $realtimeService->dispatchForCreatedPost($createdPost, $user);
+            }
+
+            return $posts;
         } catch (\Throwable $e) {
             // Clean up any uploaded media on failure to prevent orphaned storage files
             foreach ($uploadedMedia as $media) {

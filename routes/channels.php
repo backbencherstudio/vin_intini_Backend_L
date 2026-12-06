@@ -9,6 +9,8 @@ use Illuminate\Support\Facades\Schedule;
 
 Broadcast::channel('App.Models.User.{id}', fn ($user, $id): bool => (int) $user->id === (int) $id);
 
+Broadcast::channel('newsfeed', fn ($user): bool => $user !== null);
+
 Broadcast::channel('conversation.{id}', fn ($user, $id) => Conversation::where('id', $id)
     ->where(function ($q) use ($user): void {
         $q->where('user_id_1', $user->id)->orWhere('user_id_2', $user->id);

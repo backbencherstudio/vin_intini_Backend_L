@@ -499,6 +499,11 @@ class IndustryController extends Controller
                 'industryLink.industry',
             ]);
 
+            if ($post->user instanceof User) {
+                app(\App\Services\Social\PostRealtimeService::class)
+                    ->dispatchForCreatedPost($post, $post->user, $industry);
+            }
+
             return response()->json([
                 'success' => true,
                 'message' => 'Company post created successfully.',
@@ -649,6 +654,11 @@ class IndustryController extends Controller
                 'groups:id,name,logo',
                 'industryLink.industry',
             ]);
+
+            if ($post->user instanceof User) {
+                app(\App\Services\Social\PostRealtimeService::class)
+                    ->dispatchForCreatedPost($post, $post->user, $industry);
+            }
 
             return response()->json([
                 'success' => true,
