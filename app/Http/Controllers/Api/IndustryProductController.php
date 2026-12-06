@@ -637,6 +637,13 @@ class IndustryProductController extends Controller
             $query->where('status', $request->input('status'));
         }
 
+        if ($request->filled('network_type')) {
+            $network = strtolower(trim((string) $request->input('network_type')));
+            if (in_array($network, ['psychology', 'neuroscience'], true)) {
+                $query->where('network_type', $network);
+            }
+        }
+
         if ($request->filled('boost_status')) {
             $boostStatus = $request->input('boost_status');
             if ($boostStatus === 'active') {

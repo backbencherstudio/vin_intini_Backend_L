@@ -867,4 +867,53 @@ class IndustryProductTest extends TestCase
         $this->assertSame($newestOrganic->id, $response->json('data.0.id'));
         $this->assertSame($olderBoosted->id, $response->json('data.1.id'));
     }
+
+    public function test_my_listings_filters_by_network_type(): void
+    {
+        $psychologyProduct = IndustryProduct::create([
+            'creator_id' => $this->creator->id,
+            'industry_id' => $this->industry->id,
+            'network_type' => 'psychology',
+            'industry_type' => 'biotechnology',
+            'section_id' => $this->section->id,
+            'category_id' => $this->subCategory1->id,
+            'product_name' => 'Psychology Filter Item',
+            'slug' => 'psychology-filter-item',
+            'description' => 'Psychology item description',
+            'product_url' => 'https://example.com',
+            'information_confirmed' => true,
+            'status' => 'active',
+        ]);
+
+        $neuroscienceProduct = IndustryProduct::create([
+            'creator_id' => $this->creator->id,
+            'industry_id' => $this->industry->id,
+            'network_type' => 'neuroscience',
+            'industry_type' => 'psychotropics',
+            'section_id' => $this->section->id,
+            'category_id' => $this->subCategory2->id,
+            'product_name' => 'Neuroscience Filter Item',
+            'slug' => 'neuroscience-filter-item',
+            'description' => 'Neuroscience item description',
+            'product_url' => 'https://example.com',
+            'information_confirmed' => true,
+            'status' => 'active',
+        ]);
+
+        $psychologyResponse = $this->actingAs($this->creator, 'api')
+            ->getJson('/api/industry/products/my-listings?network_type=psychology')
+            ->assertOk();
+
+        $psychologyIds = collect($psychologyResponse->json('data'))->pluck('id');
+        $this->assertTrue($psychologyIds->contains($psychologyProduct->id));
+        $this->assertFalse($psychologyIds->contains($neuroscienceProduct->id));
+
+        $neuroscienceResponse = $this->actingAs($this->creator, 'api')
+            ->getJson('/api/industry/products/my-listings?network_type=neuroscience')
+            ->assertOk();
+
+        $neuroscienceIds = collect($neuroscienceResponse->json('data'))->pluck('id');
+        $this->assertTrue($neuroscienceIds->contains($neuroscienceProduct->id));
+        $this->assertFalse($neuroscienceIds->contains($psychologyProduct->id));
+    }
 }
