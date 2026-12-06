@@ -843,11 +843,14 @@ class JobsFeedController extends Controller
             $query->whereIn('work_mode', $workModes);
         }
 
-        // Optional filter by category
+        // Optional filter by category (also matches sub_category when sub_category isn't explicitly passed)
         $rawCategories = $request->input('category');
         $categories = $this->normalizeArrayInput($rawCategories);
         if ($categories !== []) {
-            $query->whereIn('category', $categories);
+            $query->where(function ($q) use ($categories): void {
+                $q->whereIn('category', $categories)
+                    ->orWhereIn('sub_category', $categories);
+            });
         }
 
         // Optional filter by state_id / state_ids or code / codes
@@ -1362,13 +1365,20 @@ class JobsFeedController extends Controller
             $query->whereIn($col('industry_id'), $industryIds);
         }
 
-        // Category & Sub-category (supports single, array, comma-separated)
+        // Category & Sub-category (supports single, array, comma-separated;
+        // when only `category` is passed, also match `sub_category` for grouped category selections)
         $categories = $this->normalizeArrayInput($category);
-        if ($categories !== []) {
+        $subCategories = $this->normalizeArrayInput($subCategory);
+
+        if ($categories !== [] && $subCategories === []) {
+            $query->where(function ($q) use ($categories, $col): void {
+                $q->whereIn($col('category'), $categories)
+                    ->orWhereIn($col('sub_category'), $categories);
+            });
+        } elseif ($categories !== []) {
             $query->whereIn($col('category'), $categories);
         }
 
-        $subCategories = $this->normalizeArrayInput($subCategory);
         if ($subCategories !== []) {
             $query->whereIn($col('sub_category'), $subCategories);
         }

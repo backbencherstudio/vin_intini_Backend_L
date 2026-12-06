@@ -804,4 +804,42 @@ class JobsFeedSearchTest extends TestCase
         $this->assertSame(1, $recRes->json('total_jobs'));
         $this->assertSame($volunteerJob->id, $recRes->json('data.0.id'));
     }
+
+    public function test_category_filter_matches_both_direct_category_and_sub_category_jobs(): void
+    {
+        $user = $this->createAuthenticatedUser();
+
+        $directCategoryJob = $this->createJob([
+            'job_title' => 'Direct Professor Job',
+            'category' => 'Professor',
+            'sub_category' => null,
+        ]);
+
+        $groupedSubCategoryJob = $this->createJob([
+            'job_title' => 'Grouped Academia Professor Job',
+            'category' => 'Academia',
+            'sub_category' => 'Professor',
+        ]);
+
+        $otherJob = $this->createJob([
+            'job_title' => 'Therapist Job',
+            'category' => 'Private Practice',
+            'sub_category' => 'Therapist',
+        ]);
+
+        // Filter by leaf category name without sub_category param (as sent by JobFilterModal)
+        $res = $this->actingAs($user, 'api')->getJson('/api/industry/jobsfeed?category=Professor');
+        $res->assertOk();
+        $this->assertSame(2, $res->json('total_jobs'));
+
+        $ids = collect($res->json('data'))->pluck('id')->all();
+        $this->assertContains($directCategoryJob->id, $ids);
+        $this->assertContains($groupedSubCategoryJob->id, $ids);
+        $this->assertNotContains($otherJob->id, $ids);
+
+        // Recommended feed also matches both direct category and sub_category
+        $recRes = $this->actingAs($user, 'api')->getJson('/api/industry/jobsfeed/recommended?category=Professor');
+        $recRes->assertOk();
+        $this->assertSame(2, $recRes->json('total_jobs'));
+    }
 }
