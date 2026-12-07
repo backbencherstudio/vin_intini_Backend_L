@@ -262,6 +262,19 @@ class PublicationManagementTest extends TestCase
             ->assertOk();
         $this->assertSame(1, $listRes->json('pagination.total'));
         $this->assertSame($pubId, $listRes->json('data.0.id'));
+
+        $this->actingAs($this->admin, 'api')
+            ->postJson("/api/admin/publications/{$pubId}/update", [
+                'publication_focus' => ['Clinical Psychology', 'Neuroimaging'],
+            ])
+            ->assertOk()
+            ->assertJsonPath('data.publication_focus', 'Clinical Psychology, Neuroimaging')
+            ->assertJsonPath('data.publication_focuses', ['Clinical Psychology', 'Neuroimaging']);
+
+        $multiFilterRes = $this->actingAs($this->admin, 'api')
+            ->getJson('/api/admin/publications?publication_focus=Neuroimaging')
+            ->assertOk();
+        $this->assertSame($pubId, $multiFilterRes->json('data.0.id'));
     }
 
     public function test_admin_can_force_delete_publication(): void

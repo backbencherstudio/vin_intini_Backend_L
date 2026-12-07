@@ -1408,7 +1408,7 @@ class JobsFeedController extends Controller
             ['Senior-Level (Doctorate)', 'Senior-Level', 'Senior-level', 'senior_level', 'senior-level'],
             ['Lab Director / Manager', 'Lead / Manager', 'Director', 'lead / manager', 'director', 'lead_manager'],
             ['Academic Department Lead', 'Lead / Manager', 'lead / manager'],
-            ['Executive (ie Dean)', 'Executive', 'Executive-level', 'executive_level', 'executive-level', 'executive'],
+            ['Executive (e.g., Dean)', 'Executive (i.e., Dean)', 'Executive (ie Dean)', 'Executive', 'Executive-level', 'executive_level', 'executive-level', 'executive'],
         ];
 
         $expanded = [];

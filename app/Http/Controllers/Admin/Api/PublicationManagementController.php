@@ -119,9 +119,12 @@ class PublicationManagementController extends Controller
             }
         }
 
-        // Publication focus filter
+        // Publication focus filter (supports single or multiple focuses)
         if ($publicationFocus !== 'all' && trim((string) $publicationFocus) !== '') {
-            $query->whereRaw('LOWER(COALESCE(publication_focus, \'\')) = ?', [strtolower(trim((string) $publicationFocus))]);
+            $focuses = Publication::normalizeFocusList($publicationFocus);
+            if ($focuses !== []) {
+                $query->whereMatchesAnyFocus($focuses);
+            }
         }
 
         $paginated = $query->paginate($perPage)->withQueryString();
@@ -151,7 +154,8 @@ class PublicationManagementController extends Controller
                 'network_type' => $pub->network_type,
                 'publication_type' => $pub->publication_type,
                 'publication_type_label' => Publication::publicationTypeLabel($pub->publication_type),
-                'publication_focus' => $pub->publication_focus,
+                'publication_focus' => Publication::formatFocusDisplay($pub->publication_focus),
+                'publication_focuses' => Publication::extractFocusList($pub->publication_focus),
                 'status' => $pub->status,
                 'authors' => $pub->authors ?? [],
                 'short_abstract' => Str::limit(strip_tags((string) $pub->abstract), 140),
@@ -218,7 +222,7 @@ class PublicationManagementController extends Controller
             'title' => ['required', 'string', 'max:255'],
             'network_type' => ['required', 'string', 'in:psychology,neuroscience'],
             'publication_type' => ['required', 'string', 'in:'.implode(',', Publication::ALLOWED_PUBLICATION_TYPES)],
-            'publication_focus' => ['nullable', 'string', 'max:150'],
+            'publication_focus' => ['nullable', 'string', 'max:4000'],
             'abstract' => ['required', 'string', 'max:10000'],
             'website_url' => ['nullable', 'string', 'url', 'max:1000'],
             'authors' => ['nullable'],
@@ -309,7 +313,7 @@ class PublicationManagementController extends Controller
             'title' => ['sometimes', 'required', 'string', 'max:255'],
             'network_type' => ['sometimes', 'required', 'string', 'in:psychology,neuroscience'],
             'publication_type' => ['sometimes', 'required', 'string', 'in:'.implode(',', Publication::ALLOWED_PUBLICATION_TYPES)],
-            'publication_focus' => ['nullable', 'string', 'max:150'],
+            'publication_focus' => ['nullable', 'string', 'max:4000'],
             'abstract' => ['sometimes', 'required', 'string', 'max:10000'],
             'website_url' => ['nullable', 'string', 'url', 'max:1000'],
             'authors' => ['nullable'],
@@ -448,7 +452,8 @@ class PublicationManagementController extends Controller
                 'network_type' => $publication->network_type,
                 'publication_type' => $publication->publication_type,
                 'publication_type_label' => Publication::publicationTypeLabel($publication->publication_type),
-                'publication_focus' => $publication->publication_focus,
+                'publication_focus' => Publication::formatFocusDisplay($publication->publication_focus),
+                'publication_focuses' => Publication::extractFocusList($publication->publication_focus),
                 'status' => $publication->status,
                 'authors' => $publication->authors ?? [],
                 'abstract' => $publication->abstract,
@@ -524,9 +529,11 @@ class PublicationManagementController extends Controller
             ]);
         }
 
-        if ($request->has('publication_focus')) {
-            $focus = trim((string) $request->input('publication_focus', ''));
-            $request->merge(['publication_focus' => $focus === '' ? null : $focus]);
+        if ($request->has('publication_focus') || $request->has('publication_focuses')) {
+            $rawFocus = $request->has('publication_focuses')
+                ? $request->input('publication_focuses')
+                : $request->input('publication_focus');
+            $request->merge(['publication_focus' => Publication::encodeFocusStorage($rawFocus)]);
         }
     }
 

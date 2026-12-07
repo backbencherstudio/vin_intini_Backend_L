@@ -711,10 +711,10 @@ class PublicationTest extends TestCase
 
         $indRes->assertStatus(201)
             ->assertJsonPath('data.publication_type', 'academic_peer_reviewed_journals')
-            ->assertJsonPath('data.publication_type_label', 'Academic/Peer-Reviewed Journals')
+            ->assertJsonPath('data.publication_type_label', 'Academic/Peer-Review Journal')
             ->assertJsonPath('data.publication_focus', 'Clinical Psychology');
 
-        // 2. Premium user creates Student Research & Papers with Neuroimaging focus
+        // 2. Premium user creates Student Research / Paper with Neuroimaging focus
         $premRes = $this->actingAs($this->premiumUser, 'api')->postJson('/api/publications/create', [
             'network_type' => 'neuroscience',
             'publication_type' => 'student_research_papers',
@@ -727,7 +727,7 @@ class PublicationTest extends TestCase
 
         $premRes->assertStatus(201)
             ->assertJsonPath('data.publication_type', 'student_research_papers')
-            ->assertJsonPath('data.publication_type_label', 'Student Research & Papers')
+            ->assertJsonPath('data.publication_type_label', 'Student Research / Paper')
             ->assertJsonPath('data.publication_focus', 'Neuroimaging');
 
         // 3. Unrelated focus publication
@@ -810,5 +810,54 @@ class PublicationTest extends TestCase
         $neuroIds = collect($neuroRes->json('data'))->pluck('id')->all();
         $this->assertContains($neuroPub->id, $neuroIds);
         $this->assertNotContains($psychPub->id, $neuroIds);
+    }
+
+    public function test_multiple_publication_focuses_can_be_stored_updated_and_filtered(): void
+    {
+        $res = $this->actingAs($this->industryUser, 'api')->postJson('/api/publications/create', [
+            'network_type' => 'psychology',
+            'publication_type' => 'Case Study / Clinical Publication',
+            'publication_focus' => ['Clinical Psychology', 'Cognitive Psychology', 'Neuroimaging'],
+            'title' => 'Multi-Focus Clinical Study',
+            'abstract' => 'Combined study across three focus areas.',
+            'status' => 'published',
+            'information_confirmed' => true,
+        ]);
+
+        $res->assertStatus(201)
+            ->assertJsonPath('data.publication_type', 'case_studies_clinical_publications')
+            ->assertJsonPath('data.publication_type_label', 'Case Study / Clinical Publication')
+            ->assertJsonPath('data.publication_focus', 'Clinical Psychology, Cognitive Psychology, Neuroimaging')
+            ->assertJsonPath('data.publication_focuses', ['Clinical Psychology', 'Cognitive Psychology', 'Neuroimaging']);
+
+        $pubId = $res->json('data.id');
+
+        // Feed filter by a single focus inside multi-focus JSON
+        $feedRes = $this->actingAs($this->premiumUser, 'api')
+            ->getJson('/api/publications/feed?network_type=psychology&publication_focus=Cognitive+Psychology')
+            ->assertOk();
+        $this->assertContains($pubId, collect($feedRes->json('data'))->pluck('id')->all());
+
+        // Feed filter by multiple comma-separated focuses
+        $multiFeedRes = $this->actingAs($this->premiumUser, 'api')
+            ->getJson('/api/publications/feed?network_type=psychology&publication_focus='.urlencode('Neuroimaging,Affective Neuroscience'))
+            ->assertOk();
+        $this->assertContains($pubId, collect($multiFeedRes->json('data'))->pluck('id')->all());
+
+        // Recommended matches when user follows one of the selected focus areas
+        $this->premiumUser->profile->update(['interests' => ['Neuroimaging']]);
+        $recRes = $this->actingAs($this->premiumUser->fresh(), 'api')
+            ->getJson('/api/publications/recommended')
+            ->assertOk();
+        $this->assertContains($pubId, collect($recRes->json('data'))->pluck('id')->all());
+
+        // Update focus areas via array
+        $this->actingAs($this->industryUser, 'api')
+            ->putJson("/api/publications/{$pubId}/update", [
+                'publication_focus' => ['Behavioral Psychology', 'Health Psychology'],
+            ])
+            ->assertOk()
+            ->assertJsonPath('data.publication_focus', 'Behavioral Psychology, Health Psychology')
+            ->assertJsonPath('data.publication_focuses', ['Behavioral Psychology', 'Health Psychology']);
     }
 }

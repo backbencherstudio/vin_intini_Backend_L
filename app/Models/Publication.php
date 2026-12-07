@@ -95,11 +95,31 @@ class Publication extends Model
         $token = trim($token, '_');
 
         return match ($token) {
-            'academic_peer_reviewed_journals', 'academic_journals', 'peer_reviewed_journals' => self::TYPE_ACADEMIC_JOURNALS,
-            'case_studies_clinical_publications', 'case_studies', 'clinical_publications' => self::TYPE_CASE_STUDIES,
-            'government_institutional_reports', 'government_reports', 'institutional_reports' => self::TYPE_GOVERNMENT_REPORTS,
-            'popular_news_magazines_tertiary_overviews', 'popular_news', 'magazines', 'tertiary_overviews' => self::TYPE_POPULAR_MEDIA,
-            'student_research_papers', 'student_research' => self::TYPE_STUDENT_RESEARCH,
+            'academic_peer_reviewed_journals',
+            'academic_peer_review_journal',
+            'academic_peer_review_journals',
+            'academic_journals',
+            'peer_reviewed_journals',
+            'peer_review_journal' => self::TYPE_ACADEMIC_JOURNALS,
+            'case_studies_clinical_publications',
+            'case_study_clinical_publication',
+            'case_studies',
+            'clinical_publications',
+            'clinical_publication' => self::TYPE_CASE_STUDIES,
+            'government_institutional_reports',
+            'government_or_institutional_report',
+            'government_institutional_report',
+            'government_reports',
+            'institutional_reports' => self::TYPE_GOVERNMENT_REPORTS,
+            'popular_news_magazines_tertiary_overviews',
+            'popular_news_magazine_tertiary_overview',
+            'popular_news',
+            'magazines',
+            'tertiary_overviews',
+            'tertiary_overview' => self::TYPE_POPULAR_MEDIA,
+            'student_research_papers',
+            'student_research_paper',
+            'student_research' => self::TYPE_STUDENT_RESEARCH,
             'professional', 'professional_publications' => self::TYPE_PROFESSIONAL,
             'university', 'university_publications' => self::TYPE_UNIVERSITY,
             'freelance', 'freelance_publications' => self::TYPE_FREELANCE,
@@ -111,17 +131,120 @@ class Publication extends Model
     public static function publicationTypeLabel(?string $type): string
     {
         return match (static::normalizePublicationTypeInput($type)) {
-            self::TYPE_ACADEMIC_JOURNALS => 'Academic/Peer-Reviewed Journals',
-            self::TYPE_CASE_STUDIES => 'Case Studies & Clinical Publications',
-            self::TYPE_GOVERNMENT_REPORTS => 'Government & Institutional Reports',
-            self::TYPE_POPULAR_MEDIA => 'Popular News, Magazines, Tertiary Overviews',
-            self::TYPE_STUDENT_RESEARCH => 'Student Research & Papers',
+            self::TYPE_ACADEMIC_JOURNALS => 'Academic/Peer-Review Journal',
+            self::TYPE_CASE_STUDIES => 'Case Study / Clinical Publication',
+            self::TYPE_GOVERNMENT_REPORTS => 'Government or Institutional Report',
+            self::TYPE_POPULAR_MEDIA => 'Popular News, Magazine, Tertiary Overview',
+            self::TYPE_STUDENT_RESEARCH => 'Student Research / Paper',
             self::TYPE_PROFESSIONAL => 'Professional Publications',
             self::TYPE_UNIVERSITY => 'University Publications',
             self::TYPE_FREELANCE => 'Freelance Publications',
             self::TYPE_OTHER => 'Other Publications',
             default => $type ? ucwords(str_replace('_', ' ', (string) $type)) : 'Research',
         };
+    }
+
+    /**
+     * Parse any single string, comma-delimited string, JSON array, or PHP array into unique non-empty focus items.
+     *
+     * @return list<string>
+     */
+    public static function normalizeFocusList(mixed $value): array
+    {
+        if ($value === null) {
+            return [];
+        }
+
+        $candidates = [];
+        if (is_array($value)) {
+            $candidates = $value;
+        } elseif (is_string($value)) {
+            $trimmed = trim($value);
+            if ($trimmed === '') {
+                return [];
+            }
+
+            if (str_starts_with($trimmed, '[')) {
+                $decoded = json_decode($trimmed, true);
+                if (is_array($decoded)) {
+                    $candidates = $decoded;
+                }
+            }
+
+            if ($candidates === []) {
+                $candidates = str_contains($trimmed, ',') ? explode(',', $trimmed) : [$trimmed];
+            }
+        } else {
+            return [];
+        }
+
+        $unique = [];
+        $seenLower = [];
+        foreach ($candidates as $item) {
+            $clean = trim((string) $item);
+            if ($clean === '') {
+                continue;
+            }
+            $lower = strtolower($clean);
+            if (isset($seenLower[$lower])) {
+                continue;
+            }
+            $seenLower[$lower] = true;
+            $unique[] = $clean;
+        }
+
+        return $unique;
+    }
+
+    public static function encodeFocusStorage(mixed $value): ?string
+    {
+        $list = static::normalizeFocusList($value);
+        if ($list === []) {
+            return null;
+        }
+
+        if (count($list) === 1) {
+            return $list[0];
+        }
+
+        return json_encode($list, JSON_UNESCAPED_UNICODE) ?: implode(', ', $list);
+    }
+
+    /**
+     * @return list<string>
+     */
+    public static function extractFocusList(mixed $stored): array
+    {
+        return static::normalizeFocusList($stored);
+    }
+
+    public static function formatFocusDisplay(mixed $stored): ?string
+    {
+        $list = static::extractFocusList($stored);
+
+        return $list === [] ? null : implode(', ', $list);
+    }
+
+    /**
+     * @param  array<int, string>  $focuses
+     */
+    public function scopeWhereMatchesAnyFocus(Builder $query, array $focuses): Builder
+    {
+        $cleanFocuses = static::normalizeFocusList($focuses);
+        if ($cleanFocuses === []) {
+            return $query;
+        }
+
+        return $query->where(function (Builder $q) use ($cleanFocuses): void {
+            foreach ($cleanFocuses as $focus) {
+                $lower = strtolower($focus);
+                $escapedJson = strtolower(trim((string) json_encode($focus, JSON_UNESCAPED_UNICODE), '"'));
+                $escapedLike = addcslashes($escapedJson, '%_\\');
+
+                $q->orWhereRaw('LOWER(COALESCE(publication_focus, \'\')) = ?', [$lower])
+                    ->orWhereRaw('LOWER(COALESCE(publication_focus, \'\')) LIKE ?', ['%"'.$escapedLike.'"%']);
+            }
+        });
     }
 
     public static function normalizeStatusInput(?string $status): ?string

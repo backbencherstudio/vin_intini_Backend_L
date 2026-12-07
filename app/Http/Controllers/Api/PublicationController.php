@@ -43,10 +43,16 @@ class PublicationController extends Controller
             ]);
         }
 
+        if ($request->has('publication_focus')) {
+            $request->merge([
+                'publication_focus' => Publication::encodeFocusStorage($request->input('publication_focus')),
+            ]);
+        }
+
         $request->validate([
             'network_type' => ['required', 'string', 'in:psychology,neuroscience'],
             'publication_type' => ['nullable', 'string', 'in:'.implode(',', Publication::ALLOWED_PUBLICATION_TYPES)],
-            'publication_focus' => ['nullable', 'string', 'max:150'],
+            'publication_focus' => ['nullable', 'string', 'max:2000'],
             'per_page' => ['nullable', 'integer', 'min:1', 'max:100'],
             'cursor' => ['nullable', 'string'],
         ]);
@@ -73,10 +79,12 @@ class PublicationController extends Controller
             $query->where('publication_type', $request->input('publication_type'));
         }
 
-        // Optional filter by Publication Focus
+        // Optional filter by Publication Focus (supports single or multiple focuses)
         if ($request->filled('publication_focus')) {
-            $focus = trim((string) $request->input('publication_focus'));
-            $query->whereRaw('LOWER(COALESCE(publication_focus, \'\')) = ?', [strtolower($focus)]);
+            $focuses = Publication::normalizeFocusList($request->input('publication_focus'));
+            if ($focuses !== []) {
+                $query->whereMatchesAnyFocus($focuses);
+            }
         }
 
         $perPage = min(max($request->integer('per_page', 12), 1), 100);
@@ -167,7 +175,7 @@ class PublicationController extends Controller
 
         $isFallback = false;
         if ($lowerFocuses !== []) {
-            $matchedQuery = (clone $baseQuery)->whereIn(DB::raw('LOWER(COALESCE(publication_focus, \'\'))'), $lowerFocuses);
+            $matchedQuery = (clone $baseQuery)->whereMatchesAnyFocus($targetFocuses);
             $matchedCount = (clone $matchedQuery)->count();
 
             if ($matchedCount > 0 || $requestedFocus !== '') {

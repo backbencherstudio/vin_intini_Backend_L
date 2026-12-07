@@ -35,9 +35,13 @@ class UpdatePublicationRequest extends FormRequest
             ]);
         }
 
-        if ($this->has('publication_focus')) {
-            $focus = trim((string) $this->input('publication_focus', ''));
-            $this->merge(['publication_focus' => $focus === '' ? null : $focus]);
+        if ($this->has('publication_focus') || $this->has('publication_focuses')) {
+            $rawFocus = $this->has('publication_focuses')
+                ? $this->input('publication_focuses')
+                : $this->input('publication_focus');
+            $this->merge([
+                'publication_focus' => Publication::encodeFocusStorage($rawFocus),
+            ]);
         }
 
         if ($this->has('website_url')) {
@@ -65,7 +69,7 @@ class UpdatePublicationRequest extends FormRequest
         return [
             'network_type' => ['sometimes', 'required', 'string', 'in:psychology,neuroscience'],
             'publication_type' => ['sometimes', 'required', 'string', Rule::in(Publication::ALLOWED_PUBLICATION_TYPES)],
-            'publication_focus' => ['nullable', 'string', 'max:150'],
+            'publication_focus' => ['nullable', 'string', 'max:4000'],
             'title' => ['sometimes', 'required', 'string', 'max:255'],
             'abstract' => ['sometimes', 'required', 'string', 'max:5000'],
             'authors' => ['nullable'],
