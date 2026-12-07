@@ -172,7 +172,14 @@ class LikeController extends Controller
     public function likeComment($commentId)
     {
         $user = auth('api')->user();
-        $comment = Comment::findOrFail($commentId);
+        $comment = Comment::find($commentId);
+        if (! $comment) {
+            return response()->json([
+                'success' => false,
+                'code' => 'COMMENT_DELETED',
+                'message' => 'This comment is no longer available because it was deleted.',
+            ], 404);
+        }
 
         if (($error = $this->denyWhenParentPostHidden($user, $comment->post_id)) instanceof JsonResponse) {
             return $error;
@@ -223,7 +230,14 @@ class LikeController extends Controller
     public function likeReply($replyId)
     {
         $user = auth('api')->user();
-        $reply = Reply::findOrFail($replyId);
+        $reply = Reply::find($replyId);
+        if (! $reply) {
+            return response()->json([
+                'success' => false,
+                'code' => 'REPLY_DELETED',
+                'message' => 'This reply is no longer available because it was deleted.',
+            ], 404);
+        }
 
         if (($error = $this->denyWhenParentPostHidden($user, $reply->post_id)) instanceof JsonResponse) {
             return $error;

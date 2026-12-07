@@ -21,14 +21,22 @@ class CommentController extends Controller
         $request->validate([
             'comment' => 'nullable|string|max:1000|required_without:image',
             'image' => 'nullable|image|mimes:jpg,jpeg,png,webp|max:5120|required_without:comment',
-            'parent_id' => 'nullable|exists:comments,id',
-            'reply_to_user_id' => 'nullable|exists:users,id',
-            'reply_to_reply_id' => 'nullable|exists:replies,id',
+            'parent_id' => 'nullable|integer',
+            'reply_to_user_id' => 'nullable|integer',
+            'reply_to_reply_id' => 'nullable|integer',
         ]);
 
         $user = auth('api')->user();
 
-        $post = Post::with(['user' => fn ($q) => $q->withTrashed(), 'industryLink'])->findOrFail($postId);
+        $post = Post::with(['user' => fn ($q) => $q->withTrashed(), 'industryLink'])->find($postId);
+
+        if (! $post) {
+            return response()->json([
+                'success' => false,
+                'code' => 'POST_DELETED',
+                'message' => 'This post is no longer available because it was deleted.',
+            ], 404);
+        }
 
         if (! $post->user || $post->user->trashed()) {
             return response()->json([
@@ -100,19 +108,46 @@ class CommentController extends Controller
         }
 
         $parentComment = null;
-        if ($request->parent_id) {
+        if ($request->filled('parent_id')) {
             $parentComment = Comment::with(['user' => fn ($q) => $q->withTrashed()])
                 ->where('id', $request->parent_id)
                 ->where('post_id', $post->id)
                 ->first();
 
             if (! $parentComment) {
-                return response()->json(['success' => false, 'message' => 'Parent comment not found.'], 404);
+                return response()->json([
+                    'success' => false,
+                    'code' => 'PARENT_COMMENT_DELETED',
+                    'message' => 'This comment is no longer available because it was deleted.',
+                ], 404);
             }
 
             if (! $parentComment->user || $parentComment->user->trashed()) {
-                return response()->json(['success' => false, 'message' => 'Cannot reply to a deleted user\'s comment.'], 404);
+                return response()->json([
+                    'success' => false,
+                    'code' => 'PARENT_COMMENT_DELETED',
+                    'message' => 'This comment is no longer available.',
+                ], 404);
             }
+
+            if ($request->filled('reply_to_reply_id')) {
+                $targetReplyExists = Reply::where('id', $request->reply_to_reply_id)
+                    ->where('comment_id', $parentComment->id)
+                    ->exists();
+
+                if (! $targetReplyExists) {
+                    return response()->json([
+                        'success' => false,
+                        'code' => 'TARGET_REPLY_DELETED',
+                        'message' => 'The reply you are replying to is no longer available because it was deleted.',
+                    ], 404);
+                }
+            }
+        }
+
+        $replyToUserId = $request->reply_to_user_id;
+        if ($replyToUserId && ! User::where('id', $replyToUserId)->whereNull('deleted_at')->exists()) {
+            $replyToUserId = null;
         }
 
         try {
@@ -121,7 +156,7 @@ class CommentController extends Controller
                 $post,
                 [
                     'comment' => $request->comment ?? null,
-                    'reply_to_user_id' => $request->reply_to_user_id ?? null,
+                    'reply_to_user_id' => $replyToUserId,
                     'reply_to_reply_id' => $request->reply_to_reply_id ?? null,
                 ],
                 $request->file('image'),

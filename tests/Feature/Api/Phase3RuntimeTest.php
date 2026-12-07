@@ -187,6 +187,72 @@ class Phase3RuntimeTest extends TestCase
         $this->assertCount(0, Storage::disk('public')->allFiles('comments'));
     }
 
+    public function test_replying_to_deleted_comment_or_reply_returns_friendly_404_message(): void
+    {
+        $role = Role::firstOrCreate(['name' => 'user', 'guard_name' => 'api']);
+        $user = User::factory()->create([
+            'is_verified' => true,
+            'profile_image' => 'profile_photos/test.jpg',
+        ]);
+        $user->assignRole($role);
+        $user->profile()->create([
+            'first_name' => 'Test',
+            'last_name' => 'User',
+            'about' => 'Test bio',
+            'interests' => ['Neuroscience'],
+            'setup_education_completed' => true,
+            'setup_alerts_completed' => true,
+        ]);
+        $institution = \App\Models\Institution::firstOrCreate(
+            ['name' => 'Test University'],
+            ['type' => 'University', 'country' => 'Bangladesh', 'is_verified' => true],
+        );
+        \App\Models\Education::create([
+            'user_id' => $user->id,
+            'institution_id' => $institution->id,
+            'degree' => 'BSc',
+            'field_study' => 'Neuroscience',
+            'start_month' => 'January',
+            'start_year' => '2020',
+            'is_current' => true,
+        ]);
+
+        $post = Post::create([
+            'user_id' => $user->id,
+            'content' => 'Test Post',
+            'status' => 'published',
+        ]);
+
+        // Deleted parent comment
+        $missingCommentRes = $this->actingAs($user, 'api')->postJson("/api/comment/{$post->id}", [
+            'parent_id' => 999999,
+            'comment' => 'Replying to deleted comment',
+        ]);
+
+        $missingCommentRes->assertStatus(404)
+            ->assertJsonPath('success', false)
+            ->assertJsonPath('code', 'PARENT_COMMENT_DELETED')
+            ->assertJsonPath('message', 'This comment is no longer available because it was deleted.');
+
+        // Existing parent comment, deleted target reply
+        $parentComment = Comment::create([
+            'post_id' => $post->id,
+            'user_id' => $user->id,
+            'comment' => 'Existing parent comment',
+        ]);
+
+        $missingReplyRes = $this->actingAs($user, 'api')->postJson("/api/comment/{$post->id}", [
+            'parent_id' => $parentComment->id,
+            'reply_to_reply_id' => 999999,
+            'comment' => 'Replying to deleted reply',
+        ]);
+
+        $missingReplyRes->assertStatus(404)
+            ->assertJsonPath('success', false)
+            ->assertJsonPath('code', 'TARGET_REPLY_DELETED')
+            ->assertJsonPath('message', 'The reply you are replying to is no longer available because it was deleted.');
+    }
+
     /**
      * C03: Click recording on an ad campaign with a deleted target returns 404
      * instead of throwing a TypeError or attempting method_exists on null.
