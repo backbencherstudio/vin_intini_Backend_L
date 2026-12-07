@@ -138,6 +138,17 @@ test('advertiser can preview checkout order summary with product name', function
         ->assertJsonPath('data.order_summary.total', 19.99);
 });
 
+test('order summary omits estimated impressions when package leaves it empty', function (): void {
+    $this->package->update(['estimated_impressions' => null]);
+
+    $response = $this->actingAs($this->user, 'api')
+        ->getJson("/api/industry/products/{$this->product->id}/boost/order-summary?boost_package_id={$this->package->id}")
+        ->assertStatus(200);
+
+    $response->assertJsonPath('success', true)
+        ->assertJsonPath('data.order_summary.estimated_impressions', null);
+});
+
 test('send otp dispatches email and rate limits subsequent requests', function (): void {
     Notification::fake();
 

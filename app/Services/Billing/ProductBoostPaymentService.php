@@ -546,7 +546,10 @@ class ProductBoostPaymentService
             : "Custom Boosting ({$durationDays} Days)";
 
         if ($package instanceof BoostPackage) {
-            $estimatedImpressions = $package->estimated_impressions ?: '5k – 10k Impression';
+            $trimmedImpressions = trim((string) ($package->estimated_impressions ?? ''));
+            $estimatedImpressions = $trimmedImpressions !== ''
+                ? (preg_match('/^est\.?\s/i', $trimmedImpressions) ? $trimmedImpressions : "Est. {$trimmedImpressions}")
+                : null;
         } else {
             $sliderConfig = $this->boostSettings->getSliderConfig();
             $minDaily = (int) ($sliderConfig['daily_estimated_impressions_min'] ?? 700);
@@ -558,7 +561,7 @@ class ProductBoostPaymentService
             $minFormatted = ((int) $minTotal == $minTotal) ? (int) $minTotal : $minTotal;
             $maxFormatted = ((int) $maxTotal == $maxTotal) ? (int) $maxTotal : $maxTotal;
 
-            $estimatedImpressions = "{$minFormatted}k – {$maxFormatted}k Impression";
+            $estimatedImpressions = "Est. {$minFormatted}k – {$maxFormatted}k Impression";
         }
 
         $isPublication = $product instanceof Publication;
@@ -579,7 +582,7 @@ class ProductBoostPaymentService
             'plan_title' => $planTitle,
             'duration_days' => $durationDays,
             'duration_text' => "{$durationDays} Days",
-            'estimated_impressions' => "Est. {$estimatedImpressions}",
+            'estimated_impressions' => $estimatedImpressions,
             'subtotal' => $amount,
             'subtotal_formatted' => '$'.number_format($amount, 2),
             'vat' => 0.00,

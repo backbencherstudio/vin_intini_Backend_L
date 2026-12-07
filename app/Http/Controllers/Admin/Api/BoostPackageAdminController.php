@@ -127,6 +127,10 @@ class BoostPackageAdminController extends Controller
     public function store(StoreBoostPackageRequest $request): JsonResponse
     {
         $data = $request->validated();
+        if (array_key_exists('estimated_impressions', $data)) {
+            $trimmedImpressions = trim((string) ($data['estimated_impressions'] ?? ''));
+            $data['estimated_impressions'] = $trimmedImpressions === '' ? null : $trimmedImpressions;
+        }
         $data['placements'] = BoostPackage::normalizePlacements($data['placements'] ?? null);
         $data['features'] = BoostPackage::buildFeaturesForPlacements($data['placements']);
         if (! isset($data['sort_order'])) {
@@ -148,6 +152,10 @@ class BoostPackageAdminController extends Controller
     public function update(UpdateBoostPackageRequest $request, BoostPackage $boostPackage): JsonResponse
     {
         $data = $request->validated();
+        if (array_key_exists('estimated_impressions', $data)) {
+            $trimmedImpressions = trim((string) ($data['estimated_impressions'] ?? ''));
+            $data['estimated_impressions'] = $trimmedImpressions === '' ? null : $trimmedImpressions;
+        }
         if (array_key_exists('placements', $data)) {
             $data['placements'] = BoostPackage::normalizePlacements($data['placements']);
             $data['features'] = BoostPackage::buildFeaturesForPlacements($data['placements']);

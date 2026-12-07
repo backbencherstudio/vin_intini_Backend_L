@@ -182,6 +182,33 @@ test('admin can create a new boost package', function (): void {
     ]);
 });
 
+test('admin can clear estimated_impressions to null on create and update', function (): void {
+    $created = $this->actingAs($this->adminUser, 'api')
+        ->postJson('/api/admin/boost-packages/store', [
+            'name' => 'Silent Boost',
+            'target_entity' => 'product',
+            'duration_days' => 7,
+            'price' => 19.99,
+            'estimated_impressions' => '5,000 - 10,000',
+            'status' => 'active',
+        ])
+        ->assertStatus(201);
+
+    $pkgId = $created->json('data.id');
+
+    $updated = $this->actingAs($this->adminUser, 'api')
+        ->patchJson("/api/admin/boost-packages/{$pkgId}/update", [
+            'estimated_impressions' => '   ',
+        ])
+        ->assertStatus(200)
+        ->assertJsonPath('data.estimated_impressions', null);
+
+    $this->assertDatabaseHas('boost_packages', [
+        'id' => $pkgId,
+        'estimated_impressions' => null,
+    ]);
+});
+
 test('admin cannot create a boost package with invalid data', function (): void {
     $invalidPayload = [
         'name' => '',

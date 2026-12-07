@@ -711,7 +711,7 @@ class PublicationTest extends TestCase
 
         $indRes->assertStatus(201)
             ->assertJsonPath('data.publication_type', 'academic_peer_reviewed_journals')
-            ->assertJsonPath('data.publication_type_label', 'Academic/Peer-Review Journal')
+            ->assertJsonPath('data.publication_type_label', 'Academic/Peer-Reviewed Journal')
             ->assertJsonPath('data.publication_focus', 'Clinical Psychology');
 
         // 2. Premium user creates Student Research / Paper with Neuroimaging focus
