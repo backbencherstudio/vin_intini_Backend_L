@@ -18,6 +18,8 @@ class NewPostCreatedNotification extends Notification implements ShouldQueue
 {
     use ChecksBroadcastConfig, Queueable;
 
+    public bool $deleteWhenMissingModels = true;
+
     public function __construct(
         public User $sender,
         public Post $post,

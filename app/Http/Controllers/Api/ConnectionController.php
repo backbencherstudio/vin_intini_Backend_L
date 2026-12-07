@@ -593,6 +593,11 @@ class ConnectionController extends Controller
             ], $result['code']);
         }
 
+        if ((int) $result['code'] === 200 && $result['connection']->sender_id === $targetUser->id) {
+            // Mutual/reverse pending request was auto-accepted; notify original requester in real time.
+            $targetUser->notify(new ConnectionRequestAcceptedNotification($result['connection'], $currentUser));
+        }
+
         if ((int) $result['code'] === 201 && $result['connection']->receiver_id === $targetUser->id) {
             // Notify the target user about the new connection request
             $targetUser->notify(new ConnectionRequestReceivedNotification($result['connection'], $currentUser));

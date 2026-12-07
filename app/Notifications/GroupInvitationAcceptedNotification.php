@@ -18,6 +18,8 @@ class GroupInvitationAcceptedNotification extends Notification implements Should
 {
     use ChecksBroadcastConfig, Queueable;
 
+    public bool $deleteWhenMissingModels = true;
+
     public function __construct(
         public Group $group,
         public User $acceptor,
@@ -32,7 +34,7 @@ class GroupInvitationAcceptedNotification extends Notification implements Should
             $channels[] = 'broadcast';
         }
 
-        if (method_exists($notifiable, 'routeNotificationForFcm') && $notifiable->routeNotificationForFcm($this) !== []) {
+        if ($this->canSendFcm($notifiable)) {
             $channels[] = FcmChannel::class;
         }
 
@@ -115,13 +117,13 @@ class GroupInvitationAcceptedNotification extends Notification implements Should
                 'group_name' => (string) $this->group->name,
                 'sender_id' => (string) $this->acceptor->id,
                 'sender_username' => (string) $this->acceptor->username,
-                'sender_name' => $acceptorName,
-                'sender_image' => $this->acceptor->notificationImageUrl(),
+                'sender_name' => (string) $acceptorName,
+                'sender_image' => (string) $this->acceptor->notificationImageUrl(),
                 'acceptor_id' => (string) $this->acceptor->id,
                 'acceptor_username' => (string) $this->acceptor->username,
-                'acceptor_name' => $acceptorName,
+                'acceptor_name' => (string) $acceptorName,
                 'type' => class_basename(self::class),
-                'responded_at' => now()->toIso8601String(),
+                'responded_at' => (string) now()->toIso8601String(),
             ]);
     }
 }

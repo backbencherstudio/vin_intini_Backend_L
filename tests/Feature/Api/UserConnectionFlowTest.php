@@ -1016,6 +1016,47 @@ class UserConnectionFlowTest extends TestCase
             ->assertJsonPath('data.0.mutual_connections.0.id', $mutualFriend->id);
     }
 
+    public function test_auto_accepting_reverse_pending_request_notifies_original_sender(): void
+    {
+        Notification::fake();
+
+        config()->set('broadcasting.default', 'reverb');
+        config()->set('broadcasting.connections.reverb.app_id', '100001');
+        config()->set('broadcasting.connections.reverb.key', 'test-reverb-key');
+        config()->set('broadcasting.connections.reverb.secret', 'test-reverb-secret');
+
+        $originalSender = $this->makeUser('Original', 'Sender');
+        $acceptor = $this->makeUser('Current', 'Acceptor');
+
+        Connection::create([
+            'sender_id' => $originalSender->id,
+            'receiver_id' => $acceptor->id,
+            'status' => Connection::STATUS_PENDING,
+        ]);
+
+        $response = $this->actingAs($acceptor, 'api')->postJson('/api/connections/request', [
+            'user_id' => $originalSender->id,
+        ]);
+
+        $response
+            ->assertOk()
+            ->assertJsonPath('status', 'success')
+            ->assertJsonPath('message', 'Connection request accepted successfully.');
+
+        Notification::assertSentTo(
+            $originalSender,
+            ConnectionRequestAcceptedNotification::class,
+            function (ConnectionRequestAcceptedNotification $notification, array $channels) use ($originalSender, $acceptor): bool {
+                $this->assertContains('database', $channels);
+                $this->assertContains('broadcast', $channels);
+                $this->assertSame($acceptor->id, $notification->acceptor->id);
+                $this->assertSame($originalSender->id, $notification->connectionRequest->sender_id);
+
+                return true;
+            }
+        );
+    }
+
     private function makeUser(?string $firstName = null, ?string $lastName = null): User
     {
         app(PermissionRegistrar::class)->forgetCachedPermissions();

@@ -2,6 +2,7 @@
 
 namespace App\Notifications;
 
+use App\Notifications\Concerns\ChecksBroadcastConfig;
 use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Notifications\Messages\BroadcastMessage;
@@ -9,13 +10,21 @@ use Illuminate\Notifications\Notification;
 
 class CommentRepliedNotification extends Notification implements ShouldQueue
 {
-    use Queueable;
+    use ChecksBroadcastConfig, Queueable;
+
+    public bool $deleteWhenMissingModels = true;
 
     public function __construct(protected $sender, protected $post, protected $comment) {}
 
     public function via($notifiable): array
     {
-        return ['database', 'broadcast'];
+        $channels = ['database'];
+
+        if ($this->hasValidBroadcastConfig()) {
+            $channels[] = 'broadcast';
+        }
+
+        return $channels;
     }
 
     private function notificationData($notifiable): array

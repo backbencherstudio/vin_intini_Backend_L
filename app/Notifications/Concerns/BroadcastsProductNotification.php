@@ -23,7 +23,7 @@ trait BroadcastsProductNotification
             $channels[] = 'broadcast';
         }
 
-        if (method_exists($notifiable, 'routeNotificationForFcm') && $notifiable->routeNotificationForFcm($this) !== []) {
+        if ($this->canSendFcm($notifiable)) {
             $channels[] = \NotificationChannels\Fcm\FcmChannel::class;
         }
 

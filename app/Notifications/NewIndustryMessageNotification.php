@@ -6,6 +6,7 @@ namespace App\Notifications;
 
 use App\Models\IndustryMessage;
 use App\Models\User;
+use App\Notifications\Concerns\ChecksBroadcastConfig;
 use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Notifications\Notification;
@@ -15,13 +16,15 @@ use NotificationChannels\Fcm\Resources\Notification as FcmNotification;
 
 class NewIndustryMessageNotification extends Notification implements ShouldQueue
 {
-    use Queueable;
+    use ChecksBroadcastConfig, Queueable;
+
+    public bool $deleteWhenMissingModels = true;
 
     public function __construct(public IndustryMessage $message) {}
 
     public function via(User $notifiable): array
     {
-        return ! empty($notifiable->routeNotificationForFcm($this))
+        return $this->canSendFcm($notifiable)
             ? [FcmChannel::class]
             : [];
     }

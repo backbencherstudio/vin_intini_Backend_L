@@ -18,6 +18,8 @@ class ConnectionRequestAcceptedNotification extends Notification implements Shou
 {
     use ChecksBroadcastConfig, Queueable;
 
+    public bool $deleteWhenMissingModels = true;
+
     public function __construct(
         public Connection $connectionRequest,
         public User $acceptor
@@ -31,7 +33,7 @@ class ConnectionRequestAcceptedNotification extends Notification implements Shou
             $channels[] = 'broadcast';
         }
 
-        if ($notifiable->routeNotificationForFcm($this) !== []) {
+        if ($this->canSendFcm($notifiable)) {
             $channels[] = FcmChannel::class;
         }
 
@@ -107,9 +109,9 @@ class ConnectionRequestAcceptedNotification extends Notification implements Shou
                 'acceptor_id' => (string) $this->acceptor->id,
                 'acceptor_username' => (string) $this->acceptor->username,
                 'acceptor_name' => $acceptorName,
-                'sender_image' => $this->acceptor->notificationImageUrl(),
+                'sender_image' => (string) $this->acceptor->notificationImageUrl(),
                 'type' => class_basename(self::class),
-                'responded_at' => $this->connectionRequest->responded_at?->toIso8601String(),
+                'responded_at' => (string) ($this->connectionRequest->responded_at?->toIso8601String() ?? ''),
             ]);
     }
 }

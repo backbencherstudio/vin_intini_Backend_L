@@ -12,6 +12,8 @@ class ConnectionRequestEmailNotification extends Notification implements ShouldQ
 {
     use Queueable, SerializesModels;
 
+    public bool $deleteWhenMissingModels = true;
+
     public function __construct(
         public mixed $sender,
         public mixed $receiver,

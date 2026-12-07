@@ -19,6 +19,8 @@ class JobApplicationStatusUpdatedNotification extends Notification implements Sh
 {
     use ChecksBroadcastConfig, Queueable;
 
+    public bool $deleteWhenMissingModels = true;
+
     public function __construct(
         public IndustryJobApplication $application,
         public IndustryJobPost $jobPost,
@@ -34,7 +36,7 @@ class JobApplicationStatusUpdatedNotification extends Notification implements Sh
             $channels[] = 'broadcast';
         }
 
-        if (method_exists($notifiable, 'routeNotificationForFcm') && $notifiable->routeNotificationForFcm($this) !== []) {
+        if ($this->canSendFcm($notifiable)) {
             $channels[] = FcmChannel::class;
         }
 
@@ -143,10 +145,10 @@ class JobApplicationStatusUpdatedNotification extends Notification implements Sh
                 'job_id' => (string) $this->jobPost->id,
                 'application_id' => (string) $this->application->id,
                 'application_unique_id' => (string) $this->application->application_id,
-                'status' => $this->newStatus,
+                'status' => (string) $this->newStatus,
                 'action_url' => '/mu/jobs/my-applications?status='.$this->newStatus,
                 'type' => class_basename(self::class),
-                'updated_at' => now()->toIso8601String(),
+                'updated_at' => (string) now()->toIso8601String(),
             ]);
     }
 }

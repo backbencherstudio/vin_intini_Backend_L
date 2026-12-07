@@ -19,6 +19,8 @@ class JobApplicationReceivedNotification extends Notification implements ShouldQ
 {
     use ChecksBroadcastConfig, Queueable;
 
+    public bool $deleteWhenMissingModels = true;
+
     public function __construct(
         public IndustryJobApplication $application,
         public IndustryJobPost $jobPost,
@@ -33,7 +35,7 @@ class JobApplicationReceivedNotification extends Notification implements ShouldQ
             $channels[] = 'broadcast';
         }
 
-        if (method_exists($notifiable, 'routeNotificationForFcm') && $notifiable->routeNotificationForFcm($this) !== []) {
+        if ($this->canSendFcm($notifiable)) {
             $channels[] = FcmChannel::class;
         }
 
@@ -141,7 +143,7 @@ class JobApplicationReceivedNotification extends Notification implements ShouldQ
                 'sender_profile_image_url' => (string) ($this->applicant->profile_image_url ?? ''),
                 'action_url' => '/mu/job-listing/'.$this->jobPost->id.'/applicants',
                 'type' => class_basename(self::class),
-                'applied_at' => $this->application->created_at?->toIso8601String(),
+                'applied_at' => (string) ($this->application->created_at?->toIso8601String() ?? ''),
             ]);
     }
 }

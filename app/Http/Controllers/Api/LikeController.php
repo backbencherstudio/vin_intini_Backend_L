@@ -104,11 +104,11 @@ class LikeController extends Controller
             $post->increment('total_like');
             $post->refresh();
 
+            DB::commit();
+
             if ($post->user_id !== $user->id && $post->user && ! $post->user->trashed()) {
                 $post->user->notify(new PostLikedNotification($user, $post));
             }
-
-            DB::commit();
 
             return response()->json([
                 'success' => true,

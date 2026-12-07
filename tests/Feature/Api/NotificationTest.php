@@ -2,14 +2,19 @@
 
 namespace Tests\Feature\Api;
 
+use App\Models\Connection;
 use App\Models\Education;
+use App\Models\FcmToken;
 use App\Models\Institution;
+use App\Models\Post;
 use App\Models\User;
 use App\Models\UserProfile;
 use App\Notifications\ConnectionRequestAcceptedNotification;
 use App\Notifications\ConnectionRequestReceivedNotification;
+use App\Notifications\PostLikedNotification;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Notification;
+use NotificationChannels\Fcm\FcmChannel;
 use Spatie\Permission\Models\Role;
 use Spatie\Permission\PermissionRegistrar;
 use Tests\TestCase;
@@ -235,6 +240,40 @@ class NotificationTest extends TestCase
             ->assertJsonPath('filters.unread_only', true)
             ->assertJsonPath('stats.total_notifications', 2)
             ->assertJsonCount(2, 'data');
+    }
+
+    public function test_connection_and_social_notifications_safely_skip_unconfigured_fcm_and_broadcast(): void
+    {
+        $sender = $this->makeUser();
+        $receiver = $this->makeUser();
+
+        FcmToken::create([
+            'user_id' => $receiver->id,
+            'fcm_token' => 'device-token-without-firebase-file',
+        ]);
+
+        $connection = Connection::create([
+            'sender_id' => $sender->id,
+            'receiver_id' => $receiver->id,
+            'status' => Connection::STATUS_PENDING,
+        ]);
+
+        config()->set('firebase.projects.app.credentials', 'storage/app/firebase/missing-credentials.json');
+        config()->set('broadcasting.default', 'null');
+
+        $connectionNotification = new ConnectionRequestReceivedNotification($connection, $sender);
+        $channels = $connectionNotification->via($receiver);
+
+        $this->assertSame(['database'], $channels);
+        $this->assertNotContains(FcmChannel::class, $channels);
+        $this->assertTrue($connectionNotification->deleteWhenMissingModels);
+
+        $post = new Post(['user_id' => $receiver->id, 'description' => 'Sample']);
+        $post->id = 999;
+        $postLiked = new PostLikedNotification($sender, $post);
+
+        $this->assertSame(['database'], $postLiked->via($receiver));
+        $this->assertTrue($postLiked->deleteWhenMissingModels);
     }
 
     private function makeUser(?string $firstName = null, ?string $lastName = null): User

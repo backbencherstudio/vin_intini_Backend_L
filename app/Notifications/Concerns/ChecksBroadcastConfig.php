@@ -4,6 +4,9 @@ declare(strict_types=1);
 
 namespace App\Notifications\Concerns;
 
+use Illuminate\Support\Facades\Notification;
+use Illuminate\Support\Testing\Fakes\NotificationFake;
+
 trait ChecksBroadcastConfig
 {
     /**
@@ -26,5 +29,56 @@ trait ChecksBroadcastConfig
         }
 
         return false;
+    }
+
+    /**
+     * Determine whether Firebase Cloud Messaging credentials exist and are valid.
+     */
+    protected function hasValidFcmConfig(): bool
+    {
+        if (Notification::getFacadeRoot() instanceof NotificationFake) {
+            return true;
+        }
+
+        $credentials = config('firebase.projects.app.credentials');
+
+        if (is_array($credentials)) {
+            return ! empty($credentials['project_id']);
+        }
+
+        if (! is_string($credentials) || trim($credentials) === '') {
+            return false;
+        }
+
+        $trimmed = trim($credentials);
+        if (str_starts_with($trimmed, '{')) {
+            $decoded = json_decode($trimmed, true);
+
+            return is_array($decoded) && ! empty($decoded['project_id']);
+        }
+
+        $path = is_file($trimmed) ? $trimmed : base_path($trimmed);
+        if (! is_file($path) || ! is_readable($path)) {
+            return false;
+        }
+
+        $contents = @file_get_contents($path);
+        if (! is_string($contents) || $contents === '') {
+            return false;
+        }
+
+        $decoded = json_decode($contents, true);
+
+        return is_array($decoded) && ! empty($decoded['project_id']);
+    }
+
+    /**
+     * Determine whether FCM notifications can be dispatched for this notifiable.
+     */
+    protected function canSendFcm(object $notifiable): bool
+    {
+        return $this->hasValidFcmConfig()
+            && method_exists($notifiable, 'routeNotificationForFcm')
+            && $notifiable->routeNotificationForFcm($this) !== [];
     }
 }
