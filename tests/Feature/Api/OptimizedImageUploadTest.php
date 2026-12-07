@@ -9,6 +9,7 @@ use App\Models\Institution;
 use App\Models\User;
 use App\Models\UserFollow;
 use App\Models\UserProfile;
+use App\Services\Media\MediaUploadService;
 use App\Services\Media\OptimizedImageUploadService;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Notification;
@@ -46,6 +47,40 @@ class OptimizedImageUploadTest extends TestCase
 
         $this->assertStringEndsWith('.webp', $path);
         Storage::disk('public')->assertExists($path);
+    }
+
+    public function test_oversized_image_is_scaled_down_to_max_1920px(): void
+    {
+        Storage::fake('public');
+
+        $file = UploadedFile::fake()->image('huge-banner.png', 3200, 2000);
+
+        $path = app(OptimizedImageUploadService::class)->store($file, 'industries/posts');
+
+        $this->assertStringEndsWith('.webp', $path);
+        Storage::disk('public')->assertExists($path);
+
+        $contents = Storage::disk('public')->get($path);
+        $dimensions = getimagesizefromstring($contents);
+        $this->assertIsArray($dimensions);
+        $this->assertLessThanOrEqual(1920, $dimensions[0]);
+    }
+
+    public function test_home_and_group_media_upload_service_also_outputs_webp(): void
+    {
+        Storage::fake('public');
+
+        $file = UploadedFile::fake()->image('feed-photo.jpg', 2400, 1600);
+        $uploaded = app(MediaUploadService::class)->upload($file);
+
+        $this->assertSame('image', $uploaded['type']);
+        $this->assertStringStartsWith('posts/', $uploaded['file_path']);
+        $this->assertStringEndsWith('.webp', $uploaded['file_path']);
+        Storage::disk('public')->assertExists($uploaded['file_path']);
+
+        $dimensions = getimagesizefromstring(Storage::disk('public')->get($uploaded['file_path']));
+        $this->assertIsArray($dimensions);
+        $this->assertLessThanOrEqual(1920, $dimensions[0]);
     }
 
     public function test_svg_upload_is_stored_as_is(): void

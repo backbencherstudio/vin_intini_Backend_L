@@ -20,11 +20,13 @@ class OptimizedImageUploadService
         'image/jpg',
         'image/png',
         'image/webp',
+        'image/avif',
+        'image/bmp',
     ];
 
     /**
-     * Store an upload on the public disk, re-encoding supported
-     * raster images to WebP via Laravel's first-party image API.
+     * Store an upload on the public disk, scaling oversized images down
+     * cleanly and re-encoding supported raster images to WebP.
      */
     public function store(UploadedFile $file, string $folder): string
     {
@@ -32,9 +34,14 @@ class OptimizedImageUploadService
             return $file->store($folder, 'public');
         }
 
-        return Image::fromUpload($file)
-            ->optimize()
-            ->storePublicly($folder, 'public');
+        try {
+            return Image::fromUpload($file)
+                ->scale(width: 1920)
+                ->optimize(format: 'webp', quality: 75)
+                ->storePublicly($folder, 'public');
+        } catch (\Throwable) {
+            return $file->store($folder, 'public');
+        }
     }
 
     /**

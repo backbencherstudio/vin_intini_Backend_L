@@ -446,7 +446,7 @@ class IndustryController extends Controller
             'visibility' => ['required', Rule::in(self::POST_VISIBILITIES)],
             'who_can_comment' => ['sometimes', 'nullable', Rule::in(['anyone', 'connections', 'no_one'])],
             'media' => ['nullable', 'array', 'max:10'],
-            'media.*' => ['file', 'mimes:jpg,jpeg,png,webp,heic,heif,mp4,mov,m4v,webm', 'max:204800'],
+            'media.*' => ['file', 'mimes:jpg,jpeg,png,webp,gif,avif,bmp,heic,heif,mp4,mov,m4v,webm,avi,mkv', 'max:204800'],
         ]);
 
         if (! $this->mediaCountsAreValid($request)) {
@@ -498,6 +498,8 @@ class IndustryController extends Controller
                 'groups:id,name,logo',
                 'industryLink.industry',
             ]);
+
+            $industry = $post->industryLink?->industry;
 
             if ($post->user instanceof User) {
                 app(\App\Services\Social\PostRealtimeService::class)
@@ -556,7 +558,7 @@ class IndustryController extends Controller
             'visibility' => ['sometimes', Rule::in(self::POST_VISIBILITIES)],
             'who_can_comment' => ['sometimes', 'nullable', Rule::in(['anyone', 'connections', 'no_one'])],
             'media' => ['nullable', 'array', 'max:10'],
-            'media.*' => ['file', 'mimes:jpg,jpeg,png,webp,heic,heif,mp4,mov,m4v,webm', 'max:204800'],
+            'media.*' => ['file', 'mimes:jpg,jpeg,png,webp,gif,avif,bmp,heic,heif,mp4,mov,m4v,webm,avi,mkv', 'max:204800'],
             'remove_media_ids' => ['nullable', 'array'],
             'remove_media_ids.*' => ['integer', 'exists:post_media,id'],
         ]);
@@ -654,6 +656,8 @@ class IndustryController extends Controller
                 'groups:id,name,logo',
                 'industryLink.industry',
             ]);
+
+            $industry = $post->industryLink?->industry;
 
             if ($post->user instanceof User) {
                 app(\App\Services\Social\PostRealtimeService::class)
