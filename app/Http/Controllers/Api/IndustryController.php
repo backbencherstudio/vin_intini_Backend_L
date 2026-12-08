@@ -925,7 +925,7 @@ class IndustryController extends Controller
         }
 
         $likes = PostLike::with([
-            'user:id,username,first_name,last_name,profile_image',
+            'user:id,username,first_name,last_name,title,profile_image',
         ])
             ->where('post_id', $post->id)
             ->whereHas('user', fn ($query) => $query->whereNull('deleted_at'))
@@ -2188,6 +2188,7 @@ class IndustryController extends Controller
             'name' => trim(
                 ($user->first_name ?? '').' '.($user->last_name ?? '')
             ),
+            'title' => $user->title,
             'profile_image' => $user->profile_image_url,
         ];
     }

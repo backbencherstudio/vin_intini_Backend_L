@@ -126,7 +126,8 @@ class LikeController extends Controller
 
     public function likedList(Request $request, $postId)
     {
-        $perPage = $request->get('per_page', 10);
+        $perPage = max(1, min((int) $request->input('per_page', 10), 50));
+        $search = trim((string) $request->input('search', ''));
 
         $post = Post::with('industryLink')->findOrFail($postId);
 
@@ -137,36 +138,18 @@ class LikeController extends Controller
             ], 403);
         }
 
-        $likes = PostLike::with(['user:id,username,first_name,last_name,profile_image'])
+        $query = PostLike::with([
+            'user:id,username,first_name,last_name,title,profile_image',
+            'user.profile:user_id,profession',
+        ])
             ->where('post_id', $postId)
-            ->whereHas('user', fn ($q) => $q->whereNull('deleted_at'))
-            ->latest()
-            ->paginate($perPage);
+            ->whereHas('user', function ($q) use ($search): void {
+                $q->whereNull('deleted_at');
+                $this->applyLikedUserSearch($q, $search);
+            })
+            ->latest();
 
-        $users = collect($likes->items())->map(function ($like): ?array {
-            if (! $like->user) {
-                return null;
-            }
-
-            return [
-                'id' => $like->user->id,
-                'username' => $like->user->username,
-                'name' => trim(($like->user->first_name ?? '').' '.($like->user->last_name ?? '')),
-                'profile_image' => $like->user->profile_image_url,
-            ];
-        })->filter()->values();
-
-        return response()->json([
-            'status' => true,
-            'message' => 'Liked users list',
-            'data' => $users,
-            'pagination' => [
-                'current_page' => $likes->currentPage(),
-                'per_page' => $likes->perPage(),
-                'total' => $likes->total(),
-                'last_page' => $likes->lastPage(),
-            ],
-        ]);
+        return $this->formatLikedUsersResponse($query->paginate($perPage), 'Liked users list');
     }
 
     public function likeComment($commentId)
@@ -287,74 +270,132 @@ class LikeController extends Controller
 
     public function commentLikedList(Request $request, $commentId)
     {
-        $perPage = $request->get('per_page', 10);
+        $perPage = max(1, min((int) $request->input('per_page', 10), 50));
+        $search = trim((string) $request->input('search', ''));
 
         if (($error = $this->denyWhenParentPostHidden(auth('api')->user(), Comment::findOrFail($commentId)->post_id)) instanceof JsonResponse) {
             return $error;
         }
 
-        $likes = CommentLike::with(['user:id,username,first_name,last_name,profile_image'])
+        $query = CommentLike::with([
+            'user:id,username,first_name,last_name,title,profile_image',
+            'user.profile:user_id,profession',
+        ])
             ->where('comment_id', $commentId)
-            ->whereHas('user', fn ($q) => $q->whereNull('deleted_at'))
-            ->latest()
-            ->paginate($perPage);
+            ->whereHas('user', function ($q) use ($search): void {
+                $q->whereNull('deleted_at');
+                $this->applyLikedUserSearch($q, $search);
+            })
+            ->latest();
 
-        $users = collect($likes->items())->map(function ($like): ?array {
-            if (! $like->user) {
-                return null;
-            }
-
-            return [
-                'id' => $like->user->id,
-                'username' => $like->user->username,
-                'name' => trim(($like->user->first_name ?? '').' '.($like->user->last_name ?? '')),
-                'profile_image' => $like->user->profile_image_url,
-            ];
-        })->filter()->values();
-
-        return response()->json([
-            'status' => true,
-            'message' => 'Comment liked users list',
-            'data' => $users,
-            'pagination' => [
-                'current_page' => $likes->currentPage(),
-                'per_page' => $likes->perPage(),
-                'total' => $likes->total(),
-                'last_page' => $likes->lastPage(),
-            ],
-        ]);
+        return $this->formatLikedUsersResponse($query->paginate($perPage), 'Comment liked users list');
     }
 
     public function replyLikedList(Request $request, $replyId)
     {
-        $perPage = $request->get('per_page', 10);
+        $perPage = max(1, min((int) $request->input('per_page', 10), 50));
+        $search = trim((string) $request->input('search', ''));
 
         if (($error = $this->denyWhenParentPostHidden(auth('api')->user(), Reply::findOrFail($replyId)->post_id)) instanceof JsonResponse) {
             return $error;
         }
 
-        $likes = ReplyLike::with(['user:id,username,first_name,last_name,profile_image'])
+        $query = ReplyLike::with([
+            'user:id,username,first_name,last_name,title,profile_image',
+            'user.profile:user_id,profession',
+        ])
             ->where('reply_id', $replyId)
-            ->whereHas('user', fn ($q) => $q->whereNull('deleted_at'))
-            ->latest()
-            ->paginate($perPage);
+            ->whereHas('user', function ($q) use ($search): void {
+                $q->whereNull('deleted_at');
+                $this->applyLikedUserSearch($q, $search);
+            })
+            ->latest();
 
-        $users = collect($likes->items())->map(function ($like): ?array {
-            if (! $like->user) {
+        return $this->formatLikedUsersResponse($query->paginate($perPage), 'Reply liked users list');
+    }
+
+    private function applyLikedUserSearch($query, string $search): void
+    {
+        if ($search === '') {
+            return;
+        }
+
+        $query->where(function ($sub) use ($search): void {
+            $sub->where('first_name', 'like', "%{$search}%")
+                ->orWhere('last_name', 'like', "%{$search}%")
+                ->orWhere('username', 'like', "%{$search}%")
+                ->orWhere('title', 'like', "%{$search}%");
+        });
+    }
+
+    private function formatLikedUsersResponse($likes, string $message): JsonResponse
+    {
+        $viewer = auth('api')->user();
+        $userIds = collect($likes->items())
+            ->pluck('user.id')
+            ->filter()
+            ->unique()
+            ->values()
+            ->all();
+
+        $connectionMap = [];
+        if ($viewer && $userIds !== []) {
+            $connections = Connection::query()
+                ->where(function ($q) use ($viewer, $userIds): void {
+                    $q->where('sender_id', $viewer->id)->whereIn('receiver_id', $userIds);
+                })
+                ->orWhere(function ($q) use ($viewer, $userIds): void {
+                    $q->where('receiver_id', $viewer->id)->whereIn('sender_id', $userIds);
+                })
+                ->get(['sender_id', 'receiver_id', 'status']);
+
+            foreach ($connections as $connection) {
+                $otherId = (int) $connection->sender_id === (int) $viewer->id
+                    ? (int) $connection->receiver_id
+                    : (int) $connection->sender_id;
+                $connectionMap[$otherId] = $connection->status;
+            }
+        }
+
+        $users = collect($likes->items())->map(function ($like) use ($viewer, $connectionMap): ?array {
+            $likeUser = $like->user;
+            if (! $likeUser) {
                 return null;
             }
 
+            $isSelf = $viewer !== null && (int) $likeUser->id === (int) $viewer->id;
+            if ($isSelf) {
+                $relationshipStatus = 'self';
+            } else {
+                $status = $connectionMap[(int) $likeUser->id] ?? null;
+                $relationshipStatus = match ($status) {
+                    Connection::STATUS_ACCEPTED => 'connected',
+                    Connection::STATUS_PENDING => 'pending',
+                    default => 'not_connected',
+                };
+            }
+
+            $professionList = $likeUser->profile?->profession;
+            $headline = $likeUser->title
+                ?: (is_array($professionList) && $professionList !== []
+                    ? implode(', ', array_filter($professionList))
+                    : null);
+
             return [
-                'id' => $like->user->id,
-                'username' => $like->user->username,
-                'name' => trim(($like->user->first_name ?? '').' '.($like->user->last_name ?? '')),
-                'profile_image' => $like->user->profile_image_url,
+                'id' => $likeUser->id,
+                'username' => $likeUser->username,
+                'name' => trim(($likeUser->first_name ?? '').' '.($likeUser->last_name ?? '')),
+                'title' => $headline,
+                'profile_image' => $likeUser->profile_image_url,
+                'is_self' => $isSelf,
+                'relationship_status' => $relationshipStatus,
+                'liked_at' => $like->created_at?->diffForHumans(),
             ];
         })->filter()->values();
 
         return response()->json([
             'status' => true,
-            'message' => 'Reply liked users list',
+            'message' => $message,
             'data' => $users,
             'pagination' => [
                 'current_page' => $likes->currentPage(),
