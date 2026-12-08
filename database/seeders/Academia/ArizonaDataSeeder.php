@@ -52,12 +52,12 @@ class ArizonaDataSeeder extends Seeder
 
         // 3. Medical Residencies
         $residencies = [
-            ['name' => 'University of Arizona College of Medicine', 'loc' => 'Phoenix', 'deg' => ['Residencies']],
-            ['name' => 'University of Arizona College of Medicine', 'loc' => 'Tucson', 'deg' => ['Residencies']],
-            ['name' => 'Creighton Univ School of Medicine Psychiatry Residency Program', 'loc' => 'Mesa', 'deg' => ['Residencies']],
-            ['name' => 'El Rio Health Psychiatry Residency Program', 'loc' => 'Tucson', 'deg' => ['Residencies']],
-            ['name' => 'MHC Healthcare', 'loc' => 'Marana', 'deg' => ['Residencies']],
-            ['name' => 'Yuma Regional Medical Center', 'loc' => 'Yuma', 'deg' => ['Residencies']],
+            ['name' => 'University of Arizona College of Medicine', 'loc' => 'Phoenix', 'deg' => ['Residency']],
+            ['name' => 'University of Arizona College of Medicine', 'loc' => 'Tucson', 'deg' => ['Residency']],
+            ['name' => 'Creighton Univ School of Medicine Psychiatry Residency Program', 'loc' => 'Mesa', 'deg' => ['Residency']],
+            ['name' => 'El Rio Health Psychiatry Residency Program', 'loc' => 'Tucson', 'deg' => ['Residency']],
+            ['name' => 'MHC Healthcare', 'loc' => 'Marana', 'deg' => ['Residency']],
+            ['name' => 'Yuma Regional Medical Center', 'loc' => 'Yuma', 'deg' => ['Residency']],
             ['name' => 'University of Arizona College of Medicine', 'loc' => 'Tucson', 'deg' => ['MD-PhD']],
             ['name' => 'University of Arizona College of Medicine', 'loc' => 'Phoenix', 'deg' => ['MD-PhD']],
         ];

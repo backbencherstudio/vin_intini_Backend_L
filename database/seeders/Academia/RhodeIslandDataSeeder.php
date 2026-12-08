@@ -45,7 +45,7 @@ class RhodeIslandDataSeeder extends Seeder
             [
                 'name' => 'Butler Hospital/Brown University Psychiatry Residency Program',
                 'loc' => 'Providence',
-                'deg' => ['Residencies'],
+                'deg' => ['Residency'],
             ],
             [
                 'name' => 'Brown University School of Medicine',

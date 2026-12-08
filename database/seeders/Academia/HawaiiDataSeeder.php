@@ -70,12 +70,12 @@ class HawaiiDataSeeder extends Seeder
             [
                 'name' => 'University of Hawai\'i Psychiatry Residency Program',
                 'loc' => 'Honolulu',
-                'deg' => ['Residencies'],
+                'deg' => ['Residency'],
             ],
             [
                 'name' => 'Tripler Army Medical Center',
                 'loc' => 'Tripler AMC',
-                'deg' => ['Residencies'],
+                'deg' => ['Residency'],
             ],
         ];
 

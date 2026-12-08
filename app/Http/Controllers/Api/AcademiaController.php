@@ -166,9 +166,10 @@ class AcademiaController extends Controller
         }
 
         if ($degreeFilter !== 'All' && ! empty($degreeFilter)) {
-            if (strcasecmp($degreeFilter, 'Residencies') === 0) {
+            if (in_array(strtolower($degreeFilter), ['residency', 'residencies', 'md-do'], true)) {
                 $query->where(function ($q): void {
-                    $q->whereJsonContains('degree_types', 'Residencies')
+                    $q->whereJsonContains('degree_types', 'Residency')
+                        ->orWhereJsonContains('degree_types', 'Residencies')
                         ->orWhereJsonContains('degree_types', 'MD-DO');
                 });
             } else {
@@ -187,7 +188,9 @@ class AcademiaController extends Controller
 
             if (is_array($residency->degree_types)) {
                 $residency->degree_types = array_values(array_unique(array_map(
-                    static fn ($deg) => is_string($deg) && strcasecmp(trim($deg), 'MD-DO') === 0 ? 'Residencies' : $deg,
+                    static fn ($deg) => is_string($deg) && in_array(strtolower(trim($deg)), ['md-do', 'residencies'], true)
+                        ? 'Residency'
+                        : $deg,
                     $residency->degree_types
                 )));
             }

@@ -56,9 +56,9 @@ class ArkansasDataSeeder extends Seeder
 
         // 3. Medical Residencies
         $residencies = [
-            ['name' => 'Univ of Arkansas for Med Sciences (UAMS) College of Medicine', 'loc' => 'Little Rock', 'deg' => ['Residencies']],
-            ['name' => 'Unity Health-White County Medical Center', 'loc' => 'Searcy', 'deg' => ['Residencies']],
-            ['name' => 'Baptist Health-UAMS', 'loc' => 'North Little Rock', 'deg' => ['Residencies']],
+            ['name' => 'Univ of Arkansas for Med Sciences (UAMS) College of Medicine', 'loc' => 'Little Rock', 'deg' => ['Residency']],
+            ['name' => 'Unity Health-White County Medical Center', 'loc' => 'Searcy', 'deg' => ['Residency']],
+            ['name' => 'Baptist Health-UAMS', 'loc' => 'North Little Rock', 'deg' => ['Residency']],
             ['name' => 'University of Arkansas College of Medicine', 'loc' => 'Little Rock', 'deg' => ['MD-PhD']],
         ];
 

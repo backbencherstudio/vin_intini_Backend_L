@@ -42,7 +42,7 @@ class UtahDataSeeder extends Seeder
             [
                 'name' => 'University of Utah Health Psychiatry Residency Program',
                 'loc' => 'Salt Lake City',
-                'deg' => ['Residencies'],
+                'deg' => ['Residency'],
             ],
             [
                 'name' => 'University of Utah School of Medicine',

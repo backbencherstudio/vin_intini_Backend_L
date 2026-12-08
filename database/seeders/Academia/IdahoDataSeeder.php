@@ -42,12 +42,12 @@ class IdahoDataSeeder extends Seeder
             [
                 'name' => 'University of Washington (Boise)',
                 'loc' => 'Boise',
-                'deg' => ['Residencies'],
+                'deg' => ['Residency'],
             ],
             [
                 'name' => 'HCA/Healthcare/Eastern Idaho Regional Medical Center',
                 'loc' => 'Idaho Falls',
-                'deg' => ['Residencies'],
+                'deg' => ['Residency'],
             ],
         ];
 

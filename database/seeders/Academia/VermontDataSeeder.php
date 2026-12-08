@@ -46,7 +46,7 @@ class VermontDataSeeder extends Seeder
             [
                 'name' => 'University of Vermont Medical Center',
                 'loc' => 'Burlington',
-                'deg' => ['Residencies'],
+                'deg' => ['Residency'],
             ],
             [
                 'name' => 'University of Vermont College of Medicine',

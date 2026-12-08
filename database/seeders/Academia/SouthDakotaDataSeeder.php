@@ -44,7 +44,7 @@ class SouthDakotaDataSeeder extends Seeder
             [
                 'name' => 'University of South Dakota Psychiatry Residency Program',
                 'loc' => 'Sioux Falls',
-                'deg' => ['Residencies'],
+                'deg' => ['Residency'],
             ],
             [
                 'name' => 'University of South Dakota School of Medicine',

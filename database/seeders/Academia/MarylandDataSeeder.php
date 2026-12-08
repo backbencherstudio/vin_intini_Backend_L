@@ -57,13 +57,13 @@ class MarylandDataSeeder extends Seeder
         }
 
         $residencies = [
-            ['name' => 'Johns Hopkins University', 'loc' => 'Baltimore', 'deg' => ['Residencies']],
-            ['name' => 'University of Maryland/Sheppard Pratt', 'loc' => 'Baltimore', 'deg' => ['Residencies']],
-            ['name' => 'National Capital Consortium Psychiatry Residency Program', 'loc' => 'Bethesda', 'deg' => ['Residencies']],
-            ['name' => 'National Institute of Health Clinical Center', 'loc' => 'Bethesda', 'deg' => ['Residencies']],
-            ['name' => 'MedStar Health', 'loc' => 'Baltimore', 'deg' => ['Residencies']],
-            ['name' => 'Meritus Medical Center', 'loc' => 'Hagerstown', 'deg' => ['Residencies']],
-            ['name' => 'TidalHealth Psychiatry Residency Program', 'loc' => 'Salisbury', 'deg' => ['Residencies']],
+            ['name' => 'Johns Hopkins University', 'loc' => 'Baltimore', 'deg' => ['Residency']],
+            ['name' => 'University of Maryland/Sheppard Pratt', 'loc' => 'Baltimore', 'deg' => ['Residency']],
+            ['name' => 'National Capital Consortium Psychiatry Residency Program', 'loc' => 'Bethesda', 'deg' => ['Residency']],
+            ['name' => 'National Institute of Health Clinical Center', 'loc' => 'Bethesda', 'deg' => ['Residency']],
+            ['name' => 'MedStar Health', 'loc' => 'Baltimore', 'deg' => ['Residency']],
+            ['name' => 'Meritus Medical Center', 'loc' => 'Hagerstown', 'deg' => ['Residency']],
+            ['name' => 'TidalHealth Psychiatry Residency Program', 'loc' => 'Salisbury', 'deg' => ['Residency']],
             ['name' => 'Johns Hopkins University School of Medicine', 'loc' => 'Baltimore', 'deg' => ['MD-PhD']],
             ['name' => 'National Institutes of Health Intramural MD-PhD Partnership', 'loc' => 'Bethesda', 'deg' => ['MD-PhD']],
             ['name' => 'Uniformed Services University of the Health Sciences', 'loc' => 'Bethesda', 'deg' => ['MD-PhD']],

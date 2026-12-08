@@ -61,12 +61,12 @@ class ConnecticutDataSeeder extends Seeder
 
         // 3. Medical Residencies
         $residencies = [
-            ['name' => 'Yale-New Haven Medical Center', 'loc' => 'New Haven', 'deg' => ['Residencies']],
-            ['name' => 'University of Connecticut', 'loc' => 'Farmington', 'deg' => ['Residencies']],
-            ['name' => 'Inst of Living/Hartford Hospital Psychiatry Residency Program', 'loc' => 'Hartford', 'deg' => ['Residencies']],
-            ['name' => 'Quinnipiac University Frank H. Netter MD School of Medicine', 'loc' => 'Torrington', 'deg' => ['Residencies']],
-            ['name' => 'CT Institute For Communities Health Psychiatry Residency Program', 'loc' => 'Danbury', 'deg' => ['Residencies']],
-            ['name' => 'Eastern Connecticut Health Network', 'loc' => 'Manchester', 'deg' => ['Residencies']],
+            ['name' => 'Yale-New Haven Medical Center', 'loc' => 'New Haven', 'deg' => ['Residency']],
+            ['name' => 'University of Connecticut', 'loc' => 'Farmington', 'deg' => ['Residency']],
+            ['name' => 'Inst of Living/Hartford Hospital Psychiatry Residency Program', 'loc' => 'Hartford', 'deg' => ['Residency']],
+            ['name' => 'Quinnipiac University Frank H. Netter MD School of Medicine', 'loc' => 'Torrington', 'deg' => ['Residency']],
+            ['name' => 'CT Institute For Communities Health Psychiatry Residency Program', 'loc' => 'Danbury', 'deg' => ['Residency']],
+            ['name' => 'Eastern Connecticut Health Network', 'loc' => 'Manchester', 'deg' => ['Residency']],
             ['name' => 'University of Connecticut School of Medicine', 'loc' => 'Farmington', 'deg' => ['MD-PhD']],
             ['name' => 'Yale University School of Medicine', 'loc' => 'New Haven', 'deg' => ['MD-PhD']],
         ];

@@ -77,11 +77,11 @@ class IndianaDataSeeder extends Seeder
         }
 
         $residencies = [
-            ['name' => 'Indiana Univ School of Medicine Psychiatry Residency Program', 'loc' => 'Indianapolis', 'deg' => ['Residencies']],
-            ['name' => 'Community Health Network, Inc', 'loc' => 'Indianapolis', 'deg' => ['Residencies']],
-            ['name' => 'Indiana University School of Medicine', 'loc' => 'Vincennes', 'deg' => ['Residencies']],
-            ['name' => 'Indiana University School of Medicine', 'loc' => 'Merrillville', 'deg' => ['Residencies']],
-            ['name' => 'Parkview Health', 'loc' => 'Fort Wayne', 'deg' => ['Residencies']],
+            ['name' => 'Indiana Univ School of Medicine Psychiatry Residency Program', 'loc' => 'Indianapolis', 'deg' => ['Residency']],
+            ['name' => 'Community Health Network, Inc', 'loc' => 'Indianapolis', 'deg' => ['Residency']],
+            ['name' => 'Indiana University School of Medicine', 'loc' => 'Vincennes', 'deg' => ['Residency']],
+            ['name' => 'Indiana University School of Medicine', 'loc' => 'Merrillville', 'deg' => ['Residency']],
+            ['name' => 'Parkview Health', 'loc' => 'Fort Wayne', 'deg' => ['Residency']],
             ['name' => 'Indiana University School of Medicine', 'loc' => 'Indianapolis', 'deg' => ['MD-PhD']],
         ];
 

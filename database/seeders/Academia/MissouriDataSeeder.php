@@ -80,11 +80,11 @@ class MissouriDataSeeder extends Seeder
         }
 
         $residencies = [
-            ['name' => 'Washington University/B-JH/SLCH Consortium', 'loc' => 'St. Louis', 'deg' => ['Residencies']],
-            ['name' => 'University of Missouri-Columbia', 'loc' => 'Columbia', 'deg' => ['Residencies']],
-            ['name' => 'University of Missouri-Kansas City School of Medicine Psychiatry Residency', 'loc' => 'Kansas City', 'deg' => ['Residencies']],
-            ['name' => 'SSM Health/Saint Louis University School of Medicine', 'loc' => 'St. Louis', 'deg' => ['Residencies']],
-            ['name' => 'Kansas City University GME Consortium (Ozark Center)', 'loc' => 'Joplin', 'deg' => ['Residencies']],
+            ['name' => 'Washington University/B-JH/SLCH Consortium', 'loc' => 'St. Louis', 'deg' => ['Residency']],
+            ['name' => 'University of Missouri-Columbia', 'loc' => 'Columbia', 'deg' => ['Residency']],
+            ['name' => 'University of Missouri-Kansas City School of Medicine Psychiatry Residency', 'loc' => 'Kansas City', 'deg' => ['Residency']],
+            ['name' => 'SSM Health/Saint Louis University School of Medicine', 'loc' => 'St. Louis', 'deg' => ['Residency']],
+            ['name' => 'Kansas City University GME Consortium (Ozark Center)', 'loc' => 'Joplin', 'deg' => ['Residency']],
             ['name' => 'Saint Louis University School of Medicine', 'loc' => 'St. Louis', 'deg' => ['MD-PhD']],
             ['name' => 'University of Missouri - Columbia School of Medicine', 'loc' => 'Columbia', 'deg' => ['MD-PhD']],
             ['name' => 'University of Missouri - Kansas City School of Medicine', 'loc' => 'Kansas City', 'deg' => ['MD-PhD']],

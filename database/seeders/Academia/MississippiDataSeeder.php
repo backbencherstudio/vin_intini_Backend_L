@@ -48,8 +48,8 @@ class MississippiDataSeeder extends Seeder
         }
 
         $residencies = [
-            ['name' => 'University of Mississippi Medical Center Psychiatry Residency Program', 'loc' => 'Jackson', 'deg' => ['Residencies']],
-            ['name' => 'Mississippi State Hospital', 'loc' => 'Whitfield', 'deg' => ['Residencies']],
+            ['name' => 'University of Mississippi Medical Center Psychiatry Residency Program', 'loc' => 'Jackson', 'deg' => ['Residency']],
+            ['name' => 'Mississippi State Hospital', 'loc' => 'Whitfield', 'deg' => ['Residency']],
             ['name' => 'University of Mississippi School of Medicine', 'loc' => 'Jackson', 'deg' => ['MD-PhD']],
         ];
 

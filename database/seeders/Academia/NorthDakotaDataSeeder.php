@@ -44,7 +44,7 @@ class NorthDakotaDataSeeder extends Seeder
             [
                 'name' => 'University of North Dakota Psychiatry Residency Program',
                 'loc' => 'Fargo',
-                'deg' => ['Residencies'],
+                'deg' => ['Residency'],
             ],
             [
                 'name' => 'University of North Dakota School of Medicine',

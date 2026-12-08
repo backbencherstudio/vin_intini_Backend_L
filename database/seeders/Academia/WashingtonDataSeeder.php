@@ -57,8 +57,8 @@ class WashingtonDataSeeder extends Seeder
         }
 
         $residencies = [
-            ['name' => 'University of Washington Psychiatry Residency Program', 'loc' => 'Seattle', 'deg' => ['Residencies']],
-            ['name' => 'Providence Sacred Heart Medical Center', 'loc' => 'Spokane', 'deg' => ['Residencies']],
+            ['name' => 'University of Washington Psychiatry Residency Program', 'loc' => 'Seattle', 'deg' => ['Residency']],
+            ['name' => 'Providence Sacred Heart Medical Center', 'loc' => 'Spokane', 'deg' => ['Residency']],
             ['name' => 'University of Washington School of Medicine', 'loc' => 'Seattle', 'deg' => ['MD-PhD']],
         ];
 

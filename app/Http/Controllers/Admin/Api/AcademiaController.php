@@ -17,7 +17,7 @@ class AcademiaController extends Controller
         'MD-PhD',
         'MD',
         'DO',
-        'Residencies',
+        'Residency',
     ];
     public function indexUniversities(Request $request)
     {
@@ -305,9 +305,10 @@ class AcademiaController extends Controller
         if ($request->filled('degree') && strcasecmp((string) $request->input('degree'), 'All') !== 0) {
             $degreeFilter = trim((string) $request->input('degree'));
 
-            if (strcasecmp($degreeFilter, 'Residencies') === 0) {
+            if (in_array(strtolower($degreeFilter), ['residency', 'residencies', 'md-do'], true)) {
                 $query->where(function ($q): void {
-                    $q->whereJsonContains('degree_types', 'Residencies')
+                    $q->whereJsonContains('degree_types', 'Residency')
+                        ->orWhereJsonContains('degree_types', 'Residencies')
                         ->orWhereJsonContains('degree_types', 'MD-DO');
                 });
             } else {
@@ -323,7 +324,9 @@ class AcademiaController extends Controller
             ->map(function ($residency): array {
                 $normalizedDegrees = is_array($residency->degree_types)
                     ? array_values(array_unique(array_map(
-                        static fn ($deg) => is_string($deg) && strcasecmp(trim($deg), 'MD-DO') === 0 ? 'Residencies' : $deg,
+                        static fn ($deg) => is_string($deg) && in_array(strtolower(trim($deg)), ['md-do', 'residencies'], true)
+                            ? 'Residency'
+                            : $deg,
                         $residency->degree_types
                     )))
                     : [];
@@ -493,8 +496,8 @@ class AcademiaController extends Controller
                 continue;
             }
 
-            if (strcasecmp($trimmed, 'MD-DO') === 0) {
-                $trimmed = 'Residencies';
+            if (in_array(strtolower($trimmed), ['md-do', 'residencies'], true)) {
+                $trimmed = 'Residency';
             }
 
             $lower = strtolower($trimmed);

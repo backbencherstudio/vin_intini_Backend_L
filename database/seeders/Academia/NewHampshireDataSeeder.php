@@ -44,8 +44,8 @@ class NewHampshireDataSeeder extends Seeder
         }
 
         $residencies = [
-            ['name' => 'Dartmouth-Hitchcock/Mary Hitchcock Memorial Hospital', 'loc' => 'Lebanon', 'deg' => ['Residencies']],
-            ['name' => 'HCA Healthcare/Tufts Univ School of Med: Portsmouth Regional Hosp', 'loc' => 'Portsmouth', 'deg' => ['Residencies']],
+            ['name' => 'Dartmouth-Hitchcock/Mary Hitchcock Memorial Hospital', 'loc' => 'Lebanon', 'deg' => ['Residency']],
+            ['name' => 'HCA Healthcare/Tufts Univ School of Med: Portsmouth Regional Hosp', 'loc' => 'Portsmouth', 'deg' => ['Residency']],
             ['name' => 'Geisel School of Medicine at Dartmouth', 'loc' => 'Hanover', 'deg' => ['MD-PhD']],
         ];
 

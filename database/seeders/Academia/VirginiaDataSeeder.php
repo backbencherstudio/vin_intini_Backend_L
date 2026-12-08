@@ -76,13 +76,13 @@ class VirginiaDataSeeder extends Seeder
         }
 
         $residencies = [
-            ['name' => 'University of Virginia Medical Center', 'loc' => 'Charlottesville', 'deg' => ['Residencies']],
-            ['name' => 'Eastern Virginia Medical School Psychiatry Residency Program', 'loc' => 'Norfolk', 'deg' => ['Residencies']],
-            ['name' => 'Virginia Commonwealth University Health System', 'loc' => 'Richmond', 'deg' => ['Residencies']],
-            ['name' => 'Carillion Clinic- Virginia Tech Carillion School of Medicine', 'loc' => 'Roanoke', 'deg' => ['Residencies']],
-            ['name' => 'Naval Medical Center', 'loc' => 'Portsmouth', 'deg' => ['Residencies']],
-            ['name' => 'HCA Healthcare LewisGale Medical Center', 'loc' => 'Salem', 'deg' => ['Residencies']],
-            ['name' => 'Inova Fairfax Medical Campus', 'loc' => 'Falls Church', 'deg' => ['Residencies']],
+            ['name' => 'University of Virginia Medical Center', 'loc' => 'Charlottesville', 'deg' => ['Residency']],
+            ['name' => 'Eastern Virginia Medical School Psychiatry Residency Program', 'loc' => 'Norfolk', 'deg' => ['Residency']],
+            ['name' => 'Virginia Commonwealth University Health System', 'loc' => 'Richmond', 'deg' => ['Residency']],
+            ['name' => 'Carillion Clinic- Virginia Tech Carillion School of Medicine', 'loc' => 'Roanoke', 'deg' => ['Residency']],
+            ['name' => 'Naval Medical Center', 'loc' => 'Portsmouth', 'deg' => ['Residency']],
+            ['name' => 'HCA Healthcare LewisGale Medical Center', 'loc' => 'Salem', 'deg' => ['Residency']],
+            ['name' => 'Inova Fairfax Medical Campus', 'loc' => 'Falls Church', 'deg' => ['Residency']],
             ['name' => 'Eastern Virginia Medical School', 'loc' => 'Norfolk', 'deg' => ['MD-PhD']],
             ['name' => 'Virginia Commonwealth University School of Medicine', 'loc' => 'Richmond', 'deg' => ['MD-PhD']],
             ['name' => 'University of Virginia School of Medicine', 'loc' => 'Charlottesville', 'deg' => ['MD-PhD']],

@@ -61,8 +61,8 @@ class ColoradoDataSeeder extends Seeder
 
         // 3. Medical Residencies
         $residencies = [
-            ['name' => 'University of Colorado Psychiatry Residency Program', 'loc' => 'Aurora', 'deg' => ['Residencies']],
-            ['name' => 'HCA HealthONE/The Med Cntr of Aurora Psychiatry Residency Program', 'loc' => 'Aurora', 'deg' => ['Residencies']],
+            ['name' => 'University of Colorado Psychiatry Residency Program', 'loc' => 'Aurora', 'deg' => ['Residency']],
+            ['name' => 'HCA HealthONE/The Med Cntr of Aurora Psychiatry Residency Program', 'loc' => 'Aurora', 'deg' => ['Residency']],
             ['name' => 'University of Colorado Health Sciences Center', 'loc' => 'Denver', 'deg' => ['MD-PhD']],
         ];
 

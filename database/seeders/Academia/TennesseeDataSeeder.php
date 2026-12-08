@@ -76,11 +76,11 @@ class TennesseeDataSeeder extends Seeder
         }
 
         $residencies = [
-            ['name' => 'Meharry Medical College', 'loc' => 'Nashville', 'deg' => ['Residencies']],
-            ['name' => 'Vanderbilt University Medical Center', 'loc' => 'Nashville', 'deg' => ['Residencies']],
-            ['name' => 'University of Tennessee Psychiatry Residency Program', 'loc' => 'Memphis', 'deg' => ['Residencies']],
-            ['name' => 'East Tennessee State University/Quillen College of Medicine', 'loc' => 'Johnson City', 'deg' => ['Residencies']],
-            ['name' => 'HCA Healthcare/TriStar Nashville/Centennial Med Center Psychiatry Residency', 'loc' => 'Nashville', 'deg' => ['Residencies']],
+            ['name' => 'Meharry Medical College', 'loc' => 'Nashville', 'deg' => ['Residency']],
+            ['name' => 'Vanderbilt University Medical Center', 'loc' => 'Nashville', 'deg' => ['Residency']],
+            ['name' => 'University of Tennessee Psychiatry Residency Program', 'loc' => 'Memphis', 'deg' => ['Residency']],
+            ['name' => 'East Tennessee State University/Quillen College of Medicine', 'loc' => 'Johnson City', 'deg' => ['Residency']],
+            ['name' => 'HCA Healthcare/TriStar Nashville/Centennial Med Center Psychiatry Residency', 'loc' => 'Nashville', 'deg' => ['Residency']],
             ['name' => 'East Tennessee State University James H. Quillen College of Medicine', 'loc' => 'Johnson City', 'deg' => ['MD-PhD']],
             ['name' => 'Meharry Medical College School of Medicine', 'loc' => 'Nashville', 'deg' => ['MD-PhD']],
             ['name' => 'University of Tennessee, Memphis College of Medicine', 'loc' => 'Memphis', 'deg' => ['MD-PhD']],

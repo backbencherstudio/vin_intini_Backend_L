@@ -51,22 +51,22 @@ class NevadaDataSeeder extends Seeder
             [
                 'name' => 'Kirk Kerkorian School of Medicine at UNLV Psychiatry Residency Program',
                 'loc' => 'Las Vegas',
-                'deg' => ['Residencies'],
+                'deg' => ['Residency'],
             ],
             [
                 'name' => 'University of Nevada Reno School of Medicine',
                 'loc' => 'Reno',
-                'deg' => ['Residencies'],
+                'deg' => ['Residency'],
             ],
             [
                 'name' => 'HCA Healthcare Sunrise Health GME/Southern Hills Psychiatry Residency',
                 'loc' => 'Las Vegas',
-                'deg' => ['Residencies'],
+                'deg' => ['Residency'],
             ],
             [
                 'name' => 'Valley Health Psychiatry Residency Program',
                 'loc' => 'Las Vegas',
-                'deg' => ['Residencies'],
+                'deg' => ['Residency'],
             ],
             [
                 'name' => 'University of Nevada School of Medicine',

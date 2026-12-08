@@ -63,9 +63,9 @@ class IowaDataSeeder extends Seeder
         }
 
         $residencies = [
-            ['name' => 'University of Iowa Hospitals and Clinics', 'loc' => 'Iowa City', 'deg' => ['Residencies']],
-            ['name' => 'MercyOne Des Moines/PHC Consortium', 'loc' => 'Des Moines', 'deg' => ['Residencies']],
-            ['name' => 'UnityPoint Broadlawns Psychiatry Education Foundation', 'loc' => 'Des Moines', 'deg' => ['Residencies']],
+            ['name' => 'University of Iowa Hospitals and Clinics', 'loc' => 'Iowa City', 'deg' => ['Residency']],
+            ['name' => 'MercyOne Des Moines/PHC Consortium', 'loc' => 'Des Moines', 'deg' => ['Residency']],
+            ['name' => 'UnityPoint Broadlawns Psychiatry Education Foundation', 'loc' => 'Des Moines', 'deg' => ['Residency']],
             ['name' => 'University of Iowa College of Medicine', 'loc' => 'Iowa City', 'deg' => ['MD-PhD']],
         ];
 

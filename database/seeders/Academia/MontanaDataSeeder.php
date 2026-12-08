@@ -40,7 +40,7 @@ class MontanaDataSeeder extends Seeder
         }
 
         $residencies = [
-            ['name' => 'Billings Clinic', 'loc' => 'Billings', 'deg' => ['Residencies']],
+            ['name' => 'Billings Clinic', 'loc' => 'Billings', 'deg' => ['Residency']],
         ];
 
         foreach ($residencies as $res) {
