@@ -41,7 +41,7 @@ class NewMexicoDataSeeder extends Seeder
         }
 
         $residencies = [
-            ['name' => 'University of New Mexico School of Medicine', 'loc' => 'Albuquerque', 'deg' => ['MD-DO']],
+            ['name' => 'University of New Mexico School of Medicine', 'loc' => 'Albuquerque', 'deg' => ['Residencies']],
             ['name' => 'University of New Mexico School of Medicine', 'loc' => 'Albuquerque', 'deg' => ['MD-PhD']],
         ];
 

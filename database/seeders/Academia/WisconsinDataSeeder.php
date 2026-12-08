@@ -66,10 +66,10 @@ class WisconsinDataSeeder extends Seeder
         }
 
         $residencies = [
-            ['name' => 'University of Wisconsin Hospitals and Clinics Psychiatry Residency Program', 'loc' => 'Madison', 'deg' => ['MD-DO']],
-            ['name' => 'Medical Coverage of Wisconsin Affiliated Hospitals (Milwaukee)', 'loc' => 'Milwaukee', 'deg' => ['MD-DO']],
-            ['name' => 'Medical College of Wisconsin Affiliated Hospitals (Northeastern Wisconsin)', 'loc' => 'Green Bay', 'deg' => ['MD-DO']],
-            ['name' => 'WiNC (Wisconsin Northern & Central) GME Consortium/MCW Psychiatry Residency', 'loc' => 'Wausau', 'deg' => ['MD-DO']],
+            ['name' => 'University of Wisconsin Hospitals and Clinics Psychiatry Residency Program', 'loc' => 'Madison', 'deg' => ['Residencies']],
+            ['name' => 'Medical Coverage of Wisconsin Affiliated Hospitals (Milwaukee)', 'loc' => 'Milwaukee', 'deg' => ['Residencies']],
+            ['name' => 'Medical College of Wisconsin Affiliated Hospitals (Northeastern Wisconsin)', 'loc' => 'Green Bay', 'deg' => ['Residencies']],
+            ['name' => 'WiNC (Wisconsin Northern & Central) GME Consortium/MCW Psychiatry Residency', 'loc' => 'Wausau', 'deg' => ['Residencies']],
             ['name' => 'Medical College of Wisconsin', 'loc' => 'Milwaukee', 'deg' => ['MD-PhD']],
             ['name' => 'University of Wisconsin Medical School', 'loc' => 'Madison', 'deg' => ['MD-PhD']],
         ];

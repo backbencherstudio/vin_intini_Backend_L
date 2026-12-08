@@ -42,8 +42,8 @@ class DelawareDataSeeder extends Seeder
 
         // 3. Medical Residencies
         $residencies = [
-            ['name' => 'Delaware Division of Substance Abuse and Mental Health', 'loc' => 'New Castle', 'deg' => ['MD-DO']],
-            ['name' => 'Christiana Care Health Services Inc', 'loc' => 'Wilmington', 'deg' => ['MD-DO']],
+            ['name' => 'Delaware Division of Substance Abuse and Mental Health', 'loc' => 'New Castle', 'deg' => ['Residencies']],
+            ['name' => 'Christiana Care Health Services Inc', 'loc' => 'Wilmington', 'deg' => ['Residencies']],
         ];
 
         foreach ($residencies as $res) {

@@ -63,11 +63,11 @@ class SouthCarolinaDataSeeder extends Seeder
         }
 
         $residencies = [
-            ['name' => 'Prisma Health/University of South Carolina SOM Columbia', 'loc' => 'Columbia', 'deg' => ['MD-DO']],
-            ['name' => 'Medical University of South Carolina', 'loc' => 'Charleston', 'deg' => ['MD-DO']],
-            ['name' => 'Prisma Health/University of South Carolina SOM Greenville', 'loc' => 'Greenville', 'deg' => ['MD-DO']],
-            ['name' => 'Prisma Health/Univ of South Carolina SOM Greenville (Greer) Psychiatry Residency', 'loc' => 'Greer', 'deg' => ['MD-DO']],
-            ['name' => 'Medical University of South Carolina College of Medicine', 'loc' => 'Orangeburg', 'deg' => ['MD-DO']],
+            ['name' => 'Prisma Health/University of South Carolina SOM Columbia', 'loc' => 'Columbia', 'deg' => ['Residencies']],
+            ['name' => 'Medical University of South Carolina', 'loc' => 'Charleston', 'deg' => ['Residencies']],
+            ['name' => 'Prisma Health/University of South Carolina SOM Greenville', 'loc' => 'Greenville', 'deg' => ['Residencies']],
+            ['name' => 'Prisma Health/Univ of South Carolina SOM Greenville (Greer) Psychiatry Residency', 'loc' => 'Greer', 'deg' => ['Residencies']],
+            ['name' => 'Medical University of South Carolina College of Medicine', 'loc' => 'Orangeburg', 'deg' => ['Residencies']],
             ['name' => 'Medical University of South Carolina', 'loc' => 'Charleston', 'deg' => ['MD-PhD']],
             ['name' => 'University of South Carolina School of Medicine', 'loc' => 'Columbia', 'deg' => ['MD-PhD']],
         ];

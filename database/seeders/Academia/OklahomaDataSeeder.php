@@ -56,10 +56,10 @@ class OklahomaDataSeeder extends Seeder
         }
 
         $residencies = [
-            ['name' => 'Univ of Oklahoma Health Sciences Center Psychiatry Residency Program', 'loc' => 'Oklahoma City', 'deg' => ['MD-DO']],
-            ['name' => 'University of Oklahoma School of Community Medicine (Tulsa)', 'loc' => 'Tulsa', 'deg' => ['MD-DO']],
-            ['name' => 'Osteopathic Med Education Consortium of OK, Inc (OMECO) Griffin Mem Hospital', 'loc' => 'Norman', 'deg' => ['MD-DO']],
-            ['name' => 'Oklahoma State Univ Center for Health Sciences Psychiatry Residency Program', 'loc' => 'Tulsa', 'deg' => ['MD-DO']],
+            ['name' => 'Univ of Oklahoma Health Sciences Center Psychiatry Residency Program', 'loc' => 'Oklahoma City', 'deg' => ['Residencies']],
+            ['name' => 'University of Oklahoma School of Community Medicine (Tulsa)', 'loc' => 'Tulsa', 'deg' => ['Residencies']],
+            ['name' => 'Osteopathic Med Education Consortium of OK, Inc (OMECO) Griffin Mem Hospital', 'loc' => 'Norman', 'deg' => ['Residencies']],
+            ['name' => 'Oklahoma State Univ Center for Health Sciences Psychiatry Residency Program', 'loc' => 'Tulsa', 'deg' => ['Residencies']],
             ['name' => 'University of Oklahoma Health Sciences Center', 'loc' => 'Oklahoma City', 'deg' => ['MD-PhD']],
         ];
 

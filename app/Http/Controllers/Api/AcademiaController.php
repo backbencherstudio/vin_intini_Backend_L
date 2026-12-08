@@ -166,7 +166,14 @@ class AcademiaController extends Controller
         }
 
         if ($degreeFilter !== 'All' && ! empty($degreeFilter)) {
-            $query->whereJsonContains('degree_types', $degreeFilter);
+            if (strcasecmp($degreeFilter, 'Residencies') === 0) {
+                $query->where(function ($q): void {
+                    $q->whereJsonContains('degree_types', 'Residencies')
+                        ->orWhereJsonContains('degree_types', 'MD-DO');
+                });
+            } else {
+                $query->whereJsonContains('degree_types', $degreeFilter);
+            }
         }
 
         // alphabetical order
@@ -177,6 +184,13 @@ class AcademiaController extends Controller
         $paginator->getCollection()->transform(function ($residency) use ($state) {
             $residency->state_name = $state->name;
             $residency->state_code = $state->code;
+
+            if (is_array($residency->degree_types)) {
+                $residency->degree_types = array_values(array_unique(array_map(
+                    static fn ($deg) => is_string($deg) && strcasecmp(trim($deg), 'MD-DO') === 0 ? 'Residencies' : $deg,
+                    $residency->degree_types
+                )));
+            }
 
             return $residency;
         });

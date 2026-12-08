@@ -85,14 +85,14 @@ class GeorgiaDataSeeder extends Seeder
         }
 
         $residencies = [
-            ['name' => 'Emory University School of Medicine Psychiatry Residency Program', 'loc' => 'Atlanta', 'deg' => ['MD-DO']],
-            ['name' => 'Morehouse School of Medicine', 'loc' => 'Atlanta', 'deg' => ['MD-DO']],
-            ['name' => 'Medical College of Georgia', 'loc' => 'Augusta', 'deg' => ['MD-DO']],
-            ['name' => 'Piedmont Macon Medical Center', 'loc' => 'Macon', 'deg' => ['MD-DO']],
-            ['name' => 'Gateway Behavioral Health Comm Service Board', 'loc' => 'Savannah', 'deg' => ['MD-DO']],
-            ['name' => 'Northeast Georgia Medical Center', 'loc' => 'Gainesville', 'deg' => ['MD-DO']],
-            ['name' => 'South GA Med Education and Research Consortium', 'loc' => 'Moultrie', 'deg' => ['MD-DO']],
-            ['name' => 'St. Francis-Emory Healthcare', 'loc' => 'Columbus', 'deg' => ['MD-DO']],
+            ['name' => 'Emory University School of Medicine Psychiatry Residency Program', 'loc' => 'Atlanta', 'deg' => ['Residencies']],
+            ['name' => 'Morehouse School of Medicine', 'loc' => 'Atlanta', 'deg' => ['Residencies']],
+            ['name' => 'Medical College of Georgia', 'loc' => 'Augusta', 'deg' => ['Residencies']],
+            ['name' => 'Piedmont Macon Medical Center', 'loc' => 'Macon', 'deg' => ['Residencies']],
+            ['name' => 'Gateway Behavioral Health Comm Service Board', 'loc' => 'Savannah', 'deg' => ['Residencies']],
+            ['name' => 'Northeast Georgia Medical Center', 'loc' => 'Gainesville', 'deg' => ['Residencies']],
+            ['name' => 'South GA Med Education and Research Consortium', 'loc' => 'Moultrie', 'deg' => ['Residencies']],
+            ['name' => 'St. Francis-Emory Healthcare', 'loc' => 'Columbus', 'deg' => ['Residencies']],
             ['name' => 'Emory University School of Medicine', 'loc' => 'Atlanta', 'deg' => ['MD-PhD']],
             ['name' => 'Morehouse School of Medicine', 'loc' => 'Atlanta', 'deg' => ['MD-PhD']],
             ['name' => 'Medical College of Georgia at Augusta University', 'loc' => 'Augusta', 'deg' => ['MD-PhD']],

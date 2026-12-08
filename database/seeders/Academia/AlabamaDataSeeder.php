@@ -56,14 +56,14 @@ class AlabamaDataSeeder extends Seeder
         }
 
         $residencies = [
-            ['name' => 'University of Alabama Medical Center', 'loc' => 'Birmingham', 'deg' => ['MD-DO']],
+            ['name' => 'University of Alabama Medical Center', 'loc' => 'Birmingham', 'deg' => ['Residencies']],
             ['name' => 'USA Health Psychiatry Residency Program', 'loc' => 'Mobile', 'deg' => []],
-            ['name' => 'North Alabama Medical Center', 'loc' => 'Muscle Shoals', 'deg' => ['MD-DO']],
-            ['name' => 'East Alabama Medical Center', 'loc' => 'Opelika', 'deg' => ['MD-DO']],
-            ['name' => 'University of Alabama Hospital', 'loc' => 'Huntsville', 'deg' => ['MD-DO']],
-            ['name' => 'Univ of Alabama Hospital Psychiatry Residency Program', 'loc' => 'Montgomery', 'deg' => ['MD-DO']],
-            ['name' => 'University of Alabama Tuscaloosa', 'loc' => 'Tuscaloosa', 'deg' => ['MD-DO']],
-            ['name' => 'Cahaba Medical Care Psychiatry Residency Program', 'loc' => 'Centerville', 'deg' => ['MD-DO']],
+            ['name' => 'North Alabama Medical Center', 'loc' => 'Muscle Shoals', 'deg' => ['Residencies']],
+            ['name' => 'East Alabama Medical Center', 'loc' => 'Opelika', 'deg' => ['Residencies']],
+            ['name' => 'University of Alabama Hospital', 'loc' => 'Huntsville', 'deg' => ['Residencies']],
+            ['name' => 'Univ of Alabama Hospital Psychiatry Residency Program', 'loc' => 'Montgomery', 'deg' => ['Residencies']],
+            ['name' => 'University of Alabama Tuscaloosa', 'loc' => 'Tuscaloosa', 'deg' => ['Residencies']],
+            ['name' => 'Cahaba Medical Care Psychiatry Residency Program', 'loc' => 'Centerville', 'deg' => ['Residencies']],
             ['name' => 'University of Alabama School of Medicine', 'loc' => 'Birmingham', 'deg' => ['MD-PhD']],
             ['name' => 'University of South Alabama College of Medicine', 'loc' => 'Mobile', 'deg' => ['MD-PhD']],
         ];

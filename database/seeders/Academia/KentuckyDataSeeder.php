@@ -59,8 +59,8 @@ class KentuckyDataSeeder extends Seeder
         }
 
         $residencies = [
-            ['name' => 'University of Kentucky College of Medicine', 'loc' => 'Lexington', 'deg' => ['MD-DO']],
-            ['name' => 'University of Louisville School of Medicine', 'loc' => 'Louisville', 'deg' => ['MD-DO']],
+            ['name' => 'University of Kentucky College of Medicine', 'loc' => 'Lexington', 'deg' => ['Residencies']],
+            ['name' => 'University of Louisville School of Medicine', 'loc' => 'Louisville', 'deg' => ['Residencies']],
             ['name' => 'University of Kentucky College of Medicine', 'loc' => 'Lexington', 'deg' => ['MD-PhD']],
             ['name' => 'University of Louisville School of Medicine', 'loc' => 'Louisville', 'deg' => ['MD-PhD']],
         ];

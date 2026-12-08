@@ -50,8 +50,8 @@ class NebraskaDataSeeder extends Seeder
         }
 
         $residencies = [
-            ['name' => 'Creighton University School of Medicine (Omaha)', 'loc' => 'Omaha', 'deg' => ['MD-DO']],
-            ['name' => 'Univ of Nebraska Medical Center College of Medicine Psychiatry Residency Program', 'loc' => 'Omaha', 'deg' => ['MD-DO']],
+            ['name' => 'Creighton University School of Medicine (Omaha)', 'loc' => 'Omaha', 'deg' => ['Residencies']],
+            ['name' => 'Univ of Nebraska Medical Center College of Medicine Psychiatry Residency Program', 'loc' => 'Omaha', 'deg' => ['Residencies']],
             ['name' => 'Creighton University School of Medicine', 'loc' => 'Omaha', 'deg' => ['MD-PhD']],
             ['name' => 'University of Nebraska College of Medicine', 'loc' => 'Omaha', 'deg' => ['MD-PhD']],
         ];

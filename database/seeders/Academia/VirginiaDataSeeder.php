@@ -76,13 +76,13 @@ class VirginiaDataSeeder extends Seeder
         }
 
         $residencies = [
-            ['name' => 'University of Virginia Medical Center', 'loc' => 'Charlottesville', 'deg' => ['MD-DO']],
-            ['name' => 'Eastern Virginia Medical School Psychiatry Residency Program', 'loc' => 'Norfolk', 'deg' => ['MD-DO']],
-            ['name' => 'Virginia Commonwealth University Health System', 'loc' => 'Richmond', 'deg' => ['MD-DO']],
-            ['name' => 'Carillion Clinic- Virginia Tech Carillion School of Medicine', 'loc' => 'Roanoke', 'deg' => ['MD-DO']],
-            ['name' => 'Naval Medical Center', 'loc' => 'Portsmouth', 'deg' => ['MD-DO']],
-            ['name' => 'HCA Healthcare LewisGale Medical Center', 'loc' => 'Salem', 'deg' => ['MD-DO']],
-            ['name' => 'Inova Fairfax Medical Campus', 'loc' => 'Falls Church', 'deg' => ['MD-DO']],
+            ['name' => 'University of Virginia Medical Center', 'loc' => 'Charlottesville', 'deg' => ['Residencies']],
+            ['name' => 'Eastern Virginia Medical School Psychiatry Residency Program', 'loc' => 'Norfolk', 'deg' => ['Residencies']],
+            ['name' => 'Virginia Commonwealth University Health System', 'loc' => 'Richmond', 'deg' => ['Residencies']],
+            ['name' => 'Carillion Clinic- Virginia Tech Carillion School of Medicine', 'loc' => 'Roanoke', 'deg' => ['Residencies']],
+            ['name' => 'Naval Medical Center', 'loc' => 'Portsmouth', 'deg' => ['Residencies']],
+            ['name' => 'HCA Healthcare LewisGale Medical Center', 'loc' => 'Salem', 'deg' => ['Residencies']],
+            ['name' => 'Inova Fairfax Medical Campus', 'loc' => 'Falls Church', 'deg' => ['Residencies']],
             ['name' => 'Eastern Virginia Medical School', 'loc' => 'Norfolk', 'deg' => ['MD-PhD']],
             ['name' => 'Virginia Commonwealth University School of Medicine', 'loc' => 'Richmond', 'deg' => ['MD-PhD']],
             ['name' => 'University of Virginia School of Medicine', 'loc' => 'Charlottesville', 'deg' => ['MD-PhD']],

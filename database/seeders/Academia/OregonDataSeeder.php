@@ -52,9 +52,9 @@ class OregonDataSeeder extends Seeder
         }
 
         $residencies = [
-            ['name' => 'Oregon Health & Science University (OHSU Health)', 'loc' => 'Portland', 'deg' => ['MD-DO']],
-            ['name' => 'Samaritan Health Services-Corvallis', 'loc' => 'Corvallis', 'deg' => ['MD-DO']],
-            ['name' => 'Oregon Health & Science University (OHSU Health)/St. Charles Health System', 'loc' => 'Bend', 'deg' => ['MD-DO']],
+            ['name' => 'Oregon Health & Science University (OHSU Health)', 'loc' => 'Portland', 'deg' => ['Residencies']],
+            ['name' => 'Samaritan Health Services-Corvallis', 'loc' => 'Corvallis', 'deg' => ['Residencies']],
+            ['name' => 'Oregon Health & Science University (OHSU Health)/St. Charles Health System', 'loc' => 'Bend', 'deg' => ['Residencies']],
             ['name' => 'Oregon Health Sciences University School of Medicine', 'loc' => 'Portland', 'deg' => ['MD-PhD']],
         ];
 

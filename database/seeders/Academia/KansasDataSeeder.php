@@ -56,8 +56,8 @@ class KansasDataSeeder extends Seeder
         }
 
         $residencies = [
-            ['name' => 'University of Kansas', 'loc' => 'Wichita', 'deg' => ['MD-DO']],
-            ['name' => 'University of Kansas School of Medicine Psychiatry Residency Program', 'loc' => 'Kansas City', 'deg' => ['MD-DO']],
+            ['name' => 'University of Kansas', 'loc' => 'Wichita', 'deg' => ['Residencies']],
+            ['name' => 'University of Kansas School of Medicine Psychiatry Residency Program', 'loc' => 'Kansas City', 'deg' => ['Residencies']],
             ['name' => 'University of Kansas School of Medicine', 'loc' => 'Kansas City', 'deg' => ['MD-PhD']],
         ];
 

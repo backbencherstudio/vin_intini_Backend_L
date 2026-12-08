@@ -1,0 +1,202 @@
+<?php
+
+declare(strict_types=1);
+
+use App\Models\AcademiaMedicalResidency;
+use App\Models\State;
+use App\Models\User;
+use App\Models\UserProfile;
+use Illuminate\Foundation\Testing\RefreshDatabase;
+use Spatie\Permission\Models\Role;
+use Spatie\Permission\PermissionRegistrar;
+
+uses(RefreshDatabase::class);
+
+function makeResidencyActor(string $roleName): User
+{
+    app(PermissionRegistrar::class)->forgetCachedPermissions();
+
+    $role = Role::firstOrCreate([
+        'name' => $roleName,
+        'guard_name' => 'api',
+    ]);
+
+    $user = User::factory()->create([
+        'is_verified' => true,
+    ]);
+    $user->assignRole($role);
+
+    if ($roleName === 'user') {
+        UserProfile::create([
+            'user_id' => $user->id,
+            'country' => 'United States',
+        ]);
+    }
+
+    return $user;
+}
+
+test('migration renames MD-DO to Residencies without touching other categories or duplicating', function (): void {
+    $state = State::create(['name' => 'North Carolina', 'code' => 'NC', 'slug' => 'north-carolina']);
+
+    $legacy = AcademiaMedicalResidency::create([
+        'state_id' => $state->id,
+        'program_name' => 'Wake Forest Psychiatry Residency',
+        'location' => 'Winston-Salem',
+        'degree_types' => ['MD-DO'],
+    ]);
+
+    $mixed = AcademiaMedicalResidency::create([
+        'state_id' => $state->id,
+        'program_name' => 'Mixed Program',
+        'location' => 'Durham',
+        'degree_types' => ['MD-DO', 'Residencies', 'MD'],
+    ]);
+
+    $mdPhd = AcademiaMedicalResidency::create([
+        'state_id' => $state->id,
+        'program_name' => 'UNC MD-PhD Program',
+        'location' => 'Chapel Hill',
+        'degree_types' => ['MD-PhD'],
+    ]);
+
+    $doProgram = AcademiaMedicalResidency::create([
+        'state_id' => $state->id,
+        'program_name' => 'Campbell DO Program',
+        'location' => 'Buies Creek',
+        'degree_types' => ['DO'],
+    ]);
+
+    $migration = require database_path('migrations/2026_12_08_100000_rename_md_do_to_residencies_in_academia_medical_residencies_table.php');
+    $migration->up();
+    // Run twice to confirm idempotency
+    $migration->up();
+
+    expect($legacy->fresh()->degree_types)->toBe(['Residencies']);
+    expect($mixed->fresh()->degree_types)->toBe(['Residencies', 'MD']);
+    expect($mdPhd->fresh()->degree_types)->toBe(['MD-PhD']);
+    expect($doProgram->fresh()->degree_types)->toBe(['DO']);
+});
+
+test('public residencies endpoint supports All, MD-PhD, MD, DO, and Residencies filters including legacy MD-DO fallback', function (): void {
+    $user = makeResidencyActor('user');
+    $state = State::create(['name' => 'North Carolina', 'code' => 'NC', 'slug' => 'north-carolina']);
+
+    AcademiaMedicalResidency::create([
+        'state_id' => $state->id,
+        'program_name' => 'Duke Psychiatry Residency',
+        'location' => 'Durham',
+        'degree_types' => ['Residencies'],
+    ]);
+
+    AcademiaMedicalResidency::create([
+        'state_id' => $state->id,
+        'program_name' => 'Legacy Unmigrated Residency',
+        'location' => 'Asheville',
+        'degree_types' => ['MD-DO'],
+    ]);
+
+    AcademiaMedicalResidency::create([
+        'state_id' => $state->id,
+        'program_name' => 'UNC School of Medicine MD-PhD',
+        'location' => 'Chapel Hill',
+        'degree_types' => ['MD-PhD'],
+    ]);
+
+    AcademiaMedicalResidency::create([
+        'state_id' => $state->id,
+        'program_name' => 'Wake Forest School of Medicine MD',
+        'location' => 'Winston-Salem',
+        'degree_types' => ['MD'],
+    ]);
+
+    AcademiaMedicalResidency::create([
+        'state_id' => $state->id,
+        'program_name' => 'Campbell University SOM DO',
+        'location' => 'Buies Creek',
+        'degree_types' => ['DO'],
+    ]);
+
+    $this->actingAs($user, 'api')
+        ->getJson('/api/states/NC/residencies')
+        ->assertOk()
+        ->assertJsonPath('total', 5);
+
+    $residenciesResponse = $this->actingAs($user, 'api')
+        ->getJson('/api/states/NC/residencies?degree=Residencies')
+        ->assertOk()
+        ->assertJsonPath('total', 2);
+
+    $returnedNames = collect($residenciesResponse->json('data'))->pluck('program_name')->all();
+    expect($returnedNames)->toContain('Duke Psychiatry Residency', 'Legacy Unmigrated Residency');
+
+    $legacyDegrees = collect($residenciesResponse->json('data'))
+        ->firstWhere('program_name', 'Legacy Unmigrated Residency')['degree_types'];
+    expect($legacyDegrees)->toBe(['Residencies']);
+
+    $this->actingAs($user, 'api')
+        ->getJson('/api/states/NC/residencies?degree=MD')
+        ->assertOk()
+        ->assertJsonPath('total', 1)
+        ->assertJsonPath('data.0.program_name', 'Wake Forest School of Medicine MD');
+
+    $this->actingAs($user, 'api')
+        ->getJson('/api/states/NC/residencies?degree=DO')
+        ->assertOk()
+        ->assertJsonPath('total', 1)
+        ->assertJsonPath('data.0.program_name', 'Campbell University SOM DO');
+
+    $this->actingAs($user, 'api')
+        ->getJson('/api/states/NC/residencies?degree=MD-PhD')
+        ->assertOk()
+        ->assertJsonPath('total', 1)
+        ->assertJsonPath('data.0.program_name', 'UNC School of Medicine MD-PhD');
+});
+
+test('admin can filter, create, and update medical programs and residencies with category validation', function (): void {
+    $admin = makeResidencyActor('admin');
+    $state = State::create(['name' => 'North Carolina', 'code' => 'NC', 'slug' => 'north-carolina']);
+
+    // Reject unknown free-text categories
+    $this->actingAs($admin, 'api')
+        ->postJson('/api/admin/academia/residency/create', [
+            'program_name' => 'Invalid Category Program',
+            'state_id' => $state->id,
+            'degree_types' => 'sdfsdf',
+        ])
+        ->assertStatus(422)
+        ->assertJsonValidationErrors(['degree_types']);
+
+    // Create with array of allowed categories (including legacy MD-DO normalization)
+    $createResponse = $this->actingAs($admin, 'api')
+        ->postJson('/api/admin/academia/residency/create', [
+            'program_name' => 'ECU Brody Medical Program',
+            'state_id' => $state->id,
+            'location' => 'Greenville',
+            'degree_types' => ['MD', 'MD-DO'],
+        ])
+        ->assertCreated()
+        ->assertJsonPath('data.degree_types', ['MD', 'Residencies']);
+
+    $id = $createResponse->json('data.id');
+
+    // Update with comma-separated string
+    $this->actingAs($admin, 'api')
+        ->putJson("/api/admin/academia/residency/update/{$id}", [
+            'degree_types' => 'DO, MD-PhD',
+        ])
+        ->assertOk()
+        ->assertJsonPath('data.degree_types', ['DO', 'MD-PhD']);
+
+    // Admin filter by degree
+    $this->actingAs($admin, 'api')
+        ->getJson('/api/admin/academia/residencies?degree=DO')
+        ->assertOk()
+        ->assertJsonPath('pagination.total', 1)
+        ->assertJsonPath('data.0.program_name', 'ECU Brody Medical Program');
+
+    $this->actingAs($admin, 'api')
+        ->getJson('/api/admin/academia/residencies?degree=Residencies')
+        ->assertOk()
+        ->assertJsonPath('pagination.total', 0);
+});

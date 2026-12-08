@@ -70,9 +70,9 @@ class MinnesotaDataSeeder extends Seeder
         }
 
         $residencies = [
-            ['name' => 'University of Minnesota', 'loc' => 'Minneapolis', 'deg' => ['MD-DO']],
-            ['name' => 'Mayo Clinic College of Medicine and Science (Rochester)', 'loc' => 'Rochester', 'deg' => ['MD-DO']],
-            ['name' => 'Hennepin Healthcare/Regions Hospital', 'loc' => 'Minneapolis', 'deg' => ['MD-DO']],
+            ['name' => 'University of Minnesota', 'loc' => 'Minneapolis', 'deg' => ['Residencies']],
+            ['name' => 'Mayo Clinic College of Medicine and Science (Rochester)', 'loc' => 'Rochester', 'deg' => ['Residencies']],
+            ['name' => 'Hennepin Healthcare/Regions Hospital', 'loc' => 'Minneapolis', 'deg' => ['Residencies']],
             ['name' => 'Mayo Medical School', 'loc' => 'Rochester', 'deg' => ['MD-PhD']],
             ['name' => 'University of Minnesota Medical School', 'loc' => 'Minneapolis', 'deg' => ['MD-PhD']],
         ];

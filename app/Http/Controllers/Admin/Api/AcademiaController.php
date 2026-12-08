@@ -9,9 +9,16 @@ use App\Models\AcademiaMedicalResidency;
 use App\Models\AcademiaUniversity;
 use App\Models\State;
 use Illuminate\Http\Request;
+use Illuminate\Validation\ValidationException;
 
 class AcademiaController extends Controller
 {
+    private const ALLOWED_RESIDENCY_DEGREES = [
+        'MD-PhD',
+        'MD',
+        'DO',
+        'Residencies',
+    ];
     public function indexUniversities(Request $request)
     {
         $perPage = (int) $request->input('per_page', 20);
@@ -295,24 +302,47 @@ class AcademiaController extends Controller
             $query->where('state_id', $request->input('state_id'));
         }
 
+        if ($request->filled('degree') && strcasecmp((string) $request->input('degree'), 'All') !== 0) {
+            $degreeFilter = trim((string) $request->input('degree'));
+
+            if (strcasecmp($degreeFilter, 'Residencies') === 0) {
+                $query->where(function ($q): void {
+                    $q->whereJsonContains('degree_types', 'Residencies')
+                        ->orWhereJsonContains('degree_types', 'MD-DO');
+                });
+            } else {
+                $query->whereJsonContains('degree_types', $degreeFilter);
+            }
+        }
+
         $residencies = $query
             ->paginate($perPage)
             ->withQueryString();
 
         $data = collect($residencies->items())
-            ->map(fn ($residency): array => [
-                'id' => $residency->id,
-                'program_name' => $residency->program_name,
-                'location' => $residency->location,
-                'phone' => $residency->phone,
-                'state' => $residency->state?->name,
-                'degree-types' => $residency->degree_types,
-                'map_pin' => [
-                    'latitude' => $residency->latitude,
-                    'longitude' => $residency->longitude,
-                ],
-                'website' => $residency->website,
-            ])
+            ->map(function ($residency): array {
+                $normalizedDegrees = is_array($residency->degree_types)
+                    ? array_values(array_unique(array_map(
+                        static fn ($deg) => is_string($deg) && strcasecmp(trim($deg), 'MD-DO') === 0 ? 'Residencies' : $deg,
+                        $residency->degree_types
+                    )))
+                    : [];
+
+                return [
+                    'id' => $residency->id,
+                    'program_name' => $residency->program_name,
+                    'location' => $residency->location,
+                    'phone' => $residency->phone,
+                    'state' => $residency->state?->name,
+                    'degree-types' => $normalizedDegrees,
+                    'degree_types' => $normalizedDegrees,
+                    'map_pin' => [
+                        'latitude' => $residency->latitude,
+                        'longitude' => $residency->longitude,
+                    ],
+                    'website' => $residency->website,
+                ];
+            })
             ->values();
 
         return response()->json([
@@ -339,23 +369,21 @@ class AcademiaController extends Controller
             'program_name' => 'required|string|max:255',
             'state_id' => 'required|exists:states,id',
             'location' => 'nullable|string|max:255',
-            'latitude' => 'nullable|numeric',
-            'longitude' => 'nullable|numeric',
-            'degree_types' => 'nullable|string',
+            'latitude' => 'nullable|numeric|between:-90,90',
+            'longitude' => 'nullable|numeric|between:-180,180',
+            'degree_types' => 'nullable',
             'website' => 'nullable|string|max:255',
             'phone' => 'nullable|string|max:255',
         ]);
 
-        $degrees = ! empty($validated['degree_types'])
-            ? array_map(trim(...), explode(',', $validated['degree_types']))
-            : [];
+        $degrees = $this->parseAndValidateResidencyDegrees($validated['degree_types'] ?? null);
 
         $residency = AcademiaMedicalResidency::create([
             'program_name' => $validated['program_name'],
             'state_id' => $validated['state_id'],
             'location' => $validated['location'] ?? null,
-            'latitude' => $validated['latitude'] ?? 0,
-            'longitude' => $validated['longitude'] ?? 0,
+            'latitude' => $validated['latitude'] ?? null,
+            'longitude' => $validated['longitude'] ?? null,
             'degree_types' => $degrees,
             'website' => $validated['website'] ?? null,
             'phone' => $validated['phone'] ?? null,
@@ -365,13 +393,14 @@ class AcademiaController extends Controller
 
         return response()->json([
             'success' => true,
-            'message' => 'New Residency Program added successfully.',
+            'message' => 'New Medical Program / Residency added successfully.',
             'data' => [
                 'id' => $residency->id,
                 'program_name' => $residency->program_name,
                 'city' => $residency->location,
                 'state' => $residency->state?->name,
                 'degree_types' => $residency->degree_types,
+                'degree-types' => $residency->degree_types,
                 'phone' => $residency->phone,
                 'map_pin' => [
                     'latitude' => $residency->latitude,
@@ -390,17 +419,15 @@ class AcademiaController extends Controller
             'program_name' => 'sometimes|string|max:255',
             'state_id' => 'sometimes|exists:states,id',
             'location' => 'sometimes|nullable|string|max:255',
-            'latitude' => 'sometimes|nullable|numeric',
-            'longitude' => 'sometimes|nullable|numeric',
-            'degree_types' => 'sometimes|nullable|string',
+            'latitude' => 'sometimes|nullable|numeric|between:-90,90',
+            'longitude' => 'sometimes|nullable|numeric|between:-180,180',
+            'degree_types' => 'sometimes|nullable',
             'website' => 'sometimes|nullable|string|max:255',
             'phone' => 'sometimes|nullable|string|max:255',
         ]);
 
         if (array_key_exists('degree_types', $validated)) {
-            $validated['degree_types'] = ! empty($validated['degree_types'])
-                ? array_map(trim(...), explode(',', $validated['degree_types']))
-                : [];
+            $validated['degree_types'] = $this->parseAndValidateResidencyDegrees($validated['degree_types']);
         }
 
         $residency->update($validated);
@@ -409,13 +436,14 @@ class AcademiaController extends Controller
 
         return response()->json([
             'success' => true,
-            'message' => 'Residency Program updated successfully.',
+            'message' => 'Medical Program / Residency updated successfully.',
             'data' => [
                 'id' => $residency->id,
                 'program_name' => $residency->program_name,
                 'city' => $residency->location,
                 'state' => $residency->state?->name,
                 'degree_types' => $residency->degree_types,
+                'degree-types' => $residency->degree_types,
                 'phone' => $residency->phone,
                 'map_pin' => [
                     'latitude' => $residency->latitude,
@@ -424,6 +452,62 @@ class AcademiaController extends Controller
                 'website' => $residency->website,
             ],
         ]);
+    }
+
+    /**
+     * Normalize and validate degree/program categories for medical programs & residencies.
+     *
+     * @return list<string>
+     */
+    private function parseAndValidateResidencyDegrees(mixed $rawDegrees): array
+    {
+        if ($rawDegrees === null || $rawDegrees === '' || $rawDegrees === []) {
+            return [];
+        }
+
+        if (is_string($rawDegrees)) {
+            $items = explode(',', $rawDegrees);
+        } elseif (is_array($rawDegrees)) {
+            $items = $rawDegrees;
+        } else {
+            throw ValidationException::withMessages([
+                'degree_types' => ['Degree categories must be a list or comma-separated string.'],
+            ]);
+        }
+
+        $canonicalLookup = [];
+        foreach (self::ALLOWED_RESIDENCY_DEGREES as $allowed) {
+            $canonicalLookup[strtolower($allowed)] = $allowed;
+        }
+
+        $normalized = [];
+        foreach ($items as $item) {
+            if (! is_string($item)) {
+                throw ValidationException::withMessages([
+                    'degree_types' => ['Each degree category must be a valid string.'],
+                ]);
+            }
+
+            $trimmed = trim($item);
+            if ($trimmed === '') {
+                continue;
+            }
+
+            if (strcasecmp($trimmed, 'MD-DO') === 0) {
+                $trimmed = 'Residencies';
+            }
+
+            $lower = strtolower($trimmed);
+            if (! isset($canonicalLookup[$lower])) {
+                throw ValidationException::withMessages([
+                    'degree_types' => ['Each degree category must be one of: '.implode(', ', self::ALLOWED_RESIDENCY_DEGREES).'.'],
+                ]);
+            }
+
+            $normalized[] = $canonicalLookup[$lower];
+        }
+
+        return array_values(array_unique($normalized));
     }
 
     public function destroyResidency($id)
