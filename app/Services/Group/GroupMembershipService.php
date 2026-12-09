@@ -134,7 +134,7 @@ class GroupMembershipService
             ->where('invited_user_id', $acceptor->id)
             ->first();
 
-        if (! $invitation || ! $invitation->group) {
+        if (! $invitation || ! $invitation->group || $invitation->group->isSuspended()) {
             return null;
         }
 

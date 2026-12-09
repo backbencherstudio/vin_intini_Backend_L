@@ -9,6 +9,7 @@ use App\Http\Controllers\Admin\Api\BoostPackageAdminController;
 use App\Http\Controllers\Admin\Api\CityAdminController;
 use App\Http\Controllers\Admin\Api\CompanyController;
 use App\Http\Controllers\Admin\Api\ContactUsController;
+use App\Http\Controllers\Admin\Api\GroupManagementController;
 use App\Http\Controllers\Admin\Api\IndustryCategoryController;
 use App\Http\Controllers\Admin\Api\InstitutionReportController;
 use App\Http\Controllers\Admin\Api\IntegrationSettingController;
@@ -92,12 +93,24 @@ Route::prefix('admin')->group(function (): void {
             ->whereIn('section', UserInsightsController::SECTIONS);
         Route::get('leave-request', [UserManagementController::class, 'getDeletedAccountLogs']);
         Route::get('reports', [UserReportController::class, 'index']);
+        Route::get('reports/moderators', [UserReportController::class, 'moderators']);
+        Route::post('reports/bulk', [UserReportController::class, 'bulk']);
+        Route::post('reports/{id}/assign', [UserReportController::class, 'assign'])->whereNumber('id');
         Route::get('reports/{id}', [UserReportController::class, 'show'])->whereNumber('id');
         Route::patch('reports/{id}/status', [UserReportController::class, 'updateStatus'])->whereNumber('id');
         Route::patch('reports/{id}/note', [UserReportController::class, 'updateNote'])->whereNumber('id');
         Route::delete('reports/{id}', [UserReportController::class, 'destroy'])->whereNumber('id');
         Route::get('appeals', [ModerationAppealController::class, 'index']);
         Route::post('appeals/{id}/decide', [ModerationAppealController::class, 'decide'])->whereNumber('id');
+    });
+
+    // Group Management (member-created groups)
+    Route::prefix('groups')->group(function (): void {
+        Route::get('/', [GroupManagementController::class, 'index']);
+        Route::get('{id}', [GroupManagementController::class, 'show'])->whereNumber('id');
+        Route::get('{id}/members', [GroupManagementController::class, 'members'])->whereNumber('id');
+        Route::post('{id}/suspend', [GroupManagementController::class, 'suspend'])->whereNumber('id');
+        Route::post('{id}/restore', [GroupManagementController::class, 'restore'])->whereNumber('id');
     });
 
     // Partners (Pro Industry Companies) Management

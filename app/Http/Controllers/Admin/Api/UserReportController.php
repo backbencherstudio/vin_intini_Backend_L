@@ -7,6 +7,7 @@ namespace App\Http\Controllers\Admin\Api;
 use App\Http\Controllers\Controller;
 use App\Models\IndustryMessage;
 use App\Models\Message;
+use App\Models\User;
 use App\Models\UserBlock;
 use App\Models\UserReport;
 use App\Services\Safety\ReportResolutionService;
@@ -18,6 +19,7 @@ use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\Rule;
+use Illuminate\Validation\ValidationException;
 
 class UserReportController extends Controller
 {
@@ -36,6 +38,7 @@ class UserReportController extends Controller
         $status = strtolower(trim((string) $request->input('status', 'all')));
         $reason = strtolower(trim((string) $request->input('reason', 'all')));
         $reportableType = strtolower(trim((string) $request->input('reportable_type', 'all')));
+        $assigned = strtolower(trim((string) $request->input('assigned', 'all')));
         $perPage = min(max($request->integer('per_page', 20), 1), 100);
 
         $rawTypeCounts = UserReport::query()
@@ -60,6 +63,12 @@ class UserReportController extends Controller
             'resolved_reports' => UserReport::where('status', UserReport::STATUS_RESOLVED)->count(),
             'dismissed_reports' => UserReport::where('status', UserReport::STATUS_DISMISSED)->count(),
             'today_reports' => UserReport::whereDate('created_at', Carbon::today())->count(),
+            'assigned_to_me_open' => UserReport::whereIn('status', UserReport::OPEN_STATUSES)
+                ->where('assigned_to', $request->user()?->id ?? 0)
+                ->count(),
+            'unassigned_open' => UserReport::whereIn('status', UserReport::OPEN_STATUSES)
+                ->whereNull('assigned_to')
+                ->count(),
             'by_type' => $byType,
         ];
 
@@ -68,7 +77,16 @@ class UserReportController extends Controller
                 'reporter' => fn ($q) => $q->withTrashed(),
                 'reportedUser' => fn ($q) => $q->withTrashed(),
                 'reviewer' => fn ($q) => $q->withTrashed(),
+                'assignee' => fn ($q) => $q->withTrashed(),
             ]);
+
+        if ($assigned === 'me') {
+            $query->where('assigned_to', $request->user()?->id ?? 0);
+        } elseif ($assigned === 'unassigned') {
+            $query->whereNull('assigned_to');
+        } elseif (ctype_digit($assigned)) {
+            $query->where('assigned_to', (int) $assigned);
+        }
 
         if ($status === 'open') {
             // The moderation queue: everything awaiting a decision — potentially
@@ -207,6 +225,7 @@ class UserReportController extends Controller
             'reporter' => fn ($q) => $q->withTrashed(),
             'reportedUser' => fn ($q) => $q->withTrashed(),
             'reviewer' => fn ($q) => $q->withTrashed(),
+            'assignee' => fn ($q) => $q->withTrashed(),
             'industryConversation.industry' => fn ($q) => $q->withTrashed(),
         ])->findOrFail($id);
 
@@ -338,6 +357,7 @@ class UserReportController extends Controller
             'reporter' => fn ($q) => $q->withTrashed(),
             'reportedUser' => fn ($q) => $q->withTrashed(),
             'reviewer' => fn ($q) => $q->withTrashed(),
+            'assignee' => fn ($q) => $q->withTrashed(),
         ]);
 
         $totalAgainst = $report->reported_user_id
@@ -429,6 +449,157 @@ class UserReportController extends Controller
     }
 
     /**
+     * Admins a report can be assigned to.
+     */
+    public function moderators(Request $request): JsonResponse
+    {
+        $moderators = User::query()
+            ->whereHas('roles', fn (Builder $q) => $q->where('name', 'admin'))
+            ->orderBy('first_name')
+            ->get(['id', 'first_name', 'last_name', 'email', 'profile_image'])
+            ->map(fn (User $user): array => [
+                'id' => $user->id,
+                'name' => trim(($user->first_name ?? '').' '.($user->last_name ?? '')) ?: (string) $user->email,
+                'email' => $user->email,
+                'profile_image_url' => $user->profile_image_url,
+            ])
+            ->values();
+
+        return response()->json([
+            'success' => true,
+            'message' => 'Moderators retrieved successfully.',
+            'data' => $moderators,
+            'current_moderator_id' => $request->user()?->id,
+        ]);
+    }
+
+    /**
+     * Give one report to a moderator (or take it back with a null assignee).
+     */
+    public function assign(Request $request, int $id): JsonResponse
+    {
+        $validated = $request->validate([
+            'assignee_id' => ['present', 'nullable', 'integer'],
+        ]);
+
+        $report = UserReport::findOrFail($id);
+        $assigneeId = $this->validAssigneeId($validated['assignee_id'] ?? null);
+
+        $report->forceFill([
+            'assigned_to' => $assigneeId,
+            'assigned_at' => $assigneeId !== null ? now() : null,
+        ])->save();
+
+        $this->auditService->log($request->user(), 'admin.report.assigned', [
+            'report_ids' => [$report->id],
+            'assignee_id' => $assigneeId,
+        ], 'info', $request);
+
+        $report->load(['assignee' => fn ($q) => $q->withTrashed()]);
+
+        return response()->json([
+            'success' => true,
+            'message' => $assigneeId !== null ? 'Report assigned.' : 'Report unassigned.',
+            'data' => [
+                'id' => $report->id,
+                'assignee' => $report->assignee ? [
+                    'id' => $report->assignee->id,
+                    'name' => trim(($report->assignee->first_name ?? '').' '.($report->assignee->last_name ?? '')) ?: ($report->assignee->email ?? 'Moderator'),
+                    'profile_image_url' => $report->assignee->profile_image_url,
+                ] : null,
+                'assigned_at' => $report->assigned_at?->toIso8601String(),
+            ],
+        ]);
+    }
+
+    /**
+     * Settle or assign many reports at once. Bulk decisions never remove
+     * content or suspend anyone — those need a look at each item — so only
+     * "resolved, no action" and "dismissed" are offered, and every reporter
+     * is still told the outcome.
+     */
+    public function bulk(Request $request): JsonResponse
+    {
+        $validated = $request->validate([
+            'ids' => ['required', 'array', 'min:1', 'max:100'],
+            'ids.*' => ['integer', 'distinct'],
+            'action' => ['required', 'string', Rule::in(['resolve', 'dismiss', 'assign'])],
+            'assignee_id' => ['required_if:action,assign', 'nullable', 'integer'],
+            'admin_note' => ['nullable', 'string', 'max:2000'],
+        ]);
+
+        $admin = $request->user();
+        $ids = array_map('intval', $validated['ids']);
+        $query = UserReport::query()->whereKey($ids);
+
+        if ($validated['action'] === 'assign') {
+            $assigneeId = $this->validAssigneeId($validated['assignee_id'] ?? null);
+            $updated = (clone $query)->update([
+                'assigned_to' => $assigneeId,
+                'assigned_at' => $assigneeId !== null ? now() : null,
+                'updated_at' => now(),
+            ]);
+
+            $this->auditService->log($admin, 'admin.report.assigned', [
+                'report_ids' => $ids,
+                'assignee_id' => $assigneeId,
+            ], 'info', $request);
+
+            return response()->json([
+                'success' => true,
+                'message' => $updated.' '.($updated === 1 ? 'report' : 'reports').($assigneeId !== null ? ' assigned.' : ' unassigned.'),
+                'updated' => $updated,
+                'skipped' => count($ids) - $updated,
+            ]);
+        }
+
+        $status = $validated['action'] === 'dismiss' ? UserReport::STATUS_DISMISSED : UserReport::STATUS_RESOLVED;
+        $closed = $this->reportResolution->close($query, $status, UserReport::ACTION_NONE, $admin, $validated['admin_note'] ?? null);
+
+        $this->auditService->log($admin, 'admin.report.bulk_decided', [
+            'report_ids' => $ids,
+            'to_status' => $status,
+            'closed' => $closed,
+            'note' => $validated['admin_note'] ?? null,
+        ], 'info', $request);
+
+        $skipped = count($ids) - $closed;
+        $message = $closed.' '.($closed === 1 ? 'report' : 'reports').' '.($status === UserReport::STATUS_DISMISSED ? 'dismissed' : 'resolved').'.';
+        if ($skipped > 0) {
+            $message .= " {$skipped} already decided ".($skipped === 1 ? 'report was' : 'reports were').' left unchanged.';
+        }
+
+        return response()->json([
+            'success' => true,
+            'message' => $message,
+            'updated' => $closed,
+            'skipped' => $skipped,
+        ]);
+    }
+
+    /**
+     * Only admins can own a report; anything else is a validation error.
+     */
+    private function validAssigneeId(mixed $assigneeId): ?int
+    {
+        if ($assigneeId === null || $assigneeId === '') {
+            return null;
+        }
+
+        $isAdmin = User::whereKey((int) $assigneeId)
+            ->whereHas('roles', fn (Builder $q) => $q->where('name', 'admin'))
+            ->exists();
+
+        if (! $isAdmin) {
+            throw ValidationException::withMessages([
+                'assignee_id' => 'Reports can only be assigned to an administrator.',
+            ]);
+        }
+
+        return (int) $assigneeId;
+    }
+
+    /**
      * Other reports about the same item that are still waiting for a decision.
      *
      * @return Builder<UserReport>
@@ -510,6 +681,12 @@ class UserReportController extends Controller
                 'id' => $reviewer->id,
                 'name' => trim(($reviewer->first_name ?? '').' '.($reviewer->last_name ?? '')),
             ] : null,
+            'assignee' => $report->assignee ? [
+                'id' => $report->assignee->id,
+                'name' => trim(($report->assignee->first_name ?? '').' '.($report->assignee->last_name ?? '')) ?: ($report->assignee->email ?? 'Moderator'),
+                'profile_image_url' => $report->assignee->profile_image_url,
+            ] : null,
+            'assigned_at' => $report->assigned_at?->toIso8601String(),
             'reviewed_at' => $report->reviewed_at?->toIso8601String(),
             'reviewed_at_formatted' => $report->reviewed_at?->format('M d, Y h:i A'),
             'created_at' => $report->created_at?->toIso8601String(),

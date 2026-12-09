@@ -126,6 +126,13 @@ class TimelineController extends Controller
 
         $group = Group::findByIdentifierOrFail($groupId);
 
+        if (! $group->isAvailableTo($user)) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Group not found',
+            ], 404);
+        }
+
         $membership = GroupUser::where('group_id', $group->id)
             ->where('user_id', $user->id)
             ->first();

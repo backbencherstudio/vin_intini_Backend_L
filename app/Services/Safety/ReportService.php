@@ -11,6 +11,8 @@ use App\Events\UserBlockUpdated;
 use App\Models\Comment;
 use App\Models\Connection;
 use App\Models\Conversation;
+use App\Models\Group;
+use App\Models\GroupUser;
 use App\Models\Industry;
 use App\Models\IndustryConversation;
 use App\Models\IndustryJobPost;
@@ -45,6 +47,7 @@ class ReportService
         protected IndustryProductService $productService,
         protected PostModerationService $postModeration,
         protected AccountModerationService $accountModeration,
+        protected GroupModerationService $groupModeration,
     ) {}
 
     /**
@@ -287,6 +290,10 @@ class ReportService
                 ? Reply::with(['user' => fn ($q) => $q->withTrashed(), 'comment'])->find($numericId)
                 : null,
 
+            UserReport::TYPE_GROUP => Group::with(['creator' => fn ($q) => $q->withTrashed()])
+                ->byIdentifier($isNumeric ? (int) $numericId : $strId)
+                ->first(),
+
             default => null,
         };
     }
@@ -309,9 +316,35 @@ class ReportService
                 || in_array($target->status, Publication::LIVE_STATUSES, true),
             $target instanceof Industry => (int) $target->created_by === (int) $reporter->id
                 || $target->status !== 'paused',
+            $target instanceof Group => $this->canSeeGroup($reporter, $target),
             // Users and messages: existence and participation are checked elsewhere.
             default => true,
         };
+    }
+
+    /**
+     * Same rule as the group page: suspended groups are gone, private groups
+     * are members-only, and banned members no longer see the group.
+     */
+    private function canSeeGroup(User $reporter, Group $group): bool
+    {
+        if ((int) $group->creator_id === (int) $reporter->id) {
+            return true;
+        }
+
+        if (! $group->isAvailableTo($reporter)) {
+            return false;
+        }
+
+        $membershipStatus = GroupUser::where('group_id', $group->id)
+            ->where('user_id', $reporter->id)
+            ->value('status');
+
+        if ($membershipStatus === 'banned') {
+            return false;
+        }
+
+        return $group->type === 'public' || $membershipStatus !== null;
     }
 
     private function canSeePostId(User $reporter, int $postId): bool
@@ -442,6 +475,14 @@ class ReportService
         if (! empty($groupedIds[UserReport::TYPE_REPLY])) {
             $loaded[UserReport::TYPE_REPLY] = Reply::with(['user' => fn ($q) => $q->withTrashed(), 'comment'])
                 ->whereIn('id', array_unique($groupedIds[UserReport::TYPE_REPLY]))
+                ->get()
+                ->keyBy('id');
+        }
+
+        if (! empty($groupedIds[UserReport::TYPE_GROUP])) {
+            $loaded[UserReport::TYPE_GROUP] = Group::with(['creator' => fn ($q) => $q->withTrashed()])
+                ->withCount(['members' => fn ($q) => $q->where('group_users.status', 'active')])
+                ->whereIn('id', array_unique($groupedIds[UserReport::TYPE_GROUP]))
                 ->get()
                 ->keyBy('id');
         }
@@ -643,6 +684,23 @@ class ReportService
                     ];
                 })(),
 
+            $type === UserReport::TYPE_GROUP && $model instanceof Group => [
+                'type' => UserReport::TYPE_GROUP,
+                'type_label' => UserReport::REPORTABLE_LABELS[UserReport::TYPE_GROUP],
+                'id' => $model->id,
+                'exists' => true,
+                'is_removed' => $model->isSuspended(),
+                'title' => $model->name ?: "Group #{$model->id}",
+                'subtitle' => trim(implode(' · ', array_filter([
+                    ucfirst((string) $model->type).' group',
+                    isset($model->members_count) ? $model->members_count.' '.Str::plural('member', (int) $model->members_count) : null,
+                ]))),
+                'excerpt' => Str::limit(trim(strip_tags((string) $model->description)), 180),
+                'image_url' => $model->logo_url,
+                'status' => $model->isSuspended() ? 'suspended' : 'active',
+                'public_url' => '/mu/my-network/group/'.($model->slug ?: $model->id),
+            ],
+
             default => [
                 'type' => $type,
                 'type_label' => UserReport::REPORTABLE_LABELS[$type] ?? ucfirst($type),
@@ -771,6 +829,9 @@ class ReportService
                     new ContentModeratedNotification('company', 'company page', $target->name, ContentModeratedNotification::ACTION_PAUSED, $cleanReason),
                 );
             }
+        } elseif ($type === UserReport::TYPE_GROUP && $target instanceof Group) {
+            // Suspended, not deleted: the creator is notified and it can be restored.
+            $this->groupModeration->suspend($target, $admin, $cleanReason, ['report_id' => $report->id]);
         } elseif ($type === UserReport::TYPE_MESSAGE && $target instanceof Message) {
             if (! $target->trashed()) {
                 $target->delete();
@@ -849,6 +910,7 @@ class ReportService
                 : ($target->sender_id ? (int) $target->sender_id : null),
             $type === UserReport::TYPE_COMMENT && $target instanceof Comment => $target->user_id ? (int) $target->user_id : null,
             $type === UserReport::TYPE_REPLY && $target instanceof Reply => $target->user_id ? (int) $target->user_id : null,
+            $type === UserReport::TYPE_GROUP && $target instanceof Group => $target->creator_id ? (int) $target->creator_id : null,
             default => null,
         };
     }

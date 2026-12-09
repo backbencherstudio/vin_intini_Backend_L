@@ -7,6 +7,7 @@ use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\BelongsToMany;
+use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
 
@@ -55,7 +56,58 @@ class Group extends Model
         'industry' => 'array',
         'allow_member_invites' => 'boolean',
         'require_post_approval' => 'boolean',
+        'suspended_at' => 'datetime',
     ];
+
+    /** Moderator-facing field; members only ever see the reason. */
+    protected $hidden = [
+        'suspended_by',
+    ];
+
+    /**
+     * Suspended by Trust & Safety: hidden from everyone except its creator.
+     */
+    public function isSuspended(): bool
+    {
+        return $this->suspended_at !== null;
+    }
+
+    /**
+     * Groups members can find, join, post in and read.
+     */
+    public function scopeNotSuspended(Builder $query): Builder
+    {
+        return $query->whereNull($this->qualifyColumn('suspended_at'));
+    }
+
+    /**
+     * Whether the group exists for this member: suspended groups are only
+     * visible to their creator, so they can read why.
+     */
+    public function isAvailableTo(?User $user): bool
+    {
+        return ! $this->isSuspended()
+            || ($user instanceof User && (int) $this->creator_id === (int) $user->id);
+    }
+
+    public function suspendedBy(): BelongsTo
+    {
+        return $this->belongsTo(User::class, 'suspended_by');
+    }
+
+    public function posts(): BelongsToMany
+    {
+        return $this->belongsToMany(Post::class, 'post_groups');
+    }
+
+    /**
+     * Trust & Safety reports filed against this group.
+     */
+    public function reports(): HasMany
+    {
+        return $this->hasMany(UserReport::class, 'reportable_id')
+            ->where('reportable_type', UserReport::TYPE_GROUP);
+    }
 
     public function members(): BelongsToMany
     {

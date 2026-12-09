@@ -13,6 +13,7 @@ use App\Notifications\GroupInvitationNotification;
 use App\Services\Group\GroupMembershipService;
 use App\Services\Media\OptimizedImageUploadService;
 use App\Services\Media\ProfileImageService;
+use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Storage;
@@ -31,6 +32,7 @@ class GroupController extends Controller
         $limit = max(1, min((int) $request->integer('limit', 10), 50));
 
         $groups = Group::query()
+            ->notSuspended()
             ->where('type', 'public')
             ->where('discoverability', 'listed')
             ->whereDoesntHave('members', function ($query) use ($user): void {
@@ -156,11 +158,13 @@ class GroupController extends Controller
             ->byIdentifier($id)
             ->first();
 
-        if (! $group) {
+        $user = $request->user();
+
+        // Suspended groups are gone for everyone except the creator, who sees why.
+        if (! $group || ! $group->isAvailableTo($user)) {
             return response()->json(['status' => 'error', 'message' => 'Group not found'], 404);
         }
 
-        $user = $request->user();
         $isMember = false;
         $notificationStatus = null;
         $mutualMembers = [];
@@ -253,6 +257,7 @@ class GroupController extends Controller
                 'notification_status' => $notificationStatus,
                 'mutual_members_count' => $mutualMembersCount,
                 'mutual_members' => $mutualMembers,
+                'moderation' => $this->moderationState($group),
             ],
         ], 200);
     }
@@ -271,6 +276,10 @@ class GroupController extends Controller
         }
 
         $currentUser = $request->user();
+
+        if ($group->isSuspended()) {
+            return $this->suspendedResponse();
+        }
 
         if (! $this->canInviteToGroup($group, $currentUser->id)) {
             return response()->json([
@@ -346,6 +355,10 @@ class GroupController extends Controller
                 'status' => 'error',
                 'message' => 'Group not found',
             ], 404);
+        }
+
+        if ($group->isSuspended()) {
+            return $this->suspendedResponse();
         }
 
         if (! $this->membershipService->canInviteToGroup($group, $request->user()->id)) {
@@ -427,6 +440,10 @@ class GroupController extends Controller
             ], 403);
         }
 
+        if ($group->isSuspended()) {
+            return $this->lockedWhileSuspendedResponse();
+        }
+
         $input = $request->all();
         if (isset($input['industry']) && is_string($input['industry']) && ! empty($input['industry'])) {
             $input['industry'] = array_map(trim(...), explode(',', $input['industry']));
@@ -501,6 +518,10 @@ class GroupController extends Controller
                 'status' => 'error',
                 'message' => 'Unauthorized! You can only edit your own groups.',
             ], 403);
+        }
+
+        if ($group->isSuspended()) {
+            return $this->lockedWhileSuspendedResponse();
         }
 
         $updateData = [];
@@ -616,6 +637,7 @@ class GroupController extends Controller
 
         $baseQuery = $user->groups()
             ->wherePivot('status', 'active')
+            ->whereNull('groups.suspended_at')
             ->whereHas('creator', fn ($q) => $q->whereNull('deleted_at'))
             ->where('groups.creator_id', '!=', $user->id);
 
@@ -693,6 +715,11 @@ class GroupController extends Controller
         }
 
         $group = Group::findByIdentifierOrFail($targetGroupId);
+
+        if ($group->isSuspended()) {
+            return response()->json(['status' => 'error', 'message' => 'Group not found'], 404);
+        }
+
         $user = $request->user() ?? auth()->user();
         $userId = auth()->id();
 
@@ -834,6 +861,7 @@ class GroupController extends Controller
             ->where('invited_user_id', $request->user()->id)
             ->whereHas('inviter', fn ($q) => $q->whereNull('deleted_at'))
             ->whereHas('group.creator', fn ($q) => $q->whereNull('deleted_at'))
+            ->whereHas('group', fn ($q) => $q->whereNull('groups.suspended_at'))
             ->with([
                 'group' => function ($query): void {
                     $query->select('id', 'name', 'type', 'logo', 'creator_id', 'description')
@@ -938,6 +966,40 @@ class GroupController extends Controller
         ], 200);
     }
 
+    /**
+     * What the creator of a suspended group is told on the group page.
+     *
+     * @return array{is_suspended: bool, suspension_reason: string|null, suspended_at: string|null}
+     */
+    private function moderationState(Group $group): array
+    {
+        return [
+            'is_suspended' => $group->isSuspended(),
+            'suspension_reason' => $group->isSuspended() ? $group->suspension_reason : null,
+            'suspended_at' => $group->suspended_at?->toIso8601String(),
+        ];
+    }
+
+    private function suspendedResponse(): JsonResponse
+    {
+        return response()->json([
+            'status' => 'error',
+            'message' => 'This group is suspended. Invitations are unavailable until it is restored.',
+        ], 403);
+    }
+
+    /**
+     * A suspended group is frozen as it was when Trust & Safety reviewed it:
+     * its admins cannot edit it, change its images or moderate members.
+     */
+    private function lockedWhileSuspendedResponse(): JsonResponse
+    {
+        return response()->json([
+            'status' => 'error',
+            'message' => 'This group is suspended and cannot be changed until it is restored. Please contact support if you believe this is a mistake.',
+        ], 403);
+    }
+
     private function cursorPaginationMeta($paginator, int $total): array
     {
         return [
@@ -1038,6 +1100,10 @@ class GroupController extends Controller
             return response()->json(['status' => 'error', 'message' => 'Unauthorized! Only admins can ban users.'], 403);
         }
 
+        if ($group->isSuspended()) {
+            return $this->lockedWhileSuspendedResponse();
+        }
+
         if ($userId == $currentUser->id || $userId == $group->creator_id) {
             return response()->json(['status' => 'error', 'message' => 'Invalid action.'], 422);
         }
@@ -1071,6 +1137,7 @@ class GroupController extends Controller
         $user = auth('api')->user();
 
         $groups = Group::query()
+            ->notSuspended()
             ->where(function ($query) use ($user): void {
 
                 $query->where('creator_id', $user->id)

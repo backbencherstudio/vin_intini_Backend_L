@@ -53,6 +53,8 @@ class UserReport extends Model
 
     public const TYPE_REPLY = 'reply';
 
+    public const TYPE_GROUP = 'group';
+
     public const REPORTABLE_TYPES = [
         self::TYPE_USER,
         self::TYPE_POST,
@@ -64,6 +66,7 @@ class UserReport extends Model
         self::TYPE_INDUSTRY_MESSAGE,
         self::TYPE_COMMENT,
         self::TYPE_REPLY,
+        self::TYPE_GROUP,
     ];
 
     public const REPORTABLE_LABELS = [
@@ -77,6 +80,7 @@ class UserReport extends Model
         self::TYPE_INDUSTRY_MESSAGE => 'Company Message',
         self::TYPE_COMMENT => 'Comment',
         self::TYPE_REPLY => 'Reply',
+        self::TYPE_GROUP => 'Group',
     ];
 
     public const ACTION_NONE = 'none';
@@ -139,6 +143,8 @@ class UserReport extends Model
         'admin_note',
         'reviewed_by',
         'reviewed_at',
+        'assigned_to',
+        'assigned_at',
     ];
 
     protected function casts(): array
@@ -151,6 +157,8 @@ class UserReport extends Model
             'industry_conversation_id' => 'integer',
             'reviewed_by' => 'integer',
             'reviewed_at' => 'datetime',
+            'assigned_to' => 'integer',
+            'assigned_at' => 'datetime',
         ];
     }
 
@@ -167,6 +175,11 @@ class UserReport extends Model
     public function reviewer(): BelongsTo
     {
         return $this->belongsTo(User::class, 'reviewed_by');
+    }
+
+    public function assignee(): BelongsTo
+    {
+        return $this->belongsTo(User::class, 'assigned_to');
     }
 
     public function conversation(): BelongsTo
