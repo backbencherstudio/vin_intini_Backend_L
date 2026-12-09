@@ -100,6 +100,7 @@ Route::prefix('admin')->group(function (): void {
     // Partners (Pro Industry Companies) Management
     Route::prefix('partners')->group(function (): void {
         Route::get('/', [PartnerManagementController::class, 'index']);
+        Route::get('{id}', [PartnerManagementController::class, 'show']);
         Route::post('{id}/toggle-pause', [PartnerManagementController::class, 'togglePause']);
     });
 

@@ -173,6 +173,93 @@ class UserReportModerationTest extends TestCase
         $this->assertDatabaseMissing('user_reports', ['id' => $report->id]);
     }
 
+    public function test_open_queue_lists_undecided_reports_oldest_first(): void
+    {
+        $reporter = User::factory()->create();
+        $reported = User::factory()->create();
+        $make = fn (string $status) => UserReport::create([
+            'reporter_id' => $reporter->id,
+            'reported_user_id' => $reported->id,
+            'reason' => 'spam',
+            'status' => $status,
+        ]);
+        $first = $make(UserReport::STATUS_PENDING);
+        $make(UserReport::STATUS_RESOLVED);
+        $second = $make(UserReport::STATUS_REVIEWED);
+        $make(UserReport::STATUS_DISMISSED);
+
+        $this->actingAs($this->admin, 'api')
+            ->getJson('/api/admin/user-manage/reports?status=open')
+            ->assertOk()
+            ->assertJsonPath('pagination.total', 2)
+            ->assertJsonPath('summary.open_reports', 2)
+            ->assertJsonPath('data.0.id', $first->id)
+            ->assertJsonPath('data.1.id', $second->id);
+    }
+
+    public function test_removing_content_also_closes_other_open_reports_on_the_same_item(): void
+    {
+        $owner = User::factory()->create();
+        $company = Industry::create(['name' => 'Shady Co', 'slug' => 'shady-co', 'created_by' => $owner->id, 'status' => 'active']);
+        $report = fn (string $status) => UserReport::create([
+            'reporter_id' => User::factory()->create()->id,
+            'reported_user_id' => $owner->id,
+            'reportable_type' => UserReport::TYPE_INDUSTRY,
+            'reportable_id' => $company->id,
+            'reason' => 'scam',
+            'status' => $status,
+        ]);
+        $decided = $report(UserReport::STATUS_PENDING);
+        $sibling = $report(UserReport::STATUS_REVIEWED);
+        $alreadyDismissed = $report(UserReport::STATUS_DISMISSED);
+
+        $this->actingAs($this->admin, 'api')
+            ->getJson("/api/admin/user-manage/reports/{$decided->id}")
+            ->assertOk()
+            ->assertJsonPath('data.open_related_reports', 1);
+
+        $this->actingAs($this->admin, 'api')
+            ->patchJson("/api/admin/user-manage/reports/{$decided->id}/status", [
+                'status' => 'resolved',
+                'moderation_action' => 'remove_content',
+            ])
+            ->assertOk()
+            ->assertJsonPath('related_resolved', 1);
+
+        $this->assertSame('paused', $company->fresh()->status);
+        $this->assertDatabaseHas('user_reports', [
+            'id' => $sibling->id,
+            'status' => UserReport::STATUS_RESOLVED,
+            'moderation_action' => 'remove_content',
+            'reviewed_by' => $this->admin->id,
+        ]);
+        $this->assertSame(UserReport::STATUS_DISMISSED, $alreadyDismissed->fresh()->status);
+    }
+
+    public function test_dismissing_a_report_leaves_other_reports_on_the_item_open(): void
+    {
+        $owner = User::factory()->create();
+        $company = Industry::create(['name' => 'Fine Co', 'slug' => 'fine-co', 'created_by' => $owner->id, 'status' => 'active']);
+        $make = fn () => UserReport::create([
+            'reporter_id' => User::factory()->create()->id,
+            'reported_user_id' => $owner->id,
+            'reportable_type' => UserReport::TYPE_INDUSTRY,
+            'reportable_id' => $company->id,
+            'reason' => 'other',
+            'status' => UserReport::STATUS_PENDING,
+        ]);
+        $dismissed = $make();
+        $other = $make();
+
+        $this->actingAs($this->admin, 'api')
+            ->patchJson("/api/admin/user-manage/reports/{$dismissed->id}/status", ['status' => 'dismissed'])
+            ->assertOk()
+            ->assertJsonPath('related_resolved', 0);
+
+        $this->assertSame(UserReport::STATUS_PENDING, $other->fresh()->status);
+        $this->assertSame('active', $company->fresh()->status);
+    }
+
     public function test_admin_cannot_suspend_another_admin_via_report_resolution(): void
     {
         $reporter = User::factory()->create();

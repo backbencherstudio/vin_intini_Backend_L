@@ -47,6 +47,7 @@ class UserReportController extends Controller
 
         $summary = [
             'total_reports' => UserReport::count(),
+            'open_reports' => UserReport::whereIn('status', UserReport::OPEN_STATUSES)->count(),
             'pending_reports' => UserReport::where('status', UserReport::STATUS_PENDING)->count(),
             'reviewed_reports' => UserReport::where('status', UserReport::STATUS_REVIEWED)->count(),
             'resolved_reports' => UserReport::where('status', UserReport::STATUS_RESOLVED)->count(),
@@ -60,11 +61,17 @@ class UserReportController extends Controller
                 'reporter' => fn ($q) => $q->withTrashed(),
                 'reportedUser' => fn ($q) => $q->withTrashed(),
                 'reviewer' => fn ($q) => $q->withTrashed(),
-            ])
-            ->latest('id');
+            ]);
 
-        if ($status !== 'all' && in_array($status, UserReport::STATUSES, true)) {
-            $query->where('status', $status);
+        if ($status === 'open') {
+            // The moderation queue: everything awaiting a decision, oldest first.
+            $query->whereIn('status', UserReport::OPEN_STATUSES)->oldest('id');
+        } else {
+            $query->latest('id');
+
+            if ($status !== 'all' && in_array($status, UserReport::STATUSES, true)) {
+                $query->where('status', $status);
+            }
         }
 
         if ($reason !== 'all' && array_key_exists($reason, UserReport::REASON_LABELS)) {
@@ -216,6 +223,7 @@ class UserReportController extends Controller
             $isBlocked,
             $previews[$report->id] ?? null,
         );
+        $payload['open_related_reports'] = $this->openRelatedReports($report)->count();
         $payload['recent_messages'] = $this->loadConversationContext($report);
         $payload['context_source'] = $report->industry_conversation_id
             ? 'industry_conversation'
@@ -278,6 +286,19 @@ class UserReportController extends Controller
         }
 
         $report->save();
+
+        // Once the content is gone, the other open reports about it are settled by the same decision.
+        $relatedResolved = 0;
+        if (in_array($action, [UserReport::ACTION_REMOVE_CONTENT, UserReport::ACTION_REMOVE_AND_SUSPEND], true)) {
+            $relatedResolved = $this->openRelatedReports($report)->update([
+                'status' => UserReport::STATUS_RESOLVED,
+                'moderation_action' => $action,
+                'reviewed_by' => $request->user()?->id,
+                'reviewed_at' => now(),
+                'updated_at' => now(),
+            ]);
+        }
+
         $report->load([
             'reporter' => fn ($q) => $q->withTrashed(),
             'reportedUser' => fn ($q) => $q->withTrashed(),
@@ -307,9 +328,14 @@ class UserReportController extends Controller
             default => 'Report status updated successfully.',
         };
 
+        if ($relatedResolved > 0) {
+            $responseMessage .= " {$relatedResolved} other open report".($relatedResolved === 1 ? ' on this item was' : 's on this item were').' closed too.';
+        }
+
         return response()->json([
             'success' => true,
             'message' => $responseMessage,
+            'related_resolved' => $relatedResolved,
             'data' => $this->serializeReport(
                 $report,
                 1,
@@ -357,6 +383,23 @@ class UserReportController extends Controller
             'success' => true,
             'message' => 'Report record deleted successfully.',
         ]);
+    }
+
+    /**
+     * Other reports about the same item that are still waiting for a decision.
+     *
+     * @return Builder<UserReport>
+     */
+    private function openRelatedReports(UserReport $report): Builder
+    {
+        $type = $report->reportable_type ?: UserReport::TYPE_USER;
+        $targetId = (int) ($report->reportable_id ?? $report->reported_user_id ?? 0);
+
+        return UserReport::query()
+            ->whereKeyNot($report->id)
+            ->where('reportable_type', $type)
+            ->where('reportable_id', $targetId > 0 ? $targetId : -1)
+            ->whereIn('status', UserReport::OPEN_STATUSES);
     }
 
     private function applyUserSearch(Builder $query, string $escaped): void

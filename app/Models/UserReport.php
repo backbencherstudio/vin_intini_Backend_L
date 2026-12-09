@@ -24,6 +24,12 @@ class UserReport extends Model
         self::STATUS_DISMISSED,
     ];
 
+    /** Statuses of reports still waiting for a moderator decision. */
+    public const OPEN_STATUSES = [
+        self::STATUS_PENDING,
+        self::STATUS_REVIEWED,
+    ];
+
     public const TYPE_USER = 'user';
 
     public const TYPE_POST = 'post';

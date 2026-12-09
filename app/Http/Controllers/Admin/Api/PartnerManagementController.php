@@ -4,6 +4,11 @@ namespace App\Http\Controllers\Admin\Api;
 
 use App\Http\Controllers\Controller;
 use App\Models\Industry;
+use App\Models\IndustryFollow;
+use App\Models\IndustryJobPost;
+use App\Models\IndustryProduct;
+use App\Models\Publication;
+use App\Models\UserReport;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -89,6 +94,36 @@ class PartnerManagementController extends Controller
                 'has_more_pages' => $paginated->hasMorePages(),
             ],
         ], 200);
+    }
+
+    /**
+     * Full company profile for admin review (e.g. when it has been reported),
+     * including deleted companies and content / moderation totals.
+     */
+    public function show(int|string $id): JsonResponse
+    {
+        $industry = $this->findIndustry($id, ['creator.profile.state']);
+
+        return response()->json([
+            'success' => true,
+            'message' => 'Partner industry retrieved successfully.',
+            'data' => [
+                ...$this->formatPartnerRow($industry, 1),
+                'address' => $industry->address,
+                'cover_image_url' => $this->formatLogoUrl($industry->cover_image),
+                'is_deleted' => $industry->trashed(),
+                'deleted_at' => $industry->deleted_at?->toIso8601String(),
+                'counts' => [
+                    'jobs' => IndustryJobPost::where('industry_id', $industry->id)->count(),
+                    'products' => IndustryProduct::withTrashed()->where('industry_id', $industry->id)->count(),
+                    'publications' => Publication::withTrashed()->where('industry_id', $industry->id)->count(),
+                    'followers' => IndustryFollow::where('industry_id', $industry->id)->count(),
+                    'reports' => UserReport::where('reportable_type', UserReport::TYPE_INDUSTRY)
+                        ->where('reportable_id', $industry->id)
+                        ->count(),
+                ],
+            ],
+        ]);
     }
 
     /**

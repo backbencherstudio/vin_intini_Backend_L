@@ -5,6 +5,7 @@ namespace Tests\Feature\Api\Admin;
 use App\Models\Industry;
 use App\Models\User;
 use App\Models\UserProfile;
+use App\Models\UserReport;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Storage;
 use Spatie\Permission\Models\Role;
@@ -111,6 +112,43 @@ class PartnerManagementTest extends TestCase
         $response->assertJsonPath('data.0.owner.full_name', 'Rachel White');
         $response->assertJsonPath('data.0.status', 'active');
         $response->assertJsonPath('data.0.is_paused', false);
+    }
+
+    public function test_admin_can_view_a_company_including_deleted_ones(): void
+    {
+        $owner = User::factory()->create(['first_name' => 'Rachel', 'last_name' => 'White']);
+        $reporter = User::factory()->create();
+        $industry = Industry::create([
+            'name' => 'Reported Labs',
+            'slug' => 'reported-labs',
+            'industry' => 'Biotechnology',
+            'address' => '1 Lab Street',
+            'status' => 'active',
+            'created_by' => $owner->id,
+        ]);
+        UserReport::create([
+            'reporter_id' => $reporter->id,
+            'reported_user_id' => $owner->id,
+            'reportable_type' => UserReport::TYPE_INDUSTRY,
+            'reportable_id' => $industry->id,
+            'reason' => 'scam',
+            'status' => UserReport::STATUS_PENDING,
+        ]);
+        $industry->delete();
+
+        $this->actingAs($this->admin, 'api')
+            ->getJson("/api/admin/partners/{$industry->id}")
+            ->assertOk()
+            ->assertJsonPath('data.name', 'Reported Labs')
+            ->assertJsonPath('data.address', '1 Lab Street')
+            ->assertJsonPath('data.is_deleted', true)
+            ->assertJsonPath('data.owner.id', $owner->id)
+            ->assertJsonPath('data.counts.reports', 1)
+            ->assertJsonPath('data.counts.jobs', 0);
+
+        $this->actingAs($this->admin, 'api')
+            ->getJson('/api/admin/partners/999999')
+            ->assertNotFound();
     }
 
     public function test_admin_can_filter_partners_by_status_and_industry_type(): void
