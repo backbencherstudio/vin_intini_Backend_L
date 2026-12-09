@@ -4,22 +4,41 @@ namespace App\Http\Controllers\Admin\Api;
 
 use App\Enums\PlanType;
 use App\Http\Controllers\Controller;
+use App\Models\AdCampaign;
 use App\Models\Comment;
 use App\Models\Connection;
+use App\Models\Conversation;
 use App\Models\DeletedAccountLog;
 use App\Models\Education;
 use App\Models\Experience;
+use App\Models\FcmToken;
+use App\Models\GroupUser;
+use App\Models\IndustryFollow;
+use App\Models\IndustryJobApplication;
+use App\Models\IndustryJobPost;
+use App\Models\IndustryProduct;
 use App\Models\LoginActivity;
+use App\Models\Message;
 use App\Models\Post;
+use App\Models\PostLike;
 use App\Models\PostMedia;
+use App\Models\Publication;
+use App\Models\Reply;
 use App\Models\Scopes\VisiblePostScope;
+use App\Models\SecurityAuditLog;
 use App\Models\Skill;
+use App\Models\SocialAccount;
+use App\Models\Subscription;
+use App\Models\Transaction;
 use App\Models\User;
+use App\Models\UserBlock;
+use App\Models\UserFollow;
+use App\Models\UserJobPreference;
+use App\Models\UserReport;
 use Carbon\Carbon;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
-use Illuminate\Support\Str;
 
 class UserManagementController extends Controller
 {
@@ -178,10 +197,23 @@ class UserManagementController extends Controller
             ->get();
 
         $recentComments = $user->comments()
-            ->with('post')
+            ->with(['post' => fn ($q) => $q->withoutGlobalScope(VisiblePostScope::class)])
             ->latest('id')
             ->take(10)
             ->get();
+
+        $lastLogin = LoginActivity::where('user_id', $user->id)->latest('login_at')->first();
+        $activeSessions = LoginActivity::where('user_id', $user->id)->where('is_active', true)->count();
+
+        $moderationData = [
+            'reports_against' => UserReport::where('reported_user_id', $user->id)->count(),
+            'open_reports_against' => UserReport::where('reported_user_id', $user->id)
+                ->whereIn('status', [UserReport::STATUS_PENDING, UserReport::STATUS_REVIEWED])
+                ->count(),
+            'hidden_posts' => $user->posts()->withoutGlobalScope(VisiblePostScope::class)->whereNotNull('hidden_at')->count(),
+        ];
+
+        $insights = $this->buildInsightsSummary($user);
 
         $authorName = trim(($user->first_name ?? '').' '.($user->last_name ?? '')) ?: ($user->username ?? 'User');
         $authorAvatar = $user->profile_image_url;
@@ -190,6 +222,7 @@ class UserManagementController extends Controller
         $postsData = $recentPosts->map(fn (Post $post): array => [
             'id' => $post->id,
             'description' => $post->description,
+            'excerpt' => $post->plainTextExcerpt(220),
             'created_at' => $post->created_at?->diffForHumans(),
             'created_at_formatted' => $post->created_at?->format('d M Y, h:i A'),
             'created_at_iso' => $post->created_at?->toIso8601String(),
@@ -222,7 +255,8 @@ class UserManagementController extends Controller
             'created_at_iso' => $comment->created_at?->toIso8601String(),
             'post' => $comment->post ? [
                 'id' => $comment->post->id,
-                'description_snippet' => Str::limit($comment->post->description, 100),
+                'description_snippet' => $comment->post->plainTextExcerpt(100),
+                'is_hidden' => $comment->post->isHidden(),
             ] : null,
         ]);
 
@@ -317,9 +351,24 @@ class UserManagementController extends Controller
                 'profile_image_url' => $user->profile_image_url,
                 'cover_image_url' => $user->cover_image_url,
                 'is_verified' => (bool) $user->is_verified,
+                'email_verified_at' => $user->email_verified_at?->format('d M Y, h:i A'),
                 'is_suspended' => (bool) $user->is_suspended,
-                'status' => $user->is_suspended ? 'suspended' : 'active',
+                'status' => $user->trashed() ? 'deleted' : ($user->is_suspended ? 'suspended' : 'active'),
                 'suspended_at' => $user->suspended_at?->format('d M Y, h:i A'),
+                'is_deleted' => $user->trashed(),
+                'deleted_at' => $user->deleted_at?->format('d M Y, h:i A'),
+                'is_admin' => $user->hasRole('admin'),
+                'last_login' => $lastLogin ? [
+                    'at' => $lastLogin->login_at?->format('d M Y, h:i A'),
+                    'at_human' => $lastLogin->login_at?->diffForHumans(),
+                    'device' => $lastLogin->device,
+                    'browser' => $lastLogin->browser,
+                    'location' => $lastLogin->location,
+                    'ip_address' => $lastLogin->ip_address,
+                ] : null,
+                'active_sessions' => $activeSessions,
+                'moderation' => $moderationData,
+                ...$insights,
                 'tier' => $tier,
                 'location' => $location,
                 'total_connections' => $connectionsCount,
@@ -367,6 +416,92 @@ class UserManagementController extends Controller
                 'industry' => $industryData,
             ],
         ], 200);
+    }
+
+    /**
+     * Account security, privacy, preferences, messaging metadata, and per-section
+     * totals for the admin "User details" view.
+     *
+     * @return array<string, mixed>
+     */
+    private function buildInsightsSummary(User $user): array
+    {
+        $profile = $user->profile;
+        $jobPreference = UserJobPreference::with(['state', 'city'])->where('user_id', $user->id)->latest('id')->first();
+        $deletionRequest = DeletedAccountLog::where('user_id', $user->id)->latest('id')->first();
+        $lastMessageAt = Message::where('sender_id', $user->id)->max('created_at');
+        $openStatuses = [UserReport::STATUS_PENDING, UserReport::STATUS_REVIEWED];
+
+        return [
+            'security' => [
+                'has_password' => (bool) $user->has_password,
+                'two_factor_enabled' => $user->two_factor_confirmed_at !== null,
+                'two_factor_enabled_at' => $user->two_factor_confirmed_at?->format('d M Y, h:i A'),
+                'recovery_email' => $user->recovery_email,
+                'recovery_email_verified' => $user->recovery_email_verified_at !== null,
+                'linked_accounts' => SocialAccount::where('user_id', $user->id)->pluck('provider')->unique()->values(),
+                'push_devices' => FcmToken::where('user_id', $user->id)->count(),
+                'billing_customer_id' => $user->stripe_customer_id,
+            ],
+            'privacy' => $profile ? [
+                'profile_visibility' => $profile->privacy_profile_visibility,
+                'activity_visibility' => $profile->privacy_profile_activity,
+                'notify_jobs' => (bool) $profile->notify_jobs,
+                'notify_publications' => (bool) $profile->notify_publications,
+                'notify_residency' => (bool) $profile->notify_residency,
+                'notify_offers' => (bool) $profile->notify_offers,
+            ] : null,
+            'job_preference' => $jobPreference ? [
+                'job_title' => $jobPreference->job_title,
+                'position' => $jobPreference->position,
+                'category' => $jobPreference->category,
+                'work_mode' => $jobPreference->work_mode,
+                'employment_type' => $jobPreference->employment_type,
+                'level' => $jobPreference->level,
+                'experience' => $jobPreference->experience,
+                'salary' => $jobPreference->salary_min || $jobPreference->salary_max
+                    ? trim(($jobPreference->salary_min ?? '?').' – '.($jobPreference->salary_max ?? '?').' '.($jobPreference->salary_type ?? ''))
+                    : null,
+                'location' => trim(implode(', ', array_filter([$jobPreference->city?->name, $jobPreference->state?->name]))) ?: null,
+            ] : null,
+            'deletion_request' => $deletionRequest ? [
+                'reason' => $deletionRequest->reason,
+                'requested_at' => $deletionRequest->requested_at ? Carbon::parse($deletionRequest->requested_at)->format('d M Y, h:i A') : null,
+                'permanent_delete_at' => $deletionRequest->permanent_delete_at ? Carbon::parse($deletionRequest->permanent_delete_at)->format('d M Y') : null,
+            ] : null,
+            'messaging' => [
+                'conversations' => Conversation::where('user_id_1', $user->id)->orWhere('user_id_2', $user->id)->count(),
+                'messages_sent' => Message::withTrashed()->where('sender_id', $user->id)->count(),
+                'last_message_at' => $lastMessageAt ? Carbon::parse($lastMessageAt)->format('d M Y, h:i A') : null,
+            ],
+            'counts' => [
+                'posts' => Post::withModerated()->where('user_id', $user->id)->count(),
+                'comments' => Comment::where('user_id', $user->id)->count(),
+                'replies' => Reply::where('user_id', $user->id)->count(),
+                'likes_given' => PostLike::where('user_id', $user->id)->count(),
+                'connections' => Connection::forUser($user->id)->accepted()->count(),
+                'pending_sent' => Connection::where('sender_id', $user->id)->pending()->count(),
+                'pending_received' => Connection::where('receiver_id', $user->id)->pending()->count(),
+                'followers' => UserFollow::where('following_id', $user->id)->count(),
+                'following' => UserFollow::where('follower_id', $user->id)->count(),
+                'blocked_by_user' => UserBlock::where('blocker_id', $user->id)->count(),
+                'blocked_this_user' => UserBlock::where('blocked_id', $user->id)->count(),
+                'groups' => GroupUser::where('user_id', $user->id)->count(),
+                'company_follows' => IndustryFollow::where('user_id', $user->id)->count(),
+                'reports_against' => UserReport::where('reported_user_id', $user->id)->count(),
+                'open_reports_against' => UserReport::where('reported_user_id', $user->id)->whereIn('status', $openStatuses)->count(),
+                'reports_filed' => UserReport::where('reporter_id', $user->id)->count(),
+                'logins' => LoginActivity::where('user_id', $user->id)->count(),
+                'security_events' => SecurityAuditLog::where('user_id', $user->id)->count(),
+                'subscriptions' => Subscription::where('user_id', $user->id)->count(),
+                'transactions' => Transaction::where('user_id', $user->id)->count(),
+                'boosts' => AdCampaign::where('user_id', $user->id)->count(),
+                'jobs' => IndustryJobPost::where('created_by', $user->id)->count(),
+                'job_applications' => IndustryJobApplication::where('applicant_id', $user->id)->count(),
+                'products' => IndustryProduct::withTrashed()->where('creator_id', $user->id)->count(),
+                'publications' => Publication::withTrashed()->where('creator_id', $user->id)->count(),
+            ],
+        ];
     }
 
     /**

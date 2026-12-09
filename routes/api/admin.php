@@ -23,6 +23,7 @@ use App\Http\Controllers\Admin\Api\PublicationManagementController;
 use App\Http\Controllers\Admin\Api\SkillController;
 use App\Http\Controllers\Admin\Api\SubscriptionManagementController;
 use App\Http\Controllers\Admin\Api\TransactionController;
+use App\Http\Controllers\Admin\Api\UserInsightsController;
 use App\Http\Controllers\Admin\Api\UserManagementController;
 use App\Http\Controllers\Admin\Api\UserReportController;
 use App\Http\Controllers\Api\UserController;
@@ -85,6 +86,9 @@ Route::prefix('admin')->group(function (): void {
         Route::get('users', [UserManagementController::class, 'index']);
         Route::get('users/{id}', [UserManagementController::class, 'show']);
         Route::post('users/{id}/toggle-suspend', [UserManagementController::class, 'toggleSuspend']);
+        Route::get('users/{id}/insights/{section}', [UserInsightsController::class, 'show'])
+            ->whereNumber('id')
+            ->whereIn('section', UserInsightsController::SECTIONS);
         Route::get('leave-request', [UserManagementController::class, 'getDeletedAccountLogs']);
         Route::get('reports', [UserReportController::class, 'index']);
         Route::get('reports/{id}', [UserReportController::class, 'show'])->whereNumber('id');

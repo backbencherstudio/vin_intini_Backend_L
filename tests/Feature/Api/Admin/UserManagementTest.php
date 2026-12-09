@@ -16,6 +16,7 @@ use App\Models\Skill;
 use App\Models\Subscription;
 use App\Models\User;
 use App\Models\UserProfile;
+use App\Models\UserReport;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Spatie\Permission\Models\Role;
 use Spatie\Permission\PermissionRegistrar;
@@ -291,7 +292,32 @@ class UserManagementTest extends TestCase
             'visibility' => 'public',
         ]);
 
+        $hiddenPost = Post::create([
+            'user_id' => $user->id,
+            'description' => '<p>Hidden &amp; flagged</p>',
+            'visibility' => 'public',
+        ]);
+        $hiddenPost->forceFill(['hidden_at' => now()])->save();
+
         $otherUser = User::factory()->create();
+
+        UserReport::create([
+            'reporter_id' => $otherUser->id,
+            'reported_user_id' => $user->id,
+            'reportable_type' => UserReport::TYPE_POST,
+            'reportable_id' => $hiddenPost->id,
+            'reason' => 'spam',
+            'status' => UserReport::STATUS_PENDING,
+        ]);
+
+        LoginActivity::create([
+            'user_id' => $user->id,
+            'token_id' => 'details_token_jti',
+            'device' => 'Windows',
+            'browser' => 'Chrome',
+            'login_at' => now()->subHour(),
+            'is_active' => true,
+        ]);
         Connection::create([
             'sender_id' => $user->id,
             'receiver_id' => $otherUser->id,
@@ -314,15 +340,26 @@ class UserManagementTest extends TestCase
             ->assertJsonPath('data.total_connections', 1)
             ->assertJsonPath('data.current_company.name', 'Health Corp')
             ->assertJsonPath('data.graduated_institution.name', 'Harvard University')
-            ->assertJsonPath('data.activity.total_posts', 1)
-            ->assertJsonPath('data.activity.posts.0.description', 'First post')
+            ->assertJsonPath('data.activity.total_posts', 2)
+            ->assertJsonPath('data.activity.posts.0.excerpt', 'Hidden & flagged')
+            ->assertJsonPath('data.activity.posts.0.is_hidden', true)
+            ->assertJsonPath('data.activity.posts.1.description', 'First post')
+            ->assertJsonPath('data.status', 'active')
+            ->assertJsonPath('data.is_deleted', false)
+            ->assertJsonPath('data.is_admin', false)
+            ->assertJsonPath('data.last_login.device', 'Windows')
+            ->assertJsonPath('data.last_login.browser', 'Chrome')
+            ->assertJsonPath('data.active_sessions', 1)
+            ->assertJsonPath('data.moderation.reports_against', 1)
+            ->assertJsonPath('data.moderation.open_reports_against', 1)
+            ->assertJsonPath('data.moderation.hidden_posts', 1)
             ->assertJsonPath('data.experiences.0.title', 'Senior Therapist')
             ->assertJsonPath('data.experiences.0.company_name', 'Health Corp')
             ->assertJsonPath('data.experiences.0.company.name', 'Health Corp')
             ->assertJsonPath('data.educations.0.degree', 'PhD')
             ->assertJsonPath('data.educations.0.institution_name', 'Harvard University')
             ->assertJsonPath('data.educations.0.institution.name', 'Harvard University')
-            ->assertJsonPath('data.stats.posts_count', 1)
+            ->assertJsonPath('data.stats.posts_count', 2)
             ->assertJsonPath('data.stats.connections_count', 1);
     }
 
