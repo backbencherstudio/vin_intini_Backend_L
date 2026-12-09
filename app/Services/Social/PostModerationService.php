@@ -11,6 +11,7 @@ use App\Models\Reply;
 use App\Models\Scopes\VisiblePostScope;
 use App\Models\User;
 use App\Models\UserReport;
+use App\Notifications\CommentModeratedNotification;
 use App\Notifications\PostModeratedNotification;
 use App\Services\Security\SecurityAuditService;
 use Illuminate\Support\Facades\DB;
@@ -152,7 +153,7 @@ class PostModerationService
     /**
      * Delete a comment and all of its replies, keeping the post counter in sync.
      */
-    public function deleteComment(Comment $comment, User $admin, ?string $reason = null): void
+    public function deleteComment(Comment $comment, User $admin, ?string $reason = null, bool $notifyAuthor = true): void
     {
         $post = Post::withModerated()->with('industryLink')->find($comment->post_id);
 
@@ -173,12 +174,16 @@ class PostModerationService
             'author_id' => $comment->user_id,
             'reason' => $reason,
         ], 'warning');
+
+        if ($notifyAuthor) {
+            $this->notifyCommentAuthor($comment->user_id, 'comment', $comment->comment, $post, $admin, $reason);
+        }
     }
 
     /**
      * Delete a single reply, keeping comment and post counters in sync.
      */
-    public function deleteReply(Reply $reply, User $admin, ?string $reason = null): void
+    public function deleteReply(Reply $reply, User $admin, ?string $reason = null, bool $notifyAuthor = true): void
     {
         $comment = $reply->comment;
         $post = Post::withModerated()->with('industryLink')->find($reply->post_id ?? $comment?->post_id);
@@ -202,6 +207,41 @@ class PostModerationService
             'author_id' => $reply->user_id,
             'reason' => $reason,
         ], 'warning');
+
+        if ($notifyAuthor) {
+            $this->notifyCommentAuthor($reply->user_id, 'reply', $reply->reply, $post, $admin, $reason);
+        }
+    }
+
+    /**
+     * Tell the writer of a removed comment or reply, unless the admin removed their own.
+     */
+    private function notifyCommentAuthor(?int $authorId, string $kind, ?string $body, ?Post $post, User $admin, ?string $reason): void
+    {
+        if ($authorId === null || $authorId === (int) $admin->id) {
+            return;
+        }
+
+        $author = User::find($authorId);
+        if (! $author instanceof User) {
+            return;
+        }
+
+        try {
+            $author->notify(new CommentModeratedNotification(
+                $kind,
+                $body,
+                $post?->id,
+                $post instanceof Post && ! $post->isHidden(),
+                $reason !== null && trim($reason) !== '' ? trim($reason) : null,
+            ));
+        } catch (\Throwable $e) {
+            Log::warning('Failed to notify comment author about moderation action.', [
+                'post_id' => $post?->id,
+                'kind' => $kind,
+                'error' => $e->getMessage(),
+            ]);
+        }
     }
 
     /**
@@ -252,7 +292,51 @@ class PostModerationService
     /**
      * @param  array<string, mixed>  $snapshot  Output of {@see PostModeratedNotification::snapshotFor()}.
      */
-    private function notifyAuthor(?int $authorId, int $postId, string $action, array $snapshot, ?string $reason = null): void
+    /**
+     * Change a post's audience or comment permissions. Admins never edit the
+     * author's words; content problems are handled by hiding or deleting.
+     *
+     * @param  array{visibility?: string, who_can_comment?: string}  $settings
+     * @return array<string, array{from: mixed, to: mixed}> The settings that actually changed.
+     */
+    public function updateSettings(Post $post, User $admin, array $settings, ?string $reason = null, bool $notifyAuthor = true): array
+    {
+        $changes = [];
+        foreach ($settings as $field => $value) {
+            if ($post->{$field} !== $value) {
+                $changes[$field] = ['from' => $post->{$field}, 'to' => $value];
+            }
+        }
+
+        if ($changes === []) {
+            return [];
+        }
+
+        $post->fill(array_map(fn (array $change): mixed => $change['to'], $changes))->save();
+
+        $this->audit($admin, 'admin.post.settings_updated', $post, [
+            'changes' => $changes,
+            'reason' => $reason,
+        ]);
+
+        if ($notifyAuthor) {
+            $this->notifyAuthor(
+                $post->user_id,
+                $post->id,
+                PostModeratedNotification::ACTION_SETTINGS_CHANGED,
+                PostModeratedNotification::snapshotFor($post),
+                $reason,
+                $changes,
+            );
+        }
+
+        return $changes;
+    }
+
+    /**
+     * @param  array<string, array{from: mixed, to: mixed}>  $changes
+     */
+    private function notifyAuthor(?int $authorId, int $postId, string $action, array $snapshot, ?string $reason = null, array $changes = []): void
     {
         if ($authorId === null) {
             return;
@@ -264,7 +348,7 @@ class PostModerationService
         }
 
         try {
-            $author->notify(new PostModeratedNotification($postId, $action, $snapshot, $reason));
+            $author->notify(new PostModeratedNotification($postId, $action, $snapshot, $reason, $changes));
         } catch (\Throwable $e) {
             // A broadcast or push outage must never roll back a completed moderation action.
             Log::warning('Failed to notify post author about moderation action.', [

@@ -29,6 +29,22 @@ class PostModeratedNotification extends Notification
 
     public const ACTION_DELETED = 'deleted';
 
+    public const ACTION_SETTINGS_CHANGED = 'settings_changed';
+
+    private const VISIBILITY_LABELS = [
+        'public' => 'Public',
+        'connections' => 'Connections only',
+        'groups' => 'Group members',
+        'followers' => 'Followers only',
+        'private' => 'Only you',
+    ];
+
+    private const COMMENT_PHRASES = [
+        'anyone' => 'anyone can now comment',
+        'connections' => 'only connections can now comment',
+        'no_one' => 'comments are now turned off',
+    ];
+
     /**
      * @param  array{
      *     excerpt?: string|null,
@@ -40,12 +56,14 @@ class PostModeratedNotification extends Notification
      *     created_at?: string|null,
      *     created_at_formatted?: string|null
      * }  $snapshot
+     * @param  array<string, array{from: mixed, to: mixed}>  $changes  Setting changes for ACTION_SETTINGS_CHANGED.
      */
     public function __construct(
         public int $postId,
         public string $action,
         public array $snapshot = [],
         public ?string $reason = null,
+        public array $changes = [],
     ) {}
 
     /**
@@ -120,14 +138,16 @@ class PostModeratedNotification extends Notification
             'sender_name' => 'Mind Unite Team',
             'sender_username' => null,
             'sender_profile_image_url' => null,
+            'changes' => $this->changes !== [] ? $this->changes : null,
             'action_url' => match ($this->action) {
-                self::ACTION_RESTORED => "/mu/post/{$this->postId}",
+                self::ACTION_RESTORED, self::ACTION_SETTINGS_CHANGED => "/mu/post/{$this->postId}",
                 self::ACTION_HIDDEN => "/mu/moderated-posts?post={$this->postId}",
                 default => null,
             },
             'message' => match ($this->action) {
                 self::ACTION_HIDDEN => "has hidden your {$postLabel} because it goes against our Community Guidelines.",
                 self::ACTION_RESTORED => "has restored your {$postLabel}. It is visible again.",
+                self::ACTION_SETTINGS_CHANGED => "has updated your {$postLabel}: {$this->changesSummary()}.",
                 default => "has removed your {$postLabel} because it goes against our Community Guidelines.",
             },
             'description' => $this->hasReason() ? "Reason: {$this->reason}" : null,
@@ -148,10 +168,14 @@ class PostModeratedNotification extends Notification
         $title = match ($this->action) {
             self::ACTION_HIDDEN => 'Your post was hidden',
             self::ACTION_RESTORED => 'Your post was restored',
+            self::ACTION_SETTINGS_CHANGED => 'Your post settings were updated',
             default => 'Your post was removed',
         };
 
-        $body = ucfirst($this->postLabel()).'.'.($this->hasReason() ? " Reason: {$this->reason}" : '');
+        $body = $this->action === self::ACTION_SETTINGS_CHANGED
+            ? ucfirst($this->changesSummary()).'.'
+            : ucfirst($this->postLabel()).'.';
+        $body .= $this->hasReason() ? " Reason: {$this->reason}" : '';
 
         return FcmMessage::create()
             ->notification(FcmNotification::create()->title($title)->body($body))
@@ -183,6 +207,26 @@ class PostModeratedNotification extends Notification
         }
 
         return $label;
+    }
+
+    /**
+     * e.g. `comments are now turned off and the audience is now Connections only`.
+     */
+    private function changesSummary(): string
+    {
+        $parts = [];
+
+        if (isset($this->changes['who_can_comment'])) {
+            $to = (string) $this->changes['who_can_comment']['to'];
+            $parts[] = self::COMMENT_PHRASES[$to] ?? 'comment permissions were changed';
+        }
+
+        if (isset($this->changes['visibility'])) {
+            $to = (string) $this->changes['visibility']['to'];
+            $parts[] = 'the audience is now '.(self::VISIBILITY_LABELS[$to] ?? ucfirst($to));
+        }
+
+        return $parts === [] ? 'its settings were changed' : implode(' and ', $parts);
     }
 
     private function hasReason(): bool

@@ -14,6 +14,7 @@ use App\Models\Reply;
 use App\Models\User;
 use App\Models\UserProfile;
 use App\Models\UserReport;
+use App\Notifications\CommentModeratedNotification;
 use App\Notifications\PostModeratedNotification;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Notification;
@@ -234,21 +235,56 @@ class PostManagementTest extends TestCase
         Notification::assertNothingSent();
     }
 
-    public function test_admin_can_edit_caption_and_visibility_within_post_type_rules(): void
+    public function test_admin_cannot_edit_the_caption(): void
+    {
+        $post = $this->makePost(['description' => 'Original words']);
+
+        $this->actingAs($this->admin, 'api')
+            ->patchJson("/api/admin/posts/{$post->id}", [
+                'description' => 'Words the author never wrote',
+                'who_can_comment' => 'no_one',
+            ])
+            ->assertUnprocessable()
+            ->assertJsonValidationErrors('description');
+
+        $this->assertSame('Original words', $post->fresh()->description);
+        $this->assertSame('anyone', $post->fresh()->who_can_comment);
+    }
+
+    public function test_admin_can_change_settings_within_post_type_rules_and_author_is_notified(): void
     {
         $post = $this->makePost(['visibility' => 'public']);
         $companyPost = $this->makeCompanyPost('Company post');
 
         $this->actingAs($this->admin, 'api')
             ->patchJson("/api/admin/posts/{$post->id}", [
-                'description' => 'Edited by moderator',
                 'visibility' => 'connections',
                 'who_can_comment' => 'no_one',
+                'reason' => 'Heated discussion',
             ])
             ->assertOk()
-            ->assertJsonPath('data.description', 'Edited by moderator')
             ->assertJsonPath('data.visibility', 'connections')
             ->assertJsonPath('data.who_can_comment', 'no_one');
+
+        Notification::assertSentTo(
+            $this->author,
+            PostModeratedNotification::class,
+            function (PostModeratedNotification $notification): bool {
+                $data = $notification->toArray($this->author);
+
+                return $notification->action === PostModeratedNotification::ACTION_SETTINGS_CHANGED
+                    && str_contains($data['message'], 'comments are now turned off')
+                    && str_contains($data['message'], 'the audience is now Connections only')
+                    && $data['reason'] === 'Heated discussion';
+            },
+        );
+
+        $this->actingAs($this->admin, 'api')
+            ->patchJson("/api/admin/posts/{$post->id}", ['who_can_comment' => 'no_one'])
+            ->assertOk()
+            ->assertJsonPath('message', 'No settings were changed.');
+
+        Notification::assertSentToTimes($this->author, PostModeratedNotification::class, 1);
 
         $this->actingAs($this->admin, 'api')
             ->patchJson("/api/admin/posts/{$post->id}", ['visibility' => 'followers'])
@@ -324,22 +360,51 @@ class PostManagementTest extends TestCase
         $post = $this->makePost(['total_comment' => 2]);
         $keep = Comment::create(['post_id' => $post->id, 'user_id' => $this->author->id, 'comment' => 'Helpful']);
         $abusive = Comment::create(['post_id' => $post->id, 'user_id' => $this->author->id, 'comment' => 'Abusive', 'reply_count' => 1]);
-        $reply = Reply::create(['post_id' => $post->id, 'comment_id' => $keep->id, 'user_id' => $this->author->id, 'reply' => 'Rude reply']);
+        $replier = User::factory()->create(['first_name' => 'Rob', 'last_name' => 'Replier', 'username' => 'rob-replier']);
+        $reply = Reply::create([
+            'post_id' => $post->id,
+            'comment_id' => $keep->id,
+            'user_id' => $replier->id,
+            'reply_to_user_id' => $this->author->id,
+            'reply' => 'Rude reply',
+        ]);
         $keep->update(['reply_count' => 1]);
 
         $this->actingAs($this->admin, 'api')
             ->getJson("/api/admin/posts/{$post->id}/comments")
             ->assertOk()
             ->assertJsonPath('pagination.total', 2)
-            ->assertJsonPath('data.1.replies.0.body', 'Rude reply');
+            ->assertJsonPath('summary.total_comments', 2)
+            ->assertJsonPath('summary.total_replies', 1)
+            ->assertJsonPath('data.1.replies.0.body', 'Rude reply')
+            ->assertJsonPath('data.1.replies.0.author.user_id', $replier->id)
+            ->assertJsonPath('data.1.replies.0.reply_to_user.id', $this->author->id)
+            ->assertJsonPath('data.1.replies.0.reply_to_user.name', 'Alice Author');
 
-        $this->actingAs($this->admin, 'api')->deleteJson("/api/admin/posts/comments/{$abusive->id}")->assertOk();
-        $this->actingAs($this->admin, 'api')->deleteJson("/api/admin/posts/replies/{$reply->id}")->assertOk();
+        $this->actingAs($this->admin, 'api')
+            ->deleteJson("/api/admin/posts/comments/{$abusive->id}", ['notify_author' => false])
+            ->assertOk();
+        $this->actingAs($this->admin, 'api')
+            ->deleteJson("/api/admin/posts/replies/{$reply->id}", ['reason' => 'Harassment'])
+            ->assertOk();
 
         $this->assertNull(Comment::find($abusive->id));
         $this->assertNull(Reply::find($reply->id));
         $this->assertSame(1, (int) $post->fresh()->total_comment);
         $this->assertSame(0, (int) $keep->fresh()->reply_count);
+
+        Notification::assertNotSentTo($this->author, CommentModeratedNotification::class);
+        Notification::assertSentTo(
+            $replier,
+            CommentModeratedNotification::class,
+            function (CommentModeratedNotification $notification) use ($replier, $post): bool {
+                $data = $notification->toArray($replier);
+
+                return str_contains($data['message'], 'reply "Rude reply"')
+                    && str_contains($data['message'], 'Reason: Harassment')
+                    && $data['action_url'] === "/mu/post/{$post->id}";
+            },
+        );
     }
 
     /**

@@ -12,7 +12,6 @@ use App\Models\PostMedia;
 use App\Models\Reply;
 use App\Models\User;
 use App\Models\UserReport;
-use App\Services\Security\SecurityAuditService;
 use App\Services\Social\PostModerationService;
 use Carbon\Carbon;
 use Illuminate\Database\Eloquent\Builder;
@@ -45,7 +44,6 @@ class PostManagementController extends Controller
 
     public function __construct(
         protected PostModerationService $moderation,
-        protected SecurityAuditService $auditService,
     ) {}
 
     /**
@@ -136,41 +134,30 @@ class PostManagementController extends Controller
         $type = $post->postType();
 
         $validated = $request->validate([
-            'description' => ['sometimes', 'nullable', 'string', 'max:5000'],
+            'description' => ['prohibited'],
             'visibility' => ['sometimes', 'string', Rule::in(self::VISIBILITIES_BY_TYPE[$type])],
             'who_can_comment' => ['sometimes', 'string', Rule::in(self::COMMENT_PERMISSIONS)],
+            'reason' => ['nullable', 'string', 'max:1000'],
+            'notify_author' => ['sometimes', 'boolean'],
         ], [
+            'description.prohibited' => 'Admins cannot edit a post caption. Hide or delete the post instead.',
             'visibility.in' => 'This visibility is not available for '.$type.' posts.',
         ]);
 
-        if ($validated === []) {
+        $settings = array_intersect_key($validated, array_flip(['visibility', 'who_can_comment']));
+
+        if ($settings === []) {
             throw ValidationException::withMessages([
-                'description' => 'Provide at least one field to update.',
+                'visibility' => 'Provide the audience or comment permission to update.',
             ]);
         }
 
-        if (array_key_exists('description', $validated)
-            && trim((string) $validated['description']) === ''
-            && $post->media->isEmpty()) {
-            throw ValidationException::withMessages([
-                'description' => 'A post without media must keep a caption.',
-            ]);
-        }
-
-        $original = $post->only(array_keys($validated));
-        $post->fill($validated)->save();
-
-        $this->auditService->log($request->user(), 'admin.post.updated', [
-            'post_id' => $post->id,
-            'post_type' => $type,
-            'author_id' => $post->user_id,
-            'changes' => array_keys($post->getChanges()),
-            'before' => $original,
-        ]);
+        $reason = isset($validated['reason']) && trim($validated['reason']) !== '' ? trim($validated['reason']) : null;
+        $changes = $this->moderation->updateSettings($post, $request->user(), $settings, $reason, $request->boolean('notify_author', true));
 
         return response()->json([
             'success' => true,
-            'message' => 'Post updated successfully.',
+            'message' => $changes === [] ? 'No settings were changed.' : 'Post settings updated successfully.',
             'data' => $this->serializePostDetail($this->baseQuery()->findOrFail($id)),
         ]);
     }
@@ -305,6 +292,7 @@ class PostManagementController extends Controller
                 'replies' => fn ($q) => $q->oldest('id')->with([
                     'user' => fn ($u) => $u->withTrashed(),
                     'industry' => fn ($i) => $i->withTrashed(),
+                    'replyToUser' => fn ($u) => $u->withTrashed(),
                 ]),
             ])
             ->latest('id')
@@ -313,6 +301,10 @@ class PostManagementController extends Controller
         return response()->json([
             'success' => true,
             'message' => 'Post comments retrieved successfully.',
+            'summary' => [
+                'total_comments' => Comment::where('post_id', $post->id)->count(),
+                'total_replies' => Reply::where('post_id', $post->id)->count(),
+            ],
             'data' => $comments->getCollection()->map(fn (Comment $comment): array => [
                 ...$this->serializeComment($comment),
                 'reply_count' => (int) $comment->reply_count,
@@ -334,10 +326,13 @@ class PostManagementController extends Controller
      */
     public function destroyComment(Request $request, int $commentId): JsonResponse
     {
-        $validated = $request->validate(['reason' => ['nullable', 'string', 'max:1000']]);
+        $validated = $request->validate([
+            'reason' => ['nullable', 'string', 'max:1000'],
+            'notify_author' => ['sometimes', 'boolean'],
+        ]);
 
         $comment = Comment::findOrFail($commentId);
-        $this->moderation->deleteComment($comment, $request->user(), $validated['reason'] ?? null);
+        $this->moderation->deleteComment($comment, $request->user(), $validated['reason'] ?? null, $request->boolean('notify_author', true));
 
         return response()->json([
             'success' => true,
@@ -350,10 +345,13 @@ class PostManagementController extends Controller
      */
     public function destroyReply(Request $request, int $replyId): JsonResponse
     {
-        $validated = $request->validate(['reason' => ['nullable', 'string', 'max:1000']]);
+        $validated = $request->validate([
+            'reason' => ['nullable', 'string', 'max:1000'],
+            'notify_author' => ['sometimes', 'boolean'],
+        ]);
 
         $reply = Reply::with('comment')->findOrFail($replyId);
-        $this->moderation->deleteReply($reply, $request->user(), $validated['reason'] ?? null);
+        $this->moderation->deleteReply($reply, $request->user(), $validated['reason'] ?? null, $request->boolean('notify_author', true));
 
         return response()->json([
             'success' => true,
@@ -629,6 +627,7 @@ class PostManagementController extends Controller
         $author = $item->user;
         $industry = $item->industry;
         $isCompany = $item->industry_id !== null && $industry instanceof Industry;
+        $replyTo = $item instanceof Reply ? $item->replyToUser : null;
 
         return [
             'id' => $item->id,
@@ -641,8 +640,15 @@ class PostManagementController extends Controller
                 'name' => $isCompany ? $industry->name : ($author instanceof User ? $this->fullName($author) : 'Deleted user'),
                 'username' => $isCompany ? $industry->slug : $author?->username,
                 'profile_image_url' => $isCompany ? $this->publicUrl($industry->logo) : $author?->profile_image_url,
+                // The person who wrote it, even when posting as a company page.
+                'user_id' => $author?->id,
                 'is_company' => $isCompany,
             ],
+            'reply_to_user' => $replyTo instanceof User ? [
+                'id' => $replyTo->id,
+                'name' => $this->fullName($replyTo),
+                'username' => $replyTo->username,
+            ] : null,
             'created_at_formatted' => $item->created_at?->format('M d, Y h:i A'),
             'created_at_human' => $item->created_at?->diffForHumans(),
         ];
