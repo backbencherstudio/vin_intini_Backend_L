@@ -17,6 +17,7 @@ use App\Http\Controllers\Admin\Api\PageController;
 use App\Http\Controllers\Admin\Api\PartnerManagementController;
 use App\Http\Controllers\Admin\Api\PlanController;
 use App\Http\Controllers\Admin\Api\PostBaccalaureateController;
+use App\Http\Controllers\Admin\Api\PostManagementController;
 use App\Http\Controllers\Admin\Api\ProductManagementController;
 use App\Http\Controllers\Admin\Api\PublicationManagementController;
 use App\Http\Controllers\Admin\Api\SkillController;
@@ -107,6 +108,21 @@ Route::prefix('admin')->group(function (): void {
         Route::post('{id}/toggle-status', [PublicationManagementController::class, 'toggleStatus']);
         Route::post('{id}/toggle-boost', [PublicationManagementController::class, 'toggleBoost']);
         Route::delete('{id}', [PublicationManagementController::class, 'destroy']);
+    });
+
+    // Post Management (user, group & company newsfeed posts)
+    Route::prefix('posts')->group(function (): void {
+        Route::get('/', [PostManagementController::class, 'index']);
+        Route::get('/overview', [PostManagementController::class, 'overview']);
+        Route::post('/bulk', [PostManagementController::class, 'bulk']);
+        Route::delete('/comments/{commentId}', [PostManagementController::class, 'destroyComment'])->whereNumber('commentId');
+        Route::delete('/replies/{replyId}', [PostManagementController::class, 'destroyReply'])->whereNumber('replyId');
+        Route::get('/{id}', [PostManagementController::class, 'show'])->whereNumber('id');
+        Route::patch('/{id}', [PostManagementController::class, 'update'])->whereNumber('id');
+        Route::post('/{id}/hide', [PostManagementController::class, 'hide'])->whereNumber('id');
+        Route::post('/{id}/restore', [PostManagementController::class, 'restore'])->whereNumber('id');
+        Route::delete('/{id}', [PostManagementController::class, 'destroy'])->whereNumber('id');
+        Route::get('/{id}/comments', [PostManagementController::class, 'comments'])->whereNumber('id');
     });
 
     // Academia Management

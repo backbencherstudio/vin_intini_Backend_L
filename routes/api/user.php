@@ -21,6 +21,7 @@ use App\Http\Controllers\Api\IndustryProfileController;
 use App\Http\Controllers\Api\JobsFeedController;
 use App\Http\Controllers\Api\LikeController;
 use App\Http\Controllers\Api\MessageController;
+use App\Http\Controllers\Api\ModeratedPostController;
 use App\Http\Controllers\Api\NewsfeedController;
 use App\Http\Controllers\Api\NotificationController;
 use App\Http\Controllers\Api\PostController;
@@ -266,6 +267,10 @@ Route::middleware('profile_completed')->group(function (): void {
     Route::get('/groups/{group}/posts/{post}', [PostController::class, 'editGroupPost']);
     Route::post('/groups/{group}/posts/{post}', [PostController::class, 'updateGroupPost']);
     Route::delete('/groups/{group}/posts/{post}', [PostController::class, 'destroyGroupPost']);
+
+    // Author's own posts hidden by Trust & Safety (owner-only view)
+    Route::get('/my-moderated-posts', [ModeratedPostController::class, 'index']);
+    Route::get('/my-moderated-posts/{id}', [ModeratedPostController::class, 'show'])->whereNumber('id');
 
     Route::get('/newsfeed', [NewsfeedController::class, 'newsFeed']);
     Route::get('/single-post/{id}', [NewsfeedController::class, 'singlePost']);

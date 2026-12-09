@@ -176,7 +176,9 @@ class ReportService
                 : User::where('username', $strId)->first(),
 
             UserReport::TYPE_POST => $numericId !== null
-                ? Post::with(['user' => fn ($q) => $q->withTrashed(), 'media'])->find($numericId)
+                ? ($withTrashed ? Post::withModerated() : Post::query())
+                    ->with(['user' => fn ($q) => $q->withTrashed(), 'media'])
+                    ->find($numericId)
                 : null,
 
             UserReport::TYPE_JOB => $numericId !== null
@@ -280,7 +282,8 @@ class ReportService
         }
 
         if (! empty($groupedIds[UserReport::TYPE_POST])) {
-            $loaded[UserReport::TYPE_POST] = Post::with(['user' => fn ($q) => $q->withTrashed(), 'media'])
+            $loaded[UserReport::TYPE_POST] = Post::withModerated()
+                ->with(['user' => fn ($q) => $q->withTrashed(), 'media'])
                 ->whereIn('id', array_unique($groupedIds[UserReport::TYPE_POST]))
                 ->get()
                 ->keyBy('id');
@@ -387,19 +390,19 @@ class ReportService
             $type === UserReport::TYPE_POST && $model instanceof Post => (function () use ($model): array {
                 $firstMedia = $model->media->first();
                 $author = trim(($model->user?->first_name ?? '').' '.($model->user?->last_name ?? ''));
-                $excerpt = Str::limit(trim(strip_tags((string) $model->description)), 180);
+                $excerpt = $model->plainTextExcerpt(180);
 
                 return [
                     'type' => UserReport::TYPE_POST,
                     'type_label' => UserReport::REPORTABLE_LABELS[UserReport::TYPE_POST],
                     'id' => $model->id,
                     'exists' => true,
-                    'is_removed' => false,
+                    'is_removed' => $model->isHidden(),
                     'title' => $author !== '' ? "Post by {$author}" : "Post #{$model->id}",
                     'subtitle' => 'Visibility: '.ucfirst((string) ($model->visibility ?? 'public')),
                     'excerpt' => $excerpt !== '' ? $excerpt : '[Media post with no caption]',
                     'image_url' => $firstMedia?->type === 'image' ? $firstMedia->url : null,
-                    'status' => $model->visibility ?? 'public',
+                    'status' => $model->isHidden() ? 'hidden' : ($model->visibility ?? 'public'),
                     'public_url' => "/mu/post/{$model->id}",
                 ];
             })(),

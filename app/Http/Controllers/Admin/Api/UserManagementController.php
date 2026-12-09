@@ -12,6 +12,7 @@ use App\Models\Experience;
 use App\Models\LoginActivity;
 use App\Models\Post;
 use App\Models\PostMedia;
+use App\Models\Scopes\VisiblePostScope;
 use App\Models\Skill;
 use App\Models\User;
 use Carbon\Carbon;
@@ -139,7 +140,7 @@ class UserManagementController extends Controller
         $connectionsCount = Connection::forUser($user->id)->accepted()->count();
         $followersCount = $user->followers()->count();
         $followingCount = $user->following()->count();
-        $postsCount = $user->posts()->count();
+        $postsCount = $user->posts()->withoutGlobalScope(VisiblePostScope::class)->count();
         $commentsCount = $user->comments()->count();
 
         // Top-right banner badges (current company & graduated institution)
@@ -170,6 +171,7 @@ class UserManagementController extends Controller
 
         // Activity: Recent posts & comments
         $recentPosts = $user->posts()
+            ->withoutGlobalScope(VisiblePostScope::class)
             ->with('media')
             ->latest('id')
             ->take(10)
@@ -193,6 +195,7 @@ class UserManagementController extends Controller
             'created_at_iso' => $post->created_at?->toIso8601String(),
             'total_like' => (int) ($post->total_like ?? 0),
             'total_comment' => (int) ($post->total_comment ?? 0),
+            'is_hidden' => $post->isHidden(),
             'author' => [
                 'id' => $user->id,
                 'name' => $authorName,

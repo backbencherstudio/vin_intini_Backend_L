@@ -2,6 +2,7 @@
 
 namespace App\Models;
 
+use App\Models\Scopes\VisiblePostScope;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
@@ -10,6 +11,7 @@ use Illuminate\Database\Eloquent\Relations\BelongsToMany;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Database\Eloquent\Relations\HasOne;
 use Illuminate\Support\Facades\Storage;
+use Illuminate\Support\Str;
 
 class Post extends Model
 {
@@ -23,6 +25,79 @@ class Post extends Model
         'total_like',
         'total_comment',
     ];
+
+    /**
+     * @return array<string, string>
+     */
+    protected function casts(): array
+    {
+        return [
+            'hidden_at' => 'datetime',
+        ];
+    }
+
+    /**
+     * Include posts hidden by moderation. Use only for admin and account cleanup flows.
+     */
+    public static function withModerated(): Builder
+    {
+        return static::query()->withoutGlobalScope(VisiblePostScope::class);
+    }
+
+    /**
+     * Plain-text preview of the rich-text caption (tags removed, entities decoded).
+     */
+    public function plainTextExcerpt(int $limit = 160): string
+    {
+        $html = preg_replace('/<\s*(br|\/p|\/div|\/li|\/h[1-6])\s*\/?>/i', ' ', (string) $this->description) ?? '';
+        $text = html_entity_decode(strip_tags($html), ENT_QUOTES | ENT_HTML5, 'UTF-8');
+        $text = trim((string) preg_replace('/\s+/u', ' ', $text));
+
+        return Str::limit($text, $limit);
+    }
+
+    public function isHidden(): bool
+    {
+        return $this->hidden_at !== null;
+    }
+
+    /**
+     * Restrict a query to posts shared inside a group.
+     */
+    public function scopeForGroup(Builder $query): Builder
+    {
+        return $query->whereHas('groups');
+    }
+
+    /**
+     * Classify the post as `company`, `group`, or `user` for moderation tooling.
+     */
+    public function postType(): string
+    {
+        if ($this->isCompanyPost()) {
+            return 'company';
+        }
+
+        $hasGroup = $this->relationLoaded('groups')
+            ? $this->groups->isNotEmpty()
+            : $this->groups()->exists();
+
+        return $hasGroup || $this->visibility === 'groups' ? 'group' : 'user';
+    }
+
+    public function hiddenBy(): BelongsTo
+    {
+        return $this->belongsTo(User::class, 'hidden_by');
+    }
+
+    /**
+     * Trust & Safety reports filed against this post.
+     */
+    public function reports(): HasMany
+    {
+        return $this->hasMany(UserReport::class, 'reportable_id')
+            ->where('reportable_type', UserReport::TYPE_POST);
+    }
 
     /**
      * Restrict a query to company posts only.
@@ -122,6 +197,8 @@ class Post extends Model
 
     protected static function booted(): void
     {
+        static::addGlobalScope(new VisiblePostScope);
+
         static::deleting(function ($post): void {
             $media = $post->relationLoaded('media')
                 ? $post->media

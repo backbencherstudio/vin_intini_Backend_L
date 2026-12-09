@@ -6,6 +6,7 @@ namespace App\Models;
 use App\Enums\OtpType;
 use App\Enums\PlanType;
 use App\Jobs\CleanupUserFiles;
+use App\Models\Scopes\VisiblePostScope;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Prunable;
 use Illuminate\Database\Eloquent\Relations\BelongsToMany;
@@ -386,7 +387,7 @@ class User extends Authenticatable implements JWTSubject
                     $filesToDelete[] = $user->cover_image;
                 }
 
-                $user->posts()->with(['media', 'comments.replies'])->each(function ($post) use (&$filesToDelete): void {
+                $user->posts()->withoutGlobalScope(VisiblePostScope::class)->with(['media', 'comments.replies'])->each(function ($post) use (&$filesToDelete): void {
 
                     foreach ($post->media as $media) {
                         if ($media->file_path) {
@@ -426,7 +427,7 @@ class User extends Authenticatable implements JWTSubject
 
                 LoginActivity::where('user_id', $user->id)->delete();
                 $user->profile()?->delete();
-                $user->posts()->delete();
+                $user->posts()->withoutGlobalScope(VisiblePostScope::class)->delete();
                 $user->comments()->delete();
                 $user->educations()->delete();
                 $user->experiences()->delete();
