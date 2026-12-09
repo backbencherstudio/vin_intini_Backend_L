@@ -17,11 +17,19 @@ use App\Models\IndustrySections;
 use App\Models\Institution;
 use App\Models\Post;
 use App\Models\Publication;
+use App\Models\SecurityAuditLog;
 use App\Models\User;
 use App\Models\UserProfile;
 use App\Models\UserReport;
+use App\Notifications\AccountStatusChangedNotification;
+use App\Notifications\ContentModeratedNotification;
+use App\Notifications\JobRejectedNotification;
+use App\Notifications\PostModeratedNotification;
+use App\Notifications\ReportOutcomeNotification;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Routing\Middleware\ThrottleRequests;
 use Illuminate\Support\Facades\Event;
+use Illuminate\Support\Facades\Notification;
 use Spatie\Permission\Models\Role;
 use Spatie\Permission\PermissionRegistrar;
 use Tests\TestCase;
@@ -88,6 +96,8 @@ class UnifiedReportingTest extends TestCase
     public function test_users_can_report_all_entity_types_and_duplicate_or_self_reports_are_blocked(): void
     {
         Event::fake([UserBlockUpdated::class]);
+        // This test files many reports from one account; the limit has its own test.
+        $this->withoutMiddleware(ThrottleRequests::class);
 
         $industry = Industry::create([
             'name' => 'NeuroTech Labs',
@@ -160,7 +170,8 @@ class UnifiedReportingTest extends TestCase
         $indConv = IndustryConversation::between($industry->id, $this->reporter->id);
         $indMessage = $indConv->messages()->create([
             'sender_type' => 'industry',
-            'sender_id' => $industry->id,
+            // sender_id references users: company replies are sent by the company owner's account.
+            'sender_id' => $this->owner->id,
             'type' => 'text',
             'message' => 'Offensive company reply',
         ]);
@@ -289,6 +300,8 @@ class UnifiedReportingTest extends TestCase
 
     public function test_admin_can_takedown_post_job_product_publication_and_message_from_report_queue(): void
     {
+        Notification::fake();
+
         $industry = Industry::create([
             'name' => 'Moderation Target Co',
             'slug' => 'moderation-target-co',
@@ -386,7 +399,12 @@ class UnifiedReportingTest extends TestCase
             ])
             ->assertOk()
             ->assertJsonPath('data.moderation_action', 'remove_content');
-        $this->assertDatabaseMissing('posts', ['id' => $post->id]);
+        // Hidden (reversible, appealable), never hard-deleted with its comments.
+        $post = Post::withModerated()->find($post->id);
+        $this->assertNotNull($post);
+        $this->assertTrue($post->isHidden());
+        $this->assertSame('Spam post removed', $post->hidden_reason);
+        Notification::assertSentTo($this->owner, PostModeratedNotification::class);
 
         // Takedown job -> REJECTED
         $this->actingAs($this->admin, 'api')
@@ -399,6 +417,7 @@ class UnifiedReportingTest extends TestCase
             ->assertJsonPath('data.target_preview.status', 'rejected');
         $job->refresh();
         $this->assertSame(IndustryJobPostStatus::REJECTED, $job->status);
+        Notification::assertSentTo($this->owner, JobRejectedNotification::class);
 
         // Takedown publication -> soft-deleted & inactive
         $this->actingAs($this->admin, 'api')
@@ -411,6 +430,11 @@ class UnifiedReportingTest extends TestCase
         $this->assertNotNull($publication);
         $this->assertTrue($publication->trashed());
         $this->assertSame('inactive', $publication->status);
+        Notification::assertSentTo(
+            $this->owner,
+            ContentModeratedNotification::class,
+            fn (ContentModeratedNotification $n): bool => $n->contentType === 'publication',
+        );
 
         // Takedown message & suspend owner together
         $this->actingAs($this->admin, 'api')
@@ -424,5 +448,11 @@ class UnifiedReportingTest extends TestCase
         $this->assertSoftDeleted('messages', ['id' => $message->id]);
         $this->owner->refresh();
         $this->assertTrue((bool) $this->owner->is_suspended);
+        $this->assertSame('Removed message and suspended offender.', $this->owner->suspension_reason);
+        Notification::assertSentTo($this->owner, AccountStatusChangedNotification::class, fn ($n): bool => $n->suspended);
+
+        // Every reporter hears back, and every decision is in the audit trail.
+        Notification::assertSentToTimes($this->reporter, ReportOutcomeNotification::class, 4);
+        $this->assertSame(4, SecurityAuditLog::where('event', 'admin.report.decided')->count());
     }
 }

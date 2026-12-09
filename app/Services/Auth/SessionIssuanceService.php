@@ -46,10 +46,13 @@ class SessionIssuanceService
         }
 
         if ($user->is_suspended) {
+            $reason = trim((string) $user->suspension_reason);
+
             return response()->json([
                 'success' => false,
                 'status' => false,
-                'message' => 'Your account has been suspended. Please contact support.',
+                'message' => 'Your account has been suspended'.($reason !== '' ? ': '.rtrim($reason, '.').'.' : '.').' Please contact support if you believe this is a mistake.',
+                'suspension_reason' => $reason !== '' ? $reason : null,
             ], 403);
         }
 

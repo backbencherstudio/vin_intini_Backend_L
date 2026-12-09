@@ -35,6 +35,7 @@ use App\Models\UserBlock;
 use App\Models\UserFollow;
 use App\Models\UserJobPreference;
 use App\Models\UserReport;
+use App\Services\Safety\AccountModerationService;
 use Carbon\Carbon;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\JsonResponse;
@@ -355,6 +356,7 @@ class UserManagementController extends Controller
                 'is_suspended' => (bool) $user->is_suspended,
                 'status' => $user->trashed() ? 'deleted' : ($user->is_suspended ? 'suspended' : 'active'),
                 'suspended_at' => $user->suspended_at?->format('d M Y, h:i A'),
+                'suspension_reason' => $user->suspension_reason,
                 'is_deleted' => $user->trashed(),
                 'deleted_at' => $user->deleted_at?->format('d M Y, h:i A'),
                 'is_admin' => $user->hasRole('admin'),
@@ -512,7 +514,13 @@ class UserManagementController extends Controller
         /** @var User $user */
         $user = User::withTrashed()->findOrFail($id);
 
-        if ($user->hasRole('admin') || $user->email === 'admin@gmail.com') {
+        $request->validate([
+            'reason' => ['nullable', 'string', 'max:1000'],
+        ]);
+
+        $accountModeration = app(AccountModerationService::class);
+
+        if (! $accountModeration->canBeSuspended($user)) {
             return response()->json([
                 'success' => false,
                 'message' => 'Admin accounts cannot be suspended.',
@@ -520,19 +528,17 @@ class UserManagementController extends Controller
         }
 
         if ($request->has('is_suspended')) {
-            $user->is_suspended = filter_var($request->input('is_suspended'), FILTER_VALIDATE_BOOLEAN);
+            $suspend = filter_var($request->input('is_suspended'), FILTER_VALIDATE_BOOLEAN);
         } elseif ($request->filled('status')) {
-            $user->is_suspended = $request->input('status') === 'suspended';
+            $suspend = $request->input('status') === 'suspended';
         } else {
-            $user->is_suspended = ! $user->is_suspended;
+            $suspend = ! $user->is_suspended;
         }
 
-        $user->suspended_at = $user->is_suspended ? now() : null;
-        $user->save();
-
-        if ($user->is_suspended) {
-            LoginActivity::where('user_id', $user->id)->update(['is_active' => false]);
-        }
+        // Records the reason, signs the member out everywhere, audits and emails them.
+        $suspend
+            ? $accountModeration->suspend($user, $request->user(), $request->input('reason'), ['source' => 'user_management'])
+            : $accountModeration->reactivate($user, $request->user());
 
         return response()->json([
             'success' => true,
@@ -544,6 +550,7 @@ class UserManagementController extends Controller
                 'is_suspended' => (bool) $user->is_suspended,
                 'status' => $user->is_suspended ? 'suspended' : 'active',
                 'suspended_at' => $user->suspended_at?->toIso8601String(),
+                'suspension_reason' => $user->suspension_reason,
             ],
         ], 200);
     }

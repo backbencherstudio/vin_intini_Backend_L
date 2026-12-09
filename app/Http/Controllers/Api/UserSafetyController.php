@@ -11,7 +11,6 @@ use App\Models\UserReport;
 use App\Services\Safety\ReportService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
-use Illuminate\Validation\Rule;
 
 class UserSafetyController extends Controller
 {
@@ -104,13 +103,8 @@ class UserSafetyController extends Controller
      */
     public function reportUser(Request $request, User $user): JsonResponse
     {
-        $validated = $request->validate([
-            'reason' => ['required', 'string', Rule::in(array_keys(UserReport::REASON_LABELS))],
-            'details' => ['nullable', 'string', 'max:1000'],
-            'conversation_id' => ['nullable', 'integer', 'exists:conversations,id'],
-            'industry_conversation_id' => ['nullable', 'integer', 'exists:industry_conversations,id'],
-            'also_block' => ['sometimes', 'boolean'],
-        ]);
+        // Legacy endpoint kept for older app builds; new clients use POST /api/reports.
+        $validated = $request->validate(ReportController::reportRules(), ReportController::reportMessages());
 
         $result = $this->reportService->submitReport(
             $request->user(),

@@ -13,6 +13,7 @@ use App\Models\User;
 use App\Models\UserReport;
 use App\Notifications\CommentModeratedNotification;
 use App\Notifications\PostModeratedNotification;
+use App\Services\Safety\ReportResolutionService;
 use App\Services\Security\SecurityAuditService;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
@@ -28,6 +29,7 @@ class PostModerationService
 {
     public function __construct(
         protected SecurityAuditService $auditService,
+        protected ReportResolutionService $reportResolution,
     ) {}
 
     /**
@@ -251,20 +253,16 @@ class PostModerationService
     {
         $note = $note !== null && trim($note) !== '' ? trim($note) : 'Resolved from Post Management.';
 
-        $openReports = UserReport::query()
-            ->where('reportable_type', UserReport::TYPE_POST)
-            ->where('reportable_id', $postId)
-            ->whereIn('status', [UserReport::STATUS_PENDING, UserReport::STATUS_REVIEWED]);
-
-        (clone $openReports)->whereNull('admin_note')->update(['admin_note' => $note]);
-
-        $openReports->update([
-            'status' => UserReport::STATUS_RESOLVED,
-            'moderation_action' => UserReport::ACTION_REMOVE_CONTENT,
-            'reviewed_by' => $admin->id,
-            'reviewed_at' => now(),
-            'updated_at' => now(),
-        ]);
+        // Closes the reports and tells every reporter that action was taken.
+        $this->reportResolution->close(
+            UserReport::query()
+                ->where('reportable_type', UserReport::TYPE_POST)
+                ->where('reportable_id', $postId),
+            UserReport::STATUS_RESOLVED,
+            UserReport::ACTION_REMOVE_CONTENT,
+            $admin,
+            $note,
+        );
     }
 
     private function decrementCommentTotal(Post $post, int $by): void

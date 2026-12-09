@@ -13,6 +13,7 @@ use App\Http\Controllers\Admin\Api\IndustryCategoryController;
 use App\Http\Controllers\Admin\Api\InstitutionReportController;
 use App\Http\Controllers\Admin\Api\IntegrationSettingController;
 use App\Http\Controllers\Admin\Api\JobManagementController;
+use App\Http\Controllers\Admin\Api\ModerationAppealController;
 use App\Http\Controllers\Admin\Api\PageController;
 use App\Http\Controllers\Admin\Api\PartnerManagementController;
 use App\Http\Controllers\Admin\Api\PlanController;
@@ -95,6 +96,8 @@ Route::prefix('admin')->group(function (): void {
         Route::patch('reports/{id}/status', [UserReportController::class, 'updateStatus'])->whereNumber('id');
         Route::patch('reports/{id}/note', [UserReportController::class, 'updateNote'])->whereNumber('id');
         Route::delete('reports/{id}', [UserReportController::class, 'destroy'])->whereNumber('id');
+        Route::get('appeals', [ModerationAppealController::class, 'index']);
+        Route::post('appeals/{id}/decide', [ModerationAppealController::class, 'decide'])->whereNumber('id');
     });
 
     // Partners (Pro Industry Companies) Management

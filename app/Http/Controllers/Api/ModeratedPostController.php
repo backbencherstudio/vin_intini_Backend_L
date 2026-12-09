@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Http\Controllers\Api;
 
 use App\Http\Controllers\Controller;
+use App\Models\ModerationAppeal;
 use App\Models\Post;
 use App\Models\PostMedia;
 use Illuminate\Database\Eloquent\Builder;
@@ -65,6 +66,76 @@ class ModeratedPostController extends Controller
         ]);
     }
 
+    /**
+     * Ask Trust & Safety to review the decision to hide one of my posts.
+     * One appeal per takedown; a second one needs the post to be hidden again.
+     */
+    public function appeal(Request $request, int $id): JsonResponse
+    {
+        $validated = $request->validate([
+            'message' => ['required', 'string', 'min:10', 'max:1000'],
+        ], [
+            'message.min' => 'Please explain in at least 10 characters why this decision should be reviewed.',
+        ]);
+
+        $post = $this->ownHiddenPosts($request)->find($id);
+        if (! $post instanceof Post) {
+            return response()->json([
+                'success' => false,
+                'message' => 'This post is not hidden or no longer exists.',
+            ], 404);
+        }
+
+        if ($this->latestAppeal($post) instanceof ModerationAppeal) {
+            return response()->json([
+                'success' => false,
+                'message' => 'You have already appealed this decision.',
+            ], 422);
+        }
+
+        $appeal = ModerationAppeal::create([
+            'user_id' => $request->user()->id,
+            'appealable_type' => ModerationAppeal::TYPE_POST,
+            'appealable_id' => $post->id,
+            'message' => trim($validated['message']),
+            'status' => ModerationAppeal::STATUS_PENDING,
+        ]);
+
+        return response()->json([
+            'success' => true,
+            'message' => 'Appeal submitted. Our Trust & Safety team will review it and let you know.',
+            'data' => $this->serializeAppeal($appeal),
+        ], 201);
+    }
+
+    /**
+     * The appeal filed against the current takedown of the post, if any.
+     */
+    private function latestAppeal(Post $post): ?ModerationAppeal
+    {
+        return ModerationAppeal::query()
+            ->where('appealable_type', ModerationAppeal::TYPE_POST)
+            ->where('appealable_id', $post->id)
+            ->where('created_at', '>=', $post->hidden_at)
+            ->latest('id')
+            ->first();
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function serializeAppeal(ModerationAppeal $appeal): array
+    {
+        return [
+            'id' => $appeal->id,
+            'status' => $appeal->status,
+            'message' => $appeal->message,
+            'response' => $appeal->isPending() ? null : $appeal->admin_note,
+            'submitted_at_formatted' => $appeal->created_at?->format('M d, Y h:i A'),
+            'decided_at_formatted' => $appeal->reviewed_at?->format('M d, Y h:i A'),
+        ];
+    }
+
     private function ownHiddenPosts(Request $request): Builder
     {
         return Post::withModerated()
@@ -102,6 +173,7 @@ class ModeratedPostController extends Controller
             'hidden_at_formatted' => $post->hidden_at?->format('M d, Y h:i A'),
             'created_at' => $post->created_at?->toIso8601String(),
             'created_at_formatted' => $post->created_at?->format('M d, Y h:i A'),
+            'appeal' => ($appeal = $this->latestAppeal($post)) instanceof ModerationAppeal ? $this->serializeAppeal($appeal) : null,
         ];
     }
 }

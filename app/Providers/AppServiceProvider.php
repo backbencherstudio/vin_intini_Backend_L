@@ -143,6 +143,20 @@ class AppServiceProvider extends ServiceProvider
             });
         });
 
+        // Reports and appeals: enough for genuine use, too few for mass-report campaigns.
+        RateLimiter::for('safety-report', function (Request $request) {
+            $key = 'safety-report:'.($request->user()?->id ?: $request->ip());
+            $tooMany = fn () => response()->json([
+                'success' => false,
+                'message' => 'You have sent a lot of reports recently. Please wait a while before reporting again.',
+            ], 429);
+
+            return [
+                Limit::perMinute(5)->by($key.':minute')->response($tooMany),
+                Limit::perHour(20)->by($key.':hour')->response($tooMany),
+            ];
+        });
+
         RateLimiter::for('messaging-action', function (Request $request) {
             $key = $request->user()?->id ?: $request->ip();
 

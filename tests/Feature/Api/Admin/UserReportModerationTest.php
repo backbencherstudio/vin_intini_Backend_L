@@ -170,7 +170,13 @@ class UserReportModerationTest extends TestCase
             ->deleteJson("/api/admin/user-manage/reports/{$report->id}")
             ->assertOk();
 
-        $this->assertDatabaseMissing('user_reports', ['id' => $report->id]);
+        // Archived, not erased: gone from the queue but kept for the audit trail.
+        $this->assertSoftDeleted('user_reports', ['id' => $report->id]);
+        $this->actingAs($this->admin, 'api')
+            ->getJson('/api/admin/user-manage/reports?status=all')
+            ->assertOk()
+            ->assertJsonMissing(['id' => $report->id]);
+        $this->assertDatabaseHas('security_audit_logs', ['event' => 'admin.report.archived']);
     }
 
     public function test_open_queue_lists_undecided_reports_oldest_first(): void

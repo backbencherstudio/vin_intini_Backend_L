@@ -271,6 +271,7 @@ Route::middleware('profile_completed')->group(function (): void {
     // Author's own posts hidden by Trust & Safety (owner-only view)
     Route::get('/my-moderated-posts', [ModeratedPostController::class, 'index']);
     Route::get('/my-moderated-posts/{id}', [ModeratedPostController::class, 'show'])->whereNumber('id');
+    Route::post('/my-moderated-posts/{id}/appeal', [ModeratedPostController::class, 'appeal'])->whereNumber('id')->middleware('throttle:safety-report');
 
     Route::get('/newsfeed', [NewsfeedController::class, 'newsFeed']);
     Route::get('/single-post/{id}', [NewsfeedController::class, 'singlePost']);
@@ -338,11 +339,12 @@ Route::middleware('profile_completed')->group(function (): void {
     Route::delete('/industry-messages/{message}/react', [IndustryMessageController::class, 'unreact'])->middleware('throttle:messaging-action');
 
     // user safety & unified reporting
-    Route::post('/reports', [ReportController::class, 'store'])->middleware('throttle:messaging-action');
+    Route::post('/reports', [ReportController::class, 'store'])->middleware('throttle:safety-report');
+    Route::get('/my-reports', [ReportController::class, 'mine']);
     Route::get('/safety/blocked-users', [UserSafetyController::class, 'blockedUsers']);
     Route::post('/users/{user}/block', [UserSafetyController::class, 'blockUser'])->middleware('throttle:messaging-action');
     Route::delete('/users/{user}/block', [UserSafetyController::class, 'unblockUser'])->middleware('throttle:messaging-action');
-    Route::post('/users/{user}/report', [UserSafetyController::class, 'reportUser'])->middleware('throttle:messaging-action');
+    Route::post('/users/{user}/report', [UserSafetyController::class, 'reportUser'])->middleware('throttle:safety-report');
 
     // plans & subscription routes
     Route::get('/plans', [SubscriptionController::class, 'plans']);

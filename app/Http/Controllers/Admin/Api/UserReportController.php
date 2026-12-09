@@ -9,7 +9,9 @@ use App\Models\IndustryMessage;
 use App\Models\Message;
 use App\Models\UserBlock;
 use App\Models\UserReport;
+use App\Services\Safety\ReportResolutionService;
 use App\Services\Safety\ReportService;
+use App\Services\Security\SecurityAuditService;
 use Carbon\Carbon;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\JsonResponse;
@@ -21,6 +23,8 @@ class UserReportController extends Controller
 {
     public function __construct(
         protected ReportService $reportService,
+        protected ReportResolutionService $reportResolution,
+        protected SecurityAuditService $auditService,
     ) {}
 
     /**
@@ -48,6 +52,9 @@ class UserReportController extends Controller
         $summary = [
             'total_reports' => UserReport::count(),
             'open_reports' => UserReport::whereIn('status', UserReport::OPEN_STATUSES)->count(),
+            'high_priority_open' => UserReport::whereIn('status', UserReport::OPEN_STATUSES)
+                ->whereIn('reason', UserReport::HIGH_PRIORITY_REASONS)
+                ->count(),
             'pending_reports' => UserReport::where('status', UserReport::STATUS_PENDING)->count(),
             'reviewed_reports' => UserReport::where('status', UserReport::STATUS_REVIEWED)->count(),
             'resolved_reports' => UserReport::where('status', UserReport::STATUS_RESOLVED)->count(),
@@ -64,8 +71,12 @@ class UserReportController extends Controller
             ]);
 
         if ($status === 'open') {
-            // The moderation queue: everything awaiting a decision, oldest first.
-            $query->whereIn('status', UserReport::OPEN_STATUSES)->oldest('id');
+            // The moderation queue: everything awaiting a decision — potentially
+            // harmful reasons first, then oldest first within each priority.
+            $placeholders = implode(',', array_fill(0, count(UserReport::HIGH_PRIORITY_REASONS), '?'));
+            $query->whereIn('status', UserReport::OPEN_STATUSES)
+                ->orderByRaw("CASE WHEN reason IN ({$placeholders}) THEN 0 ELSE 1 END", UserReport::HIGH_PRIORITY_REASONS)
+                ->oldest('id');
         } else {
             $query->latest('id');
 
@@ -259,18 +270,27 @@ class UserReportController extends Controller
             $action = UserReport::ACTION_REMOVE_AND_SUSPEND;
         }
 
+        $admin = $request->user();
+        $wasOpen = $report->isOpen();
+        $previousStatus = $report->status;
+
+        $note = $report->admin_note;
         if ($request->exists('admin_note')) {
             $note = trim((string) ($validated['admin_note'] ?? ''));
-            $report->admin_note = $note !== '' ? $note : null;
+            $note = $note !== '' ? $note : null;
         }
 
         if ($action !== UserReport::ACTION_NONE) {
-            $this->reportService->applyModerationAction(
-                $report,
-                $action,
-                $report->admin_note ?: $report->details,
-                $request->user(),
-            );
+            $this->reportService->applyModerationAction($report, $action, $note ?: $report->details, $admin);
+        }
+
+        // Some takedowns (e.g. hiding a post) already close and announce every open
+        // report on the item; re-read so this one isn't announced twice.
+        $report->refresh();
+        $alreadyAnnounced = $wasOpen && ! $report->isOpen();
+
+        $report->admin_note = $note;
+        if ($action !== UserReport::ACTION_NONE) {
             $report->moderation_action = $action;
         }
 
@@ -281,23 +301,38 @@ class UserReportController extends Controller
             $report->reviewed_by = null;
             $report->reviewed_at = null;
         } else {
-            $report->reviewed_by = $request->user()?->id;
+            $report->reviewed_by = $admin?->id;
             $report->reviewed_at = now();
         }
 
         $report->save();
 
+        if ($wasOpen && ! $report->isOpen() && ! $alreadyAnnounced) {
+            $this->reportResolution->notifyReporter($report);
+        }
+
         // Once the content is gone, the other open reports about it are settled by the same decision.
         $relatedResolved = 0;
         if (in_array($action, [UserReport::ACTION_REMOVE_CONTENT, UserReport::ACTION_REMOVE_AND_SUSPEND], true)) {
-            $relatedResolved = $this->openRelatedReports($report)->update([
-                'status' => UserReport::STATUS_RESOLVED,
-                'moderation_action' => $action,
-                'reviewed_by' => $request->user()?->id,
-                'reviewed_at' => now(),
-                'updated_at' => now(),
-            ]);
+            $relatedResolved = $this->reportResolution->close(
+                $this->openRelatedReports($report),
+                UserReport::STATUS_RESOLVED,
+                $action,
+                $admin,
+            );
         }
+
+        $this->auditService->log($admin, 'admin.report.decided', [
+            'report_id' => $report->id,
+            'reportable_type' => $report->reportable_type,
+            'reportable_id' => $report->reportable_id,
+            'reported_user_id' => $report->reported_user_id,
+            'from_status' => $previousStatus,
+            'to_status' => $report->status,
+            'moderation_action' => $action,
+            'related_resolved' => $relatedResolved,
+            'note' => $note,
+        ], $action === UserReport::ACTION_NONE ? 'info' : 'warning', $request);
 
         $report->load([
             'reporter' => fn ($q) => $q->withTrashed(),
@@ -372,16 +407,24 @@ class UserReportController extends Controller
     }
 
     /**
-     * Permanently delete a report record.
+     * Remove a report from the queue. It is archived (soft deleted), not
+     * erased, so the moderation history stays auditable.
      */
-    public function destroy(int $id): JsonResponse
+    public function destroy(Request $request, int $id): JsonResponse
     {
         $report = UserReport::findOrFail($id);
         $report->delete();
 
+        $this->auditService->log($request->user(), 'admin.report.archived', [
+            'report_id' => $report->id,
+            'status' => $report->status,
+            'reportable_type' => $report->reportable_type,
+            'reportable_id' => $report->reportable_id,
+        ], 'warning', $request);
+
         return response()->json([
             'success' => true,
-            'message' => 'Report record deleted successfully.',
+            'message' => 'Report removed from the queue. It is kept in the moderation archive.',
         ]);
     }
 
@@ -436,6 +479,7 @@ class UserReportController extends Controller
             'reportable_id' => $report->reportable_id ?? $report->reported_user_id,
             'reason' => $report->reason,
             'reason_label' => UserReport::REASON_LABELS[$report->reason] ?? ucfirst($report->reason),
+            'is_high_priority' => $report->isHighPriority(),
             'details' => $report->details,
             'status' => $report->status ?: UserReport::STATUS_PENDING,
             'moderation_action' => $report->moderation_action,

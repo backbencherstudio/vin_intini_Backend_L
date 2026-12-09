@@ -6,9 +6,12 @@ namespace App\Models;
 
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
+use Illuminate\Database\Eloquent\SoftDeletes;
 
 class UserReport extends Model
 {
+    use SoftDeletes;
+
     public const STATUS_PENDING = 'pending';
 
     public const STATUS_REVIEWED = 'reviewed';
@@ -46,6 +49,10 @@ class UserReport extends Model
 
     public const TYPE_INDUSTRY_MESSAGE = 'industry_message';
 
+    public const TYPE_COMMENT = 'comment';
+
+    public const TYPE_REPLY = 'reply';
+
     public const REPORTABLE_TYPES = [
         self::TYPE_USER,
         self::TYPE_POST,
@@ -55,6 +62,8 @@ class UserReport extends Model
         self::TYPE_INDUSTRY,
         self::TYPE_MESSAGE,
         self::TYPE_INDUSTRY_MESSAGE,
+        self::TYPE_COMMENT,
+        self::TYPE_REPLY,
     ];
 
     public const REPORTABLE_LABELS = [
@@ -66,6 +75,8 @@ class UserReport extends Model
         self::TYPE_INDUSTRY => 'Company / Industry',
         self::TYPE_MESSAGE => 'Direct Message',
         self::TYPE_INDUSTRY_MESSAGE => 'Company Message',
+        self::TYPE_COMMENT => 'Comment',
+        self::TYPE_REPLY => 'Reply',
     ];
 
     public const ACTION_NONE = 'none';
@@ -94,6 +105,25 @@ class UserReport extends Model
         'hate_speech' => 'Hate Speech / Discrimination',
         'other' => 'Other',
     ];
+
+    /** Reasons that can cause real-world harm; they are reviewed first. */
+    public const HIGH_PRIORITY_REASONS = ['harassment', 'hate_speech', 'scam'];
+
+    /**
+     * After a report on an item is closed, the same member cannot report that
+     * item again for this many days (stops repeat-report pressure campaigns).
+     */
+    public const REPORT_AGAIN_COOLDOWN_DAYS = 7;
+
+    public function isOpen(): bool
+    {
+        return in_array($this->status, self::OPEN_STATUSES, true);
+    }
+
+    public function isHighPriority(): bool
+    {
+        return in_array($this->reason, self::HIGH_PRIORITY_REASONS, true);
+    }
 
     protected $fillable = [
         'reporter_id',

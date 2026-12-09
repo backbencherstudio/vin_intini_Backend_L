@@ -8,31 +8,43 @@ use App\Enums\IndustryJobPostStatus;
 use App\Events\IndustryMessageDeleted;
 use App\Events\MessageDeleted;
 use App\Events\UserBlockUpdated;
+use App\Models\Comment;
+use App\Models\Connection;
 use App\Models\Conversation;
 use App\Models\Industry;
 use App\Models\IndustryConversation;
 use App\Models\IndustryJobPost;
 use App\Models\IndustryMessage;
 use App\Models\IndustryProduct;
-use App\Models\LoginActivity;
 use App\Models\Message;
 use App\Models\Post;
 use App\Models\Publication;
+use App\Models\Reply;
 use App\Models\User;
 use App\Models\UserBlock;
 use App\Models\UserReport;
+use App\Notifications\ContentModeratedNotification;
+use App\Notifications\JobRejectedNotification;
 use App\Services\Industry\IndustryProductService;
 use App\Services\Messaging\MessageSupportService;
+use App\Services\Social\PostModerationService;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Http\Exceptions\HttpResponseException;
+use Illuminate\Notifications\Notification;
 use Illuminate\Support\Collection;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Str;
 
 class ReportService
 {
+    /** Job states members can see; drafts, pending, rejected and archived jobs are private. */
+    private const PUBLIC_JOB_STATUSES = ['published', 'paused', 'closed', 'expired'];
+
     public function __construct(
         protected MessageSupportService $support,
         protected IndustryProductService $productService,
+        protected PostModerationService $postModeration,
+        protected AccountModerationService $accountModeration,
     ) {}
 
     /**
@@ -51,7 +63,8 @@ class ReportService
         $label = UserReport::REPORTABLE_LABELS[$type] ?? ucfirst($type);
 
         $target = $this->resolveTarget($type, $identifier, withTrashed: false);
-        if (! $target instanceof Model) {
+        // Items the reporter cannot see are treated as missing, so IDs can't be probed.
+        if (! $target instanceof Model || ! $this->reporterCanSee($reporter, $target)) {
             $this->abortJson(404, "The reported {$label} could not be found.");
         }
 
@@ -115,6 +128,21 @@ class ReportService
             $this->abortJson(
                 422,
                 'You already have an active report for this item. Our Trust & Safety team is reviewing it.'
+            );
+        }
+
+        $recentlyDecided = UserReport::query()
+            ->where('reporter_id', $reporter->id)
+            ->where('reportable_type', $type)
+            ->where('reportable_id', $resolvedId)
+            ->whereNotIn('status', UserReport::OPEN_STATUSES)
+            ->where('reviewed_at', '>=', now()->subDays(UserReport::REPORT_AGAIN_COOLDOWN_DAYS))
+            ->exists();
+
+        if ($recentlyDecided) {
+            $this->abortJson(
+                422,
+                'You reported this recently and our team has already reviewed it. You can see the outcome in My reports.'
             );
         }
 
@@ -251,8 +279,76 @@ class ReportService
                     : IndustryMessage::with(['conversation.industry', 'sender'])->find($numericId))
                 : null,
 
+            UserReport::TYPE_COMMENT => $numericId !== null
+                ? Comment::with(['user' => fn ($q) => $q->withTrashed()])->find($numericId)
+                : null,
+
+            UserReport::TYPE_REPLY => $numericId !== null
+                ? Reply::with(['user' => fn ($q) => $q->withTrashed(), 'comment'])->find($numericId)
+                : null,
+
             default => null,
         };
+    }
+
+    /**
+     * Whether the reporter can actually see the item, using the same rules
+     * as the feed and listing pages.
+     */
+    private function reporterCanSee(User $reporter, Model $target): bool
+    {
+        return match (true) {
+            $target instanceof Post => $this->canSeePost($reporter, $target),
+            $target instanceof Comment => $this->canSeePostId($reporter, (int) $target->post_id),
+            $target instanceof Reply => $this->canSeePostId($reporter, (int) ($target->post_id ?? $target->comment?->post_id)),
+            $target instanceof IndustryJobPost => (int) $target->created_by === (int) $reporter->id
+                || in_array($this->enumValue($target->status), self::PUBLIC_JOB_STATUSES, true),
+            $target instanceof IndustryProduct => (int) $target->creator_id === (int) $reporter->id
+                || $target->status === 'active',
+            $target instanceof Publication => (int) $target->creator_id === (int) $reporter->id
+                || in_array($target->status, Publication::LIVE_STATUSES, true),
+            $target instanceof Industry => (int) $target->created_by === (int) $reporter->id
+                || $target->status !== 'paused',
+            // Users and messages: existence and participation are checked elsewhere.
+            default => true,
+        };
+    }
+
+    private function canSeePostId(User $reporter, int $postId): bool
+    {
+        $post = $postId > 0 ? Post::with('industryLink')->find($postId) : null;
+
+        return $post instanceof Post && $this->canSeePost($reporter, $post);
+    }
+
+    private function canSeePost(User $reporter, Post $post): bool
+    {
+        if ((int) $post->user_id === (int) $reporter->id) {
+            return true;
+        }
+
+        if ($post->isCompanyPost()) {
+            return $post->isVisibleTo($reporter);
+        }
+
+        return match ($post->visibility) {
+            'public' => true,
+            'connections' => Connection::accepted()
+                ->where(function ($q) use ($reporter, $post): void {
+                    $q->where(fn ($q2) => $q2->where('sender_id', $reporter->id)->where('receiver_id', $post->user_id))
+                        ->orWhere(fn ($q2) => $q2->where('sender_id', $post->user_id)->where('receiver_id', $reporter->id));
+                })
+                ->exists(),
+            'groups' => $post->groups()
+                ->whereHas('users', fn ($q) => $q->where('group_users.user_id', $reporter->id)->where('group_users.status', '!=', 'banned'))
+                ->exists(),
+            default => false,
+        };
+    }
+
+    private function enumValue(mixed $value): string
+    {
+        return $value instanceof \BackedEnum ? (string) $value->value : (string) $value;
     }
 
     /**
@@ -332,6 +428,20 @@ class ReportService
             $loaded[UserReport::TYPE_INDUSTRY_MESSAGE] = IndustryMessage::withTrashed()
                 ->with(['conversation.industry' => fn ($q) => $q->withTrashed(), 'sender' => fn ($q) => $q->withTrashed()])
                 ->whereIn('id', array_unique($groupedIds[UserReport::TYPE_INDUSTRY_MESSAGE]))
+                ->get()
+                ->keyBy('id');
+        }
+
+        if (! empty($groupedIds[UserReport::TYPE_COMMENT])) {
+            $loaded[UserReport::TYPE_COMMENT] = Comment::with(['user' => fn ($q) => $q->withTrashed()])
+                ->whereIn('id', array_unique($groupedIds[UserReport::TYPE_COMMENT]))
+                ->get()
+                ->keyBy('id');
+        }
+
+        if (! empty($groupedIds[UserReport::TYPE_REPLY])) {
+            $loaded[UserReport::TYPE_REPLY] = Reply::with(['user' => fn ($q) => $q->withTrashed(), 'comment'])
+                ->whereIn('id', array_unique($groupedIds[UserReport::TYPE_REPLY]))
                 ->get()
                 ->keyBy('id');
         }
@@ -510,6 +620,29 @@ class ReportService
                 'public_url' => $model->industry_conversation_id ? "/mu/message/company/{$model->industry_conversation_id}" : null,
             ],
 
+            ($type === UserReport::TYPE_COMMENT && $model instanceof Comment)
+                || ($type === UserReport::TYPE_REPLY && $model instanceof Reply) => (function () use ($type, $model): array {
+                    $body = $model instanceof Comment ? $model->comment : $model->reply;
+                    $author = trim(($model->user?->first_name ?? '').' '.($model->user?->last_name ?? ''));
+                    $text = trim((string) preg_replace('/\s+/u', ' ', strip_tags((string) $body)));
+                    $postId = $model instanceof Comment ? $model->post_id : ($model->post_id ?? $model->comment?->post_id);
+
+                    return [
+                        'type' => $type,
+                        'type_label' => UserReport::REPORTABLE_LABELS[$type],
+                        'id' => $model->id,
+                        'post_id' => $postId ? (int) $postId : null,
+                        'exists' => true,
+                        'is_removed' => false,
+                        'title' => ($type === UserReport::TYPE_REPLY ? 'Reply' : 'Comment').($author !== '' ? " by {$author}" : ''),
+                        'subtitle' => $postId ? "On post #{$postId}" : null,
+                        'excerpt' => $text !== '' ? Str::limit($text, 180) : '[Image only]',
+                        'image_url' => $model->user?->profile_image_url,
+                        'status' => 'active',
+                        'public_url' => null,
+                    ];
+                })(),
+
             default => [
                 'type' => $type,
                 'type_label' => UserReport::REPORTABLE_LABELS[$type] ?? ucfirst($type),
@@ -551,26 +684,24 @@ class ReportService
                 $this->abortJson(404, 'Reported user account could not be found.');
             }
 
-            if ($reportedUser->hasRole('admin') || $reportedUser->email === 'admin@gmail.com') {
+            if (! $this->accountModeration->canBeSuspended($reportedUser)) {
                 $this->abortJson(403, 'Admin accounts cannot be suspended.');
-            }
-
-            if (! $reportedUser->is_suspended) {
-                $reportedUser->is_suspended = true;
-                $reportedUser->suspended_at = now();
-                $reportedUser->save();
-
-                LoginActivity::where('user_id', $reportedUser->id)->update(['is_active' => false]);
             }
         }
 
+        // Take the content down first: if that fails, nobody is suspended for it.
         if ($removeContent) {
             $this->takedownTarget($report, $reasonNote, $admin);
+        }
+
+        if ($suspendOwner) {
+            $this->accountModeration->suspend($report->reportedUser, $admin, $reasonNote, ['report_id' => $report->id]);
         }
     }
 
     /**
-     * Remove, reject, or pause the offending reported entity safely according to its domain model.
+     * Take the reported item down the way its own module would — reversibly
+     * where possible — and tell the owner what was removed and why.
      */
     private function takedownTarget(UserReport $report, ?string $reasonNote, ?User $admin): void
     {
@@ -590,27 +721,56 @@ class ReportService
             $cleanReason = 'Removed by Mind Unite Trust & Safety moderation.';
         }
 
+        if (in_array($type, [UserReport::TYPE_POST, UserReport::TYPE_COMMENT, UserReport::TYPE_REPLY], true) && ! $admin instanceof User) {
+            $this->abortJson(403, 'Only an administrator can remove this content.');
+        }
+
         if ($type === UserReport::TYPE_POST && $target instanceof Post) {
-            $target->delete();
+            // Hidden, not deleted: reversible, the author is notified and can appeal.
+            $this->postModeration->hide($target, $admin, $cleanReason);
+        } elseif ($type === UserReport::TYPE_COMMENT && $target instanceof Comment) {
+            $this->postModeration->deleteComment($target, $admin, $cleanReason);
+        } elseif ($type === UserReport::TYPE_REPLY && $target instanceof Reply) {
+            $this->postModeration->deleteReply($target, $admin, $cleanReason);
         } elseif ($type === UserReport::TYPE_JOB && $target instanceof IndustryJobPost) {
-            $target->status = IndustryJobPostStatus::REJECTED;
-            $target->rejection_reason = $cleanReason;
-            $target->reviewed_at = now();
-            $target->save();
+            if ($this->enumValue($target->status) !== IndustryJobPostStatus::REJECTED->value) {
+                $target->status = IndustryJobPostStatus::REJECTED;
+                $target->rejection_reason = $cleanReason;
+                $target->reviewed_at = now();
+                $target->save();
+
+                $this->notifyOwners(
+                    [$target->industry?->created_by, $target->created_by],
+                    new JobRejectedNotification($target, $cleanReason, $admin),
+                );
+            }
         } elseif ($type === UserReport::TYPE_PRODUCT && $target instanceof IndustryProduct) {
+            // The product service notifies the owner with the reason.
             if (! $target->trashed() && $target->status !== 'rejected') {
                 $this->productService->rejectProduct($target, $cleanReason, $admin);
             }
         } elseif ($type === UserReport::TYPE_PUBLICATION && $target instanceof Publication) {
-            $target->status = 'inactive';
-            $target->save();
             if (! $target->trashed()) {
+                $target->status = Publication::STATUS_INACTIVE;
+                $target->save();
                 $target->delete();
+
+                $this->notifyOwners(
+                    [$target->creator_id ?: $target->industry?->created_by],
+                    new ContentModeratedNotification('publication', 'publication', $target->title, ContentModeratedNotification::ACTION_REMOVED, $cleanReason),
+                );
             }
         } elseif ($type === UserReport::TYPE_INDUSTRY && $target instanceof Industry) {
-            $target->status = 'paused';
-            $target->paused_at = now();
-            $target->save();
+            if ($target->status !== 'paused') {
+                $target->status = 'paused';
+                $target->paused_at = now();
+                $target->save();
+
+                $this->notifyOwners(
+                    [$target->created_by],
+                    new ContentModeratedNotification('company', 'company page', $target->name, ContentModeratedNotification::ACTION_PAUSED, $cleanReason),
+                );
+            }
         } elseif ($type === UserReport::TYPE_MESSAGE && $target instanceof Message) {
             if (! $target->trashed()) {
                 $target->delete();
@@ -619,6 +779,11 @@ class ReportService
                 if ($conversation && $conversation->last_message_id === $target->id) {
                     $conversation->update(['last_message_id' => $conversation->messages()->max('id')]);
                 }
+
+                $this->notifyOwners(
+                    [$target->sender_id],
+                    new ContentModeratedNotification('message', 'message', $target->message, ContentModeratedNotification::ACTION_REMOVED, $cleanReason),
+                );
             }
             $this->support->purgeStoredAttachment($target, respectActiveReports: false);
         } elseif ($type === UserReport::TYPE_INDUSTRY_MESSAGE && $target instanceof IndustryMessage) {
@@ -629,8 +794,34 @@ class ReportService
                 if ($conversation && $conversation->last_message_id === $target->id) {
                     $conversation->update(['last_message_id' => $conversation->messages()->max('id')]);
                 }
+
+                $this->notifyOwners(
+                    [$this->extractOwnerId($type, $target)],
+                    new ContentModeratedNotification('company_message', 'message', $target->message, ContentModeratedNotification::ACTION_REMOVED, $cleanReason),
+                );
             }
             $this->support->purgeStoredAttachment($target, respectActiveReports: false);
+        }
+    }
+
+    /**
+     * @param  array<int, int|string|null>  $userIds
+     */
+    private function notifyOwners(array $userIds, Notification $notification): void
+    {
+        $ids = array_values(array_unique(array_filter(array_map('intval', $userIds))));
+
+        foreach (User::whereIn('id', $ids)->get() as $owner) {
+            try {
+                $owner->notify($notification);
+            } catch (\Throwable $e) {
+                // A broadcast or push outage must never undo a completed takedown.
+                Log::warning('Failed to notify owner about content takedown.', [
+                    'owner_id' => $owner->id,
+                    'notification' => class_basename($notification),
+                    'error' => $e->getMessage(),
+                ]);
+            }
         }
     }
 
@@ -656,6 +847,8 @@ class ReportService
             $type === UserReport::TYPE_INDUSTRY_MESSAGE && $target instanceof IndustryMessage => $target->sender_type === 'industry'
                 ? ($target->conversation?->industry?->created_by ? (int) $target->conversation->industry->created_by : null)
                 : ($target->sender_id ? (int) $target->sender_id : null),
+            $type === UserReport::TYPE_COMMENT && $target instanceof Comment => $target->user_id ? (int) $target->user_id : null,
+            $type === UserReport::TYPE_REPLY && $target instanceof Reply => $target->user_id ? (int) $target->user_id : null,
             default => null,
         };
     }

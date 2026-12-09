@@ -48,6 +48,7 @@ class User extends Authenticatable implements JWTSubject
         'recovery_email_verified_at',
         'is_suspended',
         'suspended_at',
+        'suspension_reason',
     ];
 
     protected $hidden = [

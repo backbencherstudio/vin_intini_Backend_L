@@ -471,6 +471,7 @@ class UserManagementTest extends TestCase
             'password' => bcrypt('password123'),
             'is_verified' => true,
             'is_suspended' => true,
+            'suspension_reason' => 'Repeated harassment',
         ]);
         $user->assignRole($this->userRole);
 
@@ -481,6 +482,7 @@ class UserManagementTest extends TestCase
 
         $response->assertStatus(403)
             ->assertJsonPath('success', false)
-            ->assertJsonPath('message', 'Your account has been suspended. Please contact support.');
+            ->assertJsonPath('suspension_reason', 'Repeated harassment')
+            ->assertJsonPath('message', 'Your account has been suspended: Repeated harassment. Please contact support if you believe this is a mistake.');
     }
 }
