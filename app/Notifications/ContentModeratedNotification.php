@@ -5,6 +5,8 @@ declare(strict_types=1);
 namespace App\Notifications;
 
 use App\Notifications\Concerns\SendsInAppNotification;
+use Illuminate\Bus\Queueable;
+use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Notifications\Notification;
 use Illuminate\Support\Str;
 
@@ -13,8 +15,9 @@ use Illuminate\Support\Str;
  * (publication, company page, message) and why. Posts, comments, jobs and
  * products have their own dedicated notifications.
  */
-class ContentModeratedNotification extends Notification
+class ContentModeratedNotification extends Notification implements ShouldQueue
 {
+    use Queueable;
     use SendsInAppNotification;
 
     public const ACTION_REMOVED = 'removed';
@@ -30,7 +33,9 @@ class ContentModeratedNotification extends Notification
         public ?string $title,
         public string $action = self::ACTION_REMOVED,
         public ?string $reason = null,
-    ) {}
+    ) {
+        $this->afterCommit();
+    }
 
     /**
      * @return array<string, mixed>

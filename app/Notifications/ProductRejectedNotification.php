@@ -7,19 +7,24 @@ namespace App\Notifications;
 use App\Models\IndustryProduct;
 use App\Models\User;
 use App\Notifications\Concerns\BroadcastsProductNotification;
+use Illuminate\Bus\Queueable;
+use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Notifications\Notification;
 use NotificationChannels\Fcm\FcmMessage;
 use NotificationChannels\Fcm\Resources\Notification as FcmNotification;
 
-class ProductRejectedNotification extends Notification
+class ProductRejectedNotification extends Notification implements ShouldQueue
 {
     use BroadcastsProductNotification;
+    use Queueable;
 
     public function __construct(
         public IndustryProduct $product,
         public string $reason,
         public ?User $admin = null
-    ) {}
+    ) {
+        $this->afterCommit();
+    }
 
     /**
      * @return array<string, mixed>
@@ -69,4 +74,3 @@ class ProductRejectedNotification extends Notification
             ]);
     }
 }
-

@@ -424,6 +424,7 @@ class UnifiedReportingTest extends TestCase
             ->patchJson("/api/admin/user-manage/reports/{$pubReport->id}/status", [
                 'status' => 'resolved',
                 'moderation_action' => 'remove_content',
+                'admin_note' => 'Plagiarised publication',
             ])
             ->assertOk();
         $publication = Publication::withTrashed()->find($publication->id);

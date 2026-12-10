@@ -7,19 +7,24 @@ namespace App\Notifications;
 use App\Models\IndustryJobPost;
 use App\Models\User;
 use App\Notifications\Concerns\BroadcastsJobNotification;
+use Illuminate\Bus\Queueable;
+use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Notifications\Notification;
 use NotificationChannels\Fcm\FcmMessage;
 use NotificationChannels\Fcm\Resources\Notification as FcmNotification;
 
-class JobRejectedNotification extends Notification
+class JobRejectedNotification extends Notification implements ShouldQueue
 {
     use BroadcastsJobNotification;
+    use Queueable;
 
     public function __construct(
         public IndustryJobPost $job,
         public string $reason,
         public ?User $admin = null
-    ) {}
+    ) {
+        $this->afterCommit();
+    }
 
     /**
      * @return array<string, mixed>
@@ -69,4 +74,3 @@ class JobRejectedNotification extends Notification
             ]);
     }
 }
-

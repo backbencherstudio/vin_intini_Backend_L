@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace App\Notifications;
 
+use Illuminate\Bus\Queueable;
+use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Notifications\Messages\MailMessage;
 use Illuminate\Notifications\Notification;
 
@@ -11,12 +13,16 @@ use Illuminate\Notifications\Notification;
  * Email a member when their account is suspended or reactivated. Sent by
  * email because a suspended member can no longer open the app.
  */
-class AccountStatusChangedNotification extends Notification
+class AccountStatusChangedNotification extends Notification implements ShouldQueue
 {
+    use Queueable;
+
     public function __construct(
         public bool $suspended,
         public ?string $reason = null,
-    ) {}
+    ) {
+        $this->afterCommit();
+    }
 
     /**
      * @return array<int, string>

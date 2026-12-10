@@ -195,12 +195,19 @@ class UserReportModerationTest extends TestCase
         $make(UserReport::STATUS_DISMISSED);
 
         $this->actingAs($this->admin, 'api')
-            ->getJson('/api/admin/user-manage/reports?status=open')
+            ->getJson('/api/admin/user-manage/reports?status=open&sort=oldest')
             ->assertOk()
             ->assertJsonPath('pagination.total', 2)
             ->assertJsonPath('summary.open_reports', 2)
             ->assertJsonPath('data.0.id', $first->id)
             ->assertJsonPath('data.1.id', $second->id);
+
+        // By default the newest report is on top, so new reports are easy to find.
+        $this->actingAs($this->admin, 'api')
+            ->getJson('/api/admin/user-manage/reports?status=open')
+            ->assertOk()
+            ->assertJsonPath('data.0.id', $second->id)
+            ->assertJsonPath('data.1.id', $first->id);
     }
 
     public function test_removing_content_also_closes_other_open_reports_on_the_same_item(): void
@@ -228,6 +235,7 @@ class UserReportModerationTest extends TestCase
             ->patchJson("/api/admin/user-manage/reports/{$decided->id}/status", [
                 'status' => 'resolved',
                 'moderation_action' => 'remove_content',
+                'admin_note' => 'Fake company page',
             ])
             ->assertOk()
             ->assertJsonPath('related_resolved', 1);
@@ -283,10 +291,51 @@ class UserReportModerationTest extends TestCase
             ->patchJson("/api/admin/user-manage/reports/{$report->id}/status", [
                 'status' => 'resolved',
                 'suspend_user' => true,
+                'admin_note' => 'Abusive behaviour',
             ])
             ->assertForbidden();
 
         $otherAdmin->refresh();
         $this->assertFalse((bool) $otherAdmin->is_suspended);
+    }
+
+    public function test_open_report_cannot_be_archived_until_it_is_decided(): void
+    {
+        $report = UserReport::create([
+            'reporter_id' => User::factory()->create()->id,
+            'reported_user_id' => User::factory()->create()->id,
+            'reason' => 'spam',
+            'status' => UserReport::STATUS_PENDING,
+        ]);
+
+        $this->actingAs($this->admin, 'api')
+            ->deleteJson("/api/admin/user-manage/reports/{$report->id}")
+            ->assertUnprocessable()
+            ->assertJsonValidationErrors('report');
+
+        $this->assertNotSoftDeleted('user_reports', ['id' => $report->id]);
+    }
+
+    public function test_sanction_is_refused_on_a_report_that_was_already_decided(): void
+    {
+        $offender = User::factory()->create();
+        $report = UserReport::create([
+            'reporter_id' => User::factory()->create()->id,
+            'reported_user_id' => $offender->id,
+            'reason' => 'spam',
+            'status' => UserReport::STATUS_DISMISSED,
+        ]);
+
+        $this->actingAs($this->admin, 'api')
+            ->patchJson("/api/admin/user-manage/reports/{$report->id}/status", [
+                'status' => 'resolved',
+                'admin_note' => 'Suspending after all.',
+                'suspend_user' => true,
+            ])
+            ->assertUnprocessable()
+            ->assertJsonValidationErrors('status');
+
+        $this->assertFalse((bool) $offender->refresh()->is_suspended);
+        $this->assertSame(UserReport::STATUS_DISMISSED, $report->refresh()->status);
     }
 }

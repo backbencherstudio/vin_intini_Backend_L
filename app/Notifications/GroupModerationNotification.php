@@ -5,13 +5,16 @@ declare(strict_types=1);
 namespace App\Notifications;
 
 use App\Notifications\Concerns\SendsInAppNotification;
+use Illuminate\Bus\Queueable;
+use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Notifications\Notification;
 
 /**
  * Tell a group's creator that Trust & Safety suspended or restored it.
  */
-class GroupModerationNotification extends Notification
+class GroupModerationNotification extends Notification implements ShouldQueue
 {
+    use Queueable;
     use SendsInAppNotification;
 
     public function __construct(
@@ -20,7 +23,9 @@ class GroupModerationNotification extends Notification
         public ?string $groupSlug,
         public bool $suspended,
         public ?string $reason = null,
-    ) {}
+    ) {
+        $this->afterCommit();
+    }
 
     /**
      * @return array<string, mixed>

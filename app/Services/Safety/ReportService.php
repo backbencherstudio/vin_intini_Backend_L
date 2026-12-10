@@ -34,6 +34,7 @@ use Illuminate\Database\Eloquent\Model;
 use Illuminate\Http\Exceptions\HttpResponseException;
 use Illuminate\Notifications\Notification;
 use Illuminate\Support\Collection;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Str;
 
@@ -48,6 +49,7 @@ class ReportService
         protected PostModerationService $postModeration,
         protected AccountModerationService $accountModeration,
         protected GroupModerationService $groupModeration,
+        protected AdminModerationAlertService $adminAlerts,
     ) {}
 
     /**
@@ -120,48 +122,56 @@ class ReportService
             $this->abortJson(422, "You cannot report your own {$selfLabel}.");
         }
 
-        $duplicateExists = UserReport::query()
-            ->where('reporter_id', $reporter->id)
-            ->where('reportable_type', $type)
-            ->where('reportable_id', $resolvedId)
-            ->whereIn('status', [UserReport::STATUS_PENDING, UserReport::STATUS_REVIEWED])
-            ->exists();
-
-        if ($duplicateExists) {
-            $this->abortJson(
-                422,
-                'You already have an active report for this item. Our Trust & Safety team is reviewing it.'
-            );
-        }
-
-        $recentlyDecided = UserReport::query()
-            ->where('reporter_id', $reporter->id)
-            ->where('reportable_type', $type)
-            ->where('reportable_id', $resolvedId)
-            ->whereNotIn('status', UserReport::OPEN_STATUSES)
-            ->where('reviewed_at', '>=', now()->subDays(UserReport::REPORT_AGAIN_COOLDOWN_DAYS))
-            ->exists();
-
-        if ($recentlyDecided) {
-            $this->abortJson(
-                422,
-                'You reported this recently and our team has already reviewed it. You can see the outcome in My reports.'
-            );
-        }
-
         $details = isset($payload['details']) ? trim((string) $payload['details']) : '';
 
-        $report = UserReport::create([
-            'reporter_id' => $reporter->id,
-            'reported_user_id' => $ownerId,
-            'reportable_type' => $type,
-            'reportable_id' => $resolvedId,
-            'conversation_id' => $conversationId ?: null,
-            'industry_conversation_id' => $industryConversationId ?: null,
-            'reason' => (string) $payload['reason'],
-            'details' => $details !== '' ? $details : null,
-            'status' => UserReport::STATUS_PENDING,
-        ]);
+        // Locking the reporter's row serialises their submissions, so a double
+        // click cannot slip two reports past the duplicate check.
+        $report = DB::transaction(function () use ($reporter, $type, $resolvedId, $ownerId, $conversationId, $industryConversationId, $payload, $details): UserReport {
+            User::query()->whereKey($reporter->id)->lockForUpdate()->first();
+
+            $duplicateExists = UserReport::query()
+                ->where('reporter_id', $reporter->id)
+                ->where('reportable_type', $type)
+                ->where('reportable_id', $resolvedId)
+                ->whereIn('status', UserReport::OPEN_STATUSES)
+                ->exists();
+
+            if ($duplicateExists) {
+                $this->abortJson(
+                    422,
+                    'You already have an active report for this item. Our Trust & Safety team is reviewing it.'
+                );
+            }
+
+            $recentlyDecided = UserReport::query()
+                ->where('reporter_id', $reporter->id)
+                ->where('reportable_type', $type)
+                ->where('reportable_id', $resolvedId)
+                ->whereNotIn('status', UserReport::OPEN_STATUSES)
+                ->where('reviewed_at', '>=', now()->subDays(UserReport::REPORT_AGAIN_COOLDOWN_DAYS))
+                ->exists();
+
+            if ($recentlyDecided) {
+                $this->abortJson(
+                    422,
+                    'You reported this recently and our team has already reviewed it. You can see the outcome in My reports.'
+                );
+            }
+
+            return UserReport::create([
+                'reporter_id' => $reporter->id,
+                'reported_user_id' => $ownerId,
+                'reportable_type' => $type,
+                'reportable_id' => $resolvedId,
+                'conversation_id' => $conversationId ?: null,
+                'industry_conversation_id' => $industryConversationId ?: null,
+                'reason' => (string) $payload['reason'],
+                'details' => $details !== '' ? $details : null,
+                'status' => UserReport::STATUS_PENDING,
+            ]);
+        });
+
+        $this->adminAlerts->reportSubmitted($report);
 
         $blocked = false;
         if (! empty($payload['also_block']) && $ownerId !== null && $ownerId !== (int) $reporter->id) {
@@ -735,6 +745,10 @@ class ReportService
             UserReport::ACTION_SUSPEND_OWNER,
             UserReport::ACTION_REMOVE_AND_SUSPEND,
         ], true);
+
+        if ($removeContent && ($report->reportable_type ?: UserReport::TYPE_USER) === UserReport::TYPE_USER) {
+            $this->abortJson(422, 'A profile cannot be removed. Suspend the account instead.');
+        }
 
         if ($suspendOwner) {
             $reportedUser = $report->reportedUser;

@@ -6,6 +6,8 @@ namespace App\Notifications;
 
 use App\Models\UserReport;
 use App\Notifications\Concerns\SendsInAppNotification;
+use Illuminate\Bus\Queueable;
+use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Notifications\Notification;
 
 /**
@@ -13,8 +15,9 @@ use Illuminate\Notifications\Notification;
  * reviewed and whether action was taken. Moderator notes and the exact
  * sanction stay private to protect the reported member.
  */
-class ReportOutcomeNotification extends Notification
+class ReportOutcomeNotification extends Notification implements ShouldQueue
 {
+    use Queueable;
     use SendsInAppNotification;
 
     public const OUTCOME_ACTION_TAKEN = 'action_taken';
@@ -28,7 +31,9 @@ class ReportOutcomeNotification extends Notification
         public int $reportId,
         public string $targetType,
         public string $outcome,
-    ) {}
+    ) {
+        $this->afterCommit();
+    }
 
     public static function forReport(UserReport $report): self
     {

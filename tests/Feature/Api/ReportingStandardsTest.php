@@ -243,6 +243,7 @@ class ReportingStandardsTest extends TestCase
             $this->decide($reportId, array_filter([
                 'status' => $decision === 'dismissed' ? 'dismissed' : 'resolved',
                 'moderation_action' => $action,
+                'admin_note' => $action !== null ? 'Spam content' : null,
             ]))->assertOk();
             $outcomes[$reportId] = $decision;
         }
@@ -302,7 +303,7 @@ class ReportingStandardsTest extends TestCase
         $harassment = $make('harassment');
 
         $this->actingAs($this->admin, 'api')
-            ->getJson('/api/admin/user-manage/reports?status=open')
+            ->getJson('/api/admin/user-manage/reports?status=open&sort=priority')
             ->assertOk()
             ->assertJsonPath('summary.high_priority_open', 1)
             ->assertJsonPath('data.0.id', $harassment->id)
@@ -350,8 +351,9 @@ class ReportingStandardsTest extends TestCase
         $this->assertDatabaseHas('security_audit_logs', ['event' => 'admin.appeal.decided']);
 
         $this->actingAs($this->admin, 'api')
-            ->postJson("/api/admin/user-manage/appeals/{$appeal->id}/decide", ['decision' => 'reject'])
-            ->assertStatus(422);
+            ->postJson("/api/admin/user-manage/appeals/{$appeal->id}/decide", ['decision' => 'reject', 'note' => 'Changed my mind'])
+            ->assertStatus(422)
+            ->assertJsonPath('message', 'This appeal has already been decided.');
     }
 
     public function test_rejected_appeal_keeps_the_post_hidden(): void
@@ -363,8 +365,16 @@ class ReportingStandardsTest extends TestCase
             ->postJson("/api/my-moderated-posts/{$post->id}/appeal", ['message' => 'Please restore my post now.'])
             ->assertCreated();
 
+        $appealId = ModerationAppeal::firstOrFail()->id;
+
+        // The member must be told why the post stays hidden.
         $this->actingAs($this->admin, 'api')
-            ->postJson('/api/admin/user-manage/appeals/'.ModerationAppeal::firstOrFail()->id.'/decide', ['decision' => 'reject', 'note' => 'Still spam'])
+            ->postJson("/api/admin/user-manage/appeals/{$appealId}/decide", ['decision' => 'reject'])
+            ->assertStatus(422)
+            ->assertJsonValidationErrors('note');
+
+        $this->actingAs($this->admin, 'api')
+            ->postJson("/api/admin/user-manage/appeals/{$appealId}/decide", ['decision' => 'reject', 'note' => 'Still spam'])
             ->assertOk();
 
         $this->assertTrue(Post::withModerated()->find($post->id)->isHidden());

@@ -5,13 +5,16 @@ declare(strict_types=1);
 namespace App\Notifications;
 
 use App\Notifications\Concerns\SendsInAppNotification;
+use Illuminate\Bus\Queueable;
+use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Notifications\Notification;
 
 /**
  * Tell a member the result of their appeal against a moderation decision.
  */
-class AppealDecidedNotification extends Notification
+class AppealDecidedNotification extends Notification implements ShouldQueue
 {
+    use Queueable;
     use SendsInAppNotification;
 
     public function __construct(
@@ -19,7 +22,9 @@ class AppealDecidedNotification extends Notification
         public int $postId,
         public bool $approved,
         public ?string $note = null,
-    ) {}
+    ) {
+        $this->afterCommit();
+    }
 
     /**
      * @return array<string, mixed>

@@ -6,6 +6,8 @@ namespace App\Notifications;
 
 use App\Models\Post;
 use App\Notifications\Concerns\ChecksBroadcastConfig;
+use Illuminate\Bus\Queueable;
+use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Notifications\Messages\BroadcastMessage;
 use Illuminate\Notifications\Notification;
 use Illuminate\Support\Str;
@@ -19,9 +21,10 @@ use NotificationChannels\Fcm\Resources\Notification as FcmNotification;
  * Built from a snapshot rather than the Post model so it still renders after
  * the post row (and its media) has been permanently deleted.
  */
-class PostModeratedNotification extends Notification
+class PostModeratedNotification extends Notification implements ShouldQueue
 {
     use ChecksBroadcastConfig;
+    use Queueable;
 
     public const ACTION_HIDDEN = 'hidden';
 
@@ -64,7 +67,9 @@ class PostModeratedNotification extends Notification
         public array $snapshot = [],
         public ?string $reason = null,
         public array $changes = [],
-    ) {}
+    ) {
+        $this->afterCommit();
+    }
 
     /**
      * Capture what the author needs to recognise the post.

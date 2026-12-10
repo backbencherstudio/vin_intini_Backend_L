@@ -13,6 +13,7 @@ use App\Services\Security\SecurityAuditService;
 use App\Services\Social\PostModerationService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Str;
 use Illuminate\Validation\Rule;
@@ -70,34 +71,51 @@ class ModerationAppealController extends Controller
     {
         $validated = $request->validate([
             'decision' => ['required', Rule::in(['approve', 'reject'])],
-            'note' => ['nullable', 'string', 'max:1000'],
+            // A rejected member is always told why the post stays hidden.
+            'note' => ['nullable', 'required_if:decision,reject', 'string', 'min:5', 'max:1000'],
+        ], [
+            'note.required_if' => 'Tell the member why the post stays hidden.',
         ]);
 
-        $appeal = ModerationAppeal::findOrFail($id);
-        if (! $appeal->isPending()) {
+        /** @var User $admin */
+        $admin = $request->user();
+        $approved = $validated['decision'] === 'approve';
+        $note = trim((string) ($validated['note'] ?? '')) ?: null;
+
+        // The appeal row is locked so two moderators cannot decide it at once.
+        $result = DB::transaction(function () use ($id, $approved, $note, $admin): ?array {
+            $appeal = ModerationAppeal::query()->lockForUpdate()->findOrFail($id);
+            if (! $appeal->isPending()) {
+                return null;
+            }
+
+            $post = Post::withModerated()->with('industryLink')->find($appeal->appealable_id);
+
+            if ($approved && $post instanceof Post) {
+                // The appeal notification below already tells the author; avoid a duplicate.
+                $this->postModeration->restore($post, $admin, notifyAuthor: false);
+            }
+
+            $appeal->forceFill([
+                'status' => $approved ? ModerationAppeal::STATUS_APPROVED : ModerationAppeal::STATUS_REJECTED,
+                'admin_note' => $note,
+                'reviewed_by' => $admin->id,
+                'reviewed_at' => now(),
+            ])->save();
+
+            return ['appeal' => $appeal, 'post' => $post];
+        });
+
+        if ($result === null) {
             return response()->json([
                 'success' => false,
                 'message' => 'This appeal has already been decided.',
             ], 422);
         }
 
-        /** @var User $admin */
-        $admin = $request->user();
-        $approved = $validated['decision'] === 'approve';
-        $note = trim((string) ($validated['note'] ?? '')) ?: null;
-        $post = Post::withModerated()->with('industryLink')->find($appeal->appealable_id);
-
-        if ($approved && $post instanceof Post) {
-            // The appeal notification below already tells the author; avoid a duplicate.
-            $this->postModeration->restore($post, $admin, notifyAuthor: false);
-        }
-
-        $appeal->forceFill([
-            'status' => $approved ? ModerationAppeal::STATUS_APPROVED : ModerationAppeal::STATUS_REJECTED,
-            'admin_note' => $note,
-            'reviewed_by' => $admin->id,
-            'reviewed_at' => now(),
-        ])->save();
+        /** @var ModerationAppeal $appeal */
+        $appeal = $result['appeal'];
+        $post = $result['post'];
 
         $this->auditService->log($admin, 'admin.appeal.decided', [
             'appeal_id' => $appeal->id,

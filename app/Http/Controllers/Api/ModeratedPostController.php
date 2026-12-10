@@ -8,9 +8,12 @@ use App\Http\Controllers\Controller;
 use App\Models\ModerationAppeal;
 use App\Models\Post;
 use App\Models\PostMedia;
+use App\Models\User;
+use App\Services\Safety\AdminModerationAlertService;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 
 /**
  * Lets an author see their own posts that Trust & Safety has hidden.
@@ -20,6 +23,10 @@ use Illuminate\Http\Request;
  */
 class ModeratedPostController extends Controller
 {
+    public function __construct(
+        protected AdminModerationAlertService $adminAlerts,
+    ) {}
+
     /**
      * List the authenticated user's hidden posts, most recently hidden first.
      */
@@ -86,20 +93,31 @@ class ModeratedPostController extends Controller
             ], 404);
         }
 
-        if ($this->latestAppeal($post) instanceof ModerationAppeal) {
+        // Locking the author's row stops a double click from filing two appeals.
+        $appeal = DB::transaction(function () use ($request, $post, $validated): ?ModerationAppeal {
+            User::query()->whereKey($request->user()->id)->lockForUpdate()->first();
+
+            if ($this->latestAppeal($post) instanceof ModerationAppeal) {
+                return null;
+            }
+
+            return ModerationAppeal::create([
+                'user_id' => $request->user()->id,
+                'appealable_type' => ModerationAppeal::TYPE_POST,
+                'appealable_id' => $post->id,
+                'message' => trim($validated['message']),
+                'status' => ModerationAppeal::STATUS_PENDING,
+            ]);
+        });
+
+        if (! $appeal instanceof ModerationAppeal) {
             return response()->json([
                 'success' => false,
                 'message' => 'You have already appealed this decision.',
             ], 422);
         }
 
-        $appeal = ModerationAppeal::create([
-            'user_id' => $request->user()->id,
-            'appealable_type' => ModerationAppeal::TYPE_POST,
-            'appealable_id' => $post->id,
-            'message' => trim($validated['message']),
-            'status' => ModerationAppeal::STATUS_PENDING,
-        ]);
+        $this->adminAlerts->appealSubmitted($appeal);
 
         return response()->json([
             'success' => true,

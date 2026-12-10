@@ -28,12 +28,23 @@ use App\Http\Controllers\Admin\Api\TransactionController;
 use App\Http\Controllers\Admin\Api\UserInsightsController;
 use App\Http\Controllers\Admin\Api\UserManagementController;
 use App\Http\Controllers\Admin\Api\UserReportController;
+use App\Http\Controllers\Api\NotificationController;
 use App\Http\Controllers\Api\UserController;
 use Illuminate\Support\Facades\Route;
 
 Route::prefix('admin')->group(function (): void {
     // Admin Dashboard
     Route::get('/dashboard', [AdminDashboardController::class, 'index']);
+
+    // Admin bell: Trust & Safety alerts (new reports, appeals). Only admin-audience rows.
+    Route::prefix('notifications')->group(function (): void {
+        Route::get('/', [NotificationController::class, 'index'])->defaults('audience', 'admin');
+        Route::get('unread-count', [NotificationController::class, 'unreadCount'])->defaults('audience', 'admin');
+        Route::post('mark-all-as-read', [NotificationController::class, 'markAllAsRead'])->defaults('audience', 'admin');
+        Route::post('{notificationId}/mark-as-read', [NotificationController::class, 'markAsRead'])->defaults('audience', 'admin');
+        Route::delete('{notificationId}', [NotificationController::class, 'delete'])->defaults('audience', 'admin');
+        Route::delete('/', [NotificationController::class, 'deleteAll'])->defaults('audience', 'admin');
+    });
 
     // Admin password update
     Route::post('/update-password', [UserController::class, 'updatePass'])->middleware('trusted_session');

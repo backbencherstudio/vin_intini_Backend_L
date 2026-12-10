@@ -23,6 +23,9 @@ use Illuminate\Validation\ValidationException;
 
 class UserReportController extends Controller
 {
+    /** Shortest reason accepted for removing content or suspending an account. */
+    public const MIN_SANCTION_REASON_LENGTH = 5;
+
     public function __construct(
         protected ReportService $reportService,
         protected ReportResolutionService $reportResolution,
@@ -39,6 +42,7 @@ class UserReportController extends Controller
         $reason = strtolower(trim((string) $request->input('reason', 'all')));
         $reportableType = strtolower(trim((string) $request->input('reportable_type', 'all')));
         $assigned = strtolower(trim((string) $request->input('assigned', 'all')));
+        $sort = strtolower(trim((string) $request->input('sort', 'newest')));
         $perPage = min(max($request->integer('per_page', 20), 1), 100);
 
         $rawTypeCounts = UserReport::query()
@@ -89,18 +93,22 @@ class UserReportController extends Controller
         }
 
         if ($status === 'open') {
-            // The moderation queue: everything awaiting a decision — potentially
-            // harmful reasons first, then oldest first within each priority.
+            // Everything still awaiting a decision: new and in-review reports.
+            $query->whereIn('status', UserReport::OPEN_STATUSES);
+        } elseif ($status !== 'all' && in_array($status, UserReport::STATUSES, true)) {
+            $query->where('status', $status);
+        }
+
+        // newest (default): new reports on top. oldest: longest waiting first.
+        // priority: triage order — harassment, hate speech and scams first, then oldest first.
+        if ($sort === 'priority') {
             $placeholders = implode(',', array_fill(0, count(UserReport::HIGH_PRIORITY_REASONS), '?'));
-            $query->whereIn('status', UserReport::OPEN_STATUSES)
-                ->orderByRaw("CASE WHEN reason IN ({$placeholders}) THEN 0 ELSE 1 END", UserReport::HIGH_PRIORITY_REASONS)
+            $query->orderByRaw("CASE WHEN reason IN ({$placeholders}) THEN 0 ELSE 1 END", UserReport::HIGH_PRIORITY_REASONS)
                 ->oldest('id');
+        } elseif ($sort === 'oldest') {
+            $query->oldest('id');
         } else {
             $query->latest('id');
-
-            if ($status !== 'all' && in_array($status, UserReport::STATUSES, true)) {
-                $query->where('status', $status);
-            }
         }
 
         if ($reason !== 'all' && array_key_exists($reason, UserReport::REASON_LABELS)) {
@@ -278,8 +286,6 @@ class UserReportController extends Controller
             'moderation_action' => ['nullable', 'string', Rule::in(UserReport::MODERATION_ACTIONS)],
         ]);
 
-        $report = UserReport::with(['reportedUser' => fn ($q) => $q->withTrashed()])->findOrFail($id);
-
         $action = $validated['moderation_action'] ?? null;
         if ($action === null) {
             $action = $request->boolean('suspend_user')
@@ -289,44 +295,89 @@ class UserReportController extends Controller
             $action = UserReport::ACTION_REMOVE_AND_SUSPEND;
         }
 
+        $submittedNote = trim((string) ($validated['admin_note'] ?? ''));
+
+        if ($action !== UserReport::ACTION_NONE) {
+            // The note is the reason the owner is given, so a sanction always needs one.
+            if (mb_strlen($submittedNote) < self::MIN_SANCTION_REASON_LENGTH) {
+                throw ValidationException::withMessages([
+                    'admin_note' => 'Write the reason for this decision (at least '.self::MIN_SANCTION_REASON_LENGTH.' characters). It is sent to the owner.',
+                ]);
+            }
+
+            if ($validated['status'] !== UserReport::STATUS_RESOLVED) {
+                throw ValidationException::withMessages([
+                    'status' => 'Removing content or suspending an account resolves the report.',
+                ]);
+            }
+        }
+
         $admin = $request->user();
-        $wasOpen = $report->isOpen();
-        $previousStatus = $report->status;
 
-        $note = $report->admin_note;
-        if ($request->exists('admin_note')) {
-            $note = trim((string) ($validated['admin_note'] ?? ''));
-            $note = $note !== '' ? $note : null;
-        }
+        // One transaction with the report row locked: a failed takedown or
+        // suspension leaves nothing half done, and two moderators deciding the
+        // same report at once are handled one after the other.
+        $decision = DB::transaction(function () use ($id, $request, $validated, $action, $admin, $submittedNote): array {
+            $report = UserReport::with(['reportedUser' => fn ($q) => $q->withTrashed()])
+                ->lockForUpdate()
+                ->findOrFail($id);
 
-        if ($action !== UserReport::ACTION_NONE) {
-            $this->reportService->applyModerationAction($report, $action, $note ?: $report->details, $admin);
-        }
+            $wasOpen = $report->isOpen();
+            $previousStatus = $report->status;
 
-        // Some takedowns (e.g. hiding a post) already close and announce every open
-        // report on the item; re-read so this one isn't announced twice.
-        $report->refresh();
-        $alreadyAnnounced = $wasOpen && ! $report->isOpen();
+            // A sanction is a decision: never apply one to a report another moderator already closed.
+            if (! $wasOpen && $action !== UserReport::ACTION_NONE) {
+                throw ValidationException::withMessages([
+                    'status' => 'This report has already been decided.',
+                ]);
+            }
 
-        $report->admin_note = $note;
-        if ($action !== UserReport::ACTION_NONE) {
-            $report->moderation_action = $action;
-        }
+            $note = $report->admin_note;
+            if ($request->exists('admin_note')) {
+                $note = $submittedNote !== '' ? $submittedNote : null;
+            }
 
-        $nextStatus = $validated['status'];
-        $report->status = $nextStatus;
+            if ($action !== UserReport::ACTION_NONE) {
+                $this->reportService->applyModerationAction($report, $action, $note, $admin);
+            }
 
-        if ($nextStatus === UserReport::STATUS_PENDING) {
-            $report->reviewed_by = null;
-            $report->reviewed_at = null;
-        } else {
-            $report->reviewed_by = $admin?->id;
-            $report->reviewed_at = now();
-        }
+            // Some takedowns (e.g. hiding a post) already close and announce every open
+            // report on the item; re-read so this one isn't announced twice.
+            $report->refresh();
+            $alreadyAnnounced = $wasOpen && ! $report->isOpen();
 
-        $report->save();
+            $report->admin_note = $note;
+            if ($action !== UserReport::ACTION_NONE) {
+                $report->moderation_action = $action;
+            }
 
-        if ($wasOpen && ! $report->isOpen() && ! $alreadyAnnounced) {
+            $nextStatus = $validated['status'];
+            $report->status = $nextStatus;
+
+            if ($nextStatus === UserReport::STATUS_PENDING) {
+                $report->reviewed_by = null;
+                $report->reviewed_at = null;
+            } else {
+                $report->reviewed_by = $admin?->id;
+                $report->reviewed_at = now();
+            }
+
+            $report->save();
+
+            return [
+                'report' => $report,
+                'previous_status' => $previousStatus,
+                'note' => $note,
+                'announce' => $wasOpen && ! $report->isOpen() && ! $alreadyAnnounced,
+            ];
+        });
+
+        /** @var UserReport $report */
+        $report = $decision['report'];
+        $previousStatus = $decision['previous_status'];
+        $note = $decision['note'];
+
+        if ($decision['announce']) {
             $this->reportResolution->notifyReporter($report);
         }
 
@@ -433,6 +484,14 @@ class UserReportController extends Controller
     public function destroy(Request $request, int $id): JsonResponse
     {
         $report = UserReport::findOrFail($id);
+
+        // Archiving is housekeeping, not a decision: the reporter is owed an outcome first.
+        if ($report->isOpen()) {
+            throw ValidationException::withMessages([
+                'report' => 'Resolve or dismiss this report before archiving it.',
+            ]);
+        }
+
         $report->delete();
 
         $this->auditService->log($request->user(), 'admin.report.archived', [

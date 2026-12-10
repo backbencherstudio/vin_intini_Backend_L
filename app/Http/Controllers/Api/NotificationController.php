@@ -6,6 +6,7 @@ use App\Http\Controllers\Controller;
 use App\Models\Industry;
 use App\Models\User;
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Eloquent\Relations\MorphMany;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Collection;
@@ -21,7 +22,7 @@ class NotificationController extends Controller
 
         $isIndustry = $request->has('is_industry') ? $request->boolean('is_industry') : null;
 
-        $query = $request->user()->notifications();
+        $query = $this->scoped($request, $request->user()->notifications());
 
         // Industry filter logic
         if ($isIndustry === true) {
@@ -113,7 +114,7 @@ class NotificationController extends Controller
 
     public function unreadCount(Request $request): JsonResponse
     {
-        $count = $request->user()->unreadNotifications()->count();
+        $count = $this->scoped($request, $request->user()->unreadNotifications())->count();
 
         return response()->json([
             'status' => 'success',
@@ -140,7 +141,7 @@ class NotificationController extends Controller
 
     public function markAllAsRead(Request $request): JsonResponse
     {
-        $unread = $request->user()->unreadNotifications();
+        $unread = $this->scoped($request, $request->user()->unreadNotifications());
         $count = $unread->count();
         $unread->update(['read_at' => now()]);
 
@@ -166,8 +167,9 @@ class NotificationController extends Controller
 
     public function deleteAll(Request $request): JsonResponse
     {
-        $count = $request->user()->notifications()->count();
-        $request->user()->notifications()->delete();
+        $notifications = $this->scoped($request, $request->user()->notifications());
+        $count = (clone $notifications)->count();
+        $notifications->delete();
 
         return response()->json([
             'status' => 'success',
@@ -176,6 +178,19 @@ class NotificationController extends Controller
                 'deleted_count' => $count,
             ],
         ], 200);
+    }
+
+    /**
+     * Admin alerts (data.audience = "admin") live only in the admin dashboard
+     * bell; the member notification center never shows them.
+     */
+    private function scoped(Request $request, MorphMany $notifications): MorphMany
+    {
+        $audience = $request->route('audience');
+
+        return $audience !== null
+            ? $notifications->where('data->audience', $audience)
+            : $notifications->whereNull('data->audience');
     }
 
     private function formatNotification(Model $notification, ?Collection $preloadedUsers = null, ?Collection $preloadedIndustries = null): array

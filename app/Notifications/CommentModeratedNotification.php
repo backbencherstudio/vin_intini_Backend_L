@@ -5,6 +5,8 @@ declare(strict_types=1);
 namespace App\Notifications;
 
 use App\Notifications\Concerns\ChecksBroadcastConfig;
+use Illuminate\Bus\Queueable;
+use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Notifications\Messages\BroadcastMessage;
 use Illuminate\Notifications\Notification;
 use Illuminate\Support\Str;
@@ -17,9 +19,10 @@ use NotificationChannels\Fcm\Resources\Notification as FcmNotification;
  *
  * Built from scalar values because the comment no longer exists when this is sent.
  */
-class CommentModeratedNotification extends Notification
+class CommentModeratedNotification extends Notification implements ShouldQueue
 {
     use ChecksBroadcastConfig;
+    use Queueable;
 
     public function __construct(
         public string $kind,
@@ -27,7 +30,9 @@ class CommentModeratedNotification extends Notification
         public ?int $postId,
         public bool $postIsVisible,
         public ?string $reason = null,
-    ) {}
+    ) {
+        $this->afterCommit();
+    }
 
     /**
      * @return array<int, string>

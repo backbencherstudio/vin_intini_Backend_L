@@ -8,6 +8,7 @@ use App\Models\User;
 use App\Models\UserReport;
 use App\Notifications\ReportOutcomeNotification;
 use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 
 /**
@@ -25,25 +26,31 @@ class ReportResolutionService
      */
     public function close(Builder $query, string $status, ?string $action, ?User $admin, ?string $note = null): int
     {
-        $reports = (clone $query)->whereIn('status', UserReport::OPEN_STATUSES)->get();
-
-        if ($reports->isEmpty()) {
-            return 0;
-        }
-
         $note = $note !== null && trim($note) !== '' ? trim($note) : null;
 
-        UserReport::whereKey($reports->modelKeys())->update([
-            'status' => $status,
-            'moderation_action' => $action,
-            'reviewed_by' => $admin?->id,
-            'reviewed_at' => now(),
-            'updated_at' => now(),
-        ]);
+        // Lock the rows so two moderators closing the same reports at once
+        // cannot both announce the outcome to the reporter.
+        $reports = DB::transaction(function () use ($query, $status, $action, $admin, $note) {
+            $reports = (clone $query)->whereIn('status', UserReport::OPEN_STATUSES)->lockForUpdate()->get();
 
-        if ($note !== null) {
-            UserReport::whereKey($reports->modelKeys())->whereNull('admin_note')->update(['admin_note' => $note]);
-        }
+            if ($reports->isEmpty()) {
+                return $reports;
+            }
+
+            UserReport::whereKey($reports->modelKeys())->update([
+                'status' => $status,
+                'moderation_action' => $action,
+                'reviewed_by' => $admin?->id,
+                'reviewed_at' => now(),
+                'updated_at' => now(),
+            ]);
+
+            if ($note !== null) {
+                UserReport::whereKey($reports->modelKeys())->whereNull('admin_note')->update(['admin_note' => $note]);
+            }
+
+            return $reports;
+        });
 
         foreach ($reports as $report) {
             $report->forceFill(['status' => $status, 'moderation_action' => $action]);
