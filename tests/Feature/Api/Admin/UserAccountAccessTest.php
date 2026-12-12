@@ -7,6 +7,7 @@ use App\Models\LoginActivity;
 use App\Models\RefreshToken;
 use App\Models\User;
 use App\Models\UserProfile;
+use App\Notifications\AdminAccountAlertNotification;
 use App\Notifications\AdminPasswordResetNotification;
 use App\Notifications\EmailChangeConfirmNotification;
 use App\Notifications\EmailChangeNoticeNotification;
@@ -214,6 +215,18 @@ class UserAccountAccessTest extends TestCase
         Notification::assertSentOnDemand(EmailChangeNoticeNotification::class,
             fn ($n, $c, AnonymousNotifiable $to) => $n->stage === EmailChangeNoticeNotification::COMPLETED
                 && $to->routes['mail'] === 'member@example.com');
+
+        // The admin team gets a bell alert pointing at the member.
+        Notification::assertSentTo($this->admin, AdminAccountAlertNotification::class, function ($n) {
+            $data = $n->toArray($this->admin);
+
+            return $data['audience'] === 'admin'
+                && $data['alert_kind'] === 'account'
+                && $data['old_email'] === 'member@example.com'
+                && $data['new_email'] === 'new.address@example.com'
+                && $data['action_url'] === "/dashboard/user-management/users/{$this->member->id}";
+        });
+        Notification::assertNotSentTo($this->member, AdminAccountAlertNotification::class);
 
         // The link works once.
         $this->postJson('/api/account/email-change/confirm', ['token' => $query['token']])->assertStatus(409);

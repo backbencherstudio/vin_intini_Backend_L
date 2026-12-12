@@ -5,6 +5,7 @@ namespace App\Http\Controllers\Api;
 use App\Http\Controllers\Controller;
 use App\Models\EmailChangeRequest;
 use App\Models\User;
+use App\Notifications\AdminAccountAlertNotification;
 use App\Notifications\EmailChangeNoticeNotification;
 use App\Services\Auth\UserSessionRevoker;
 use App\Services\Billing\StripeService;
@@ -90,6 +91,7 @@ class EmailChangeController extends Controller
         ));
 
         $this->syncBillingEmail($user);
+        $this->alertAdmins($user, $oldEmail);
 
         app(SecurityAuditService::class)->log($user, 'account.email_changed', [
             'old_email' => $oldEmail,
@@ -102,6 +104,38 @@ class EmailChangeController extends Controller
             'message' => 'Your email is now '.$user->email.'. Sign in with it to continue.',
             'data' => ['email' => $user->email],
         ]);
+    }
+
+    /** Bell alert for the admin team, so a finished change never goes unnoticed. */
+    private function alertAdmins(User $user, string $oldEmail): void
+    {
+        try {
+            $admins = User::query()
+                ->whereHas('roles', fn ($q) => $q->where('name', 'admin'))
+                ->where('is_suspended', false)
+                ->get();
+
+            if ($admins->isEmpty()) {
+                return;
+            }
+
+            $name = trim($user->first_name.' '.$user->last_name) ?: $user->email;
+
+            Notification::send($admins, new AdminAccountAlertNotification(
+                event: AdminAccountAlertNotification::EVENT_EMAIL_CHANGED,
+                title: 'Email change confirmed',
+                body: "{$name} confirmed their new email: {$oldEmail} → {$user->email}.",
+                actionUrl: "/dashboard/user-management/users/{$user->id}",
+                details: [
+                    'subject_user_id' => $user->id,
+                    'old_email' => $oldEmail,
+                    'new_email' => $user->email,
+                ],
+            ));
+        } catch (\Throwable $e) {
+            // The email already changed; a failed alert must not undo or hide that.
+            report($e);
+        }
     }
 
     /** Receipts should go to the new address too. A Stripe outage must not undo the change. */
