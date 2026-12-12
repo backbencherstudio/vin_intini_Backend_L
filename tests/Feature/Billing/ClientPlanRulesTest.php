@@ -168,6 +168,12 @@ class ClientPlanRulesTest extends TestCase
         $this->actingAs($recipient, 'api')
             ->postJson("/api/conversations/{$conversationId}/messages", ['type' => 'text', 'message' => 'Thanks'])
             ->assertSuccessful();
+
+        // Opening that conversation from the sender's profile works too; it is not a new one.
+        $this->actingAs($recipient, 'api')
+            ->postJson("/api/conversations/with/{$sender->id}")
+            ->assertOk()
+            ->assertJsonPath('data.id', $conversationId);
     }
 
     // ---------------------------------------------------------------- jobs

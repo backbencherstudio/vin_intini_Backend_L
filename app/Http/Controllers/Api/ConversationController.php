@@ -234,8 +234,14 @@ class ConversationController extends Controller
         }
 
         // Basic members can start a conversation with their connections only; direct messaging
-        // to anyone else needs a paid plan.
-        if (! $currentUser->canDirectMessage() && ! $currentUser->isConnectedWith($user)) {
+        // to anyone else needs a paid plan. A conversation someone else already started stays
+        // open to them, so they can reply to a paid member who wrote first.
+        $conversationExists = Conversation::query()
+            ->where('user_id_1', min($currentUser->id, $user->id))
+            ->where('user_id_2', max($currentUser->id, $user->id))
+            ->exists();
+
+        if (! $conversationExists && ! $currentUser->canDirectMessage() && ! $currentUser->isConnectedWith($user)) {
             return response()->json([
                 'success' => false,
                 'code' => 'plan_required',
