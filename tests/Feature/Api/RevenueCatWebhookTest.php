@@ -4,6 +4,7 @@ namespace Tests\Feature\Api;
 
 use App\Models\Plan;
 use App\Models\Subscription;
+use App\Models\Transaction;
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Testing\TestResponse;
@@ -123,7 +124,7 @@ class RevenueCatWebhookTest extends TestCase
         ]);
     }
 
-    public function test_cancellation_marks_subscription_canceled(): void
+    public function test_cancellation_keeps_access_until_the_period_ends(): void
     {
         $user = User::factory()->create();
         $plan = $this->makePlan();
@@ -149,10 +150,12 @@ class RevenueCatWebhookTest extends TestCase
             'subscriber' => ['app_user_id' => (string) $user->id],
         ])->assertOk();
 
+        // Turning off auto-renew keeps the paid period: EXPIRATION ends it.
         $this->assertDatabaseHas('subscriptions', [
             'provider_subscription_id' => 'orig_1',
             'platform' => 'revenuecat',
-            'status' => 'canceled',
+            'status' => 'active',
+            'cancel_at_period_end' => true,
         ]);
     }
 
@@ -216,6 +219,99 @@ class RevenueCatWebhookTest extends TestCase
         $this->postWebhookWithAuthorization('Bearer wrong_secret', [
             'event' => ['type' => 'INITIAL_PURCHASE'],
         ])->assertStatus(403);
+    }
+
+    public function test_a_purchase_in_local_currency_is_recorded_in_usd(): void
+    {
+        $user = User::factory()->create();
+        $this->makePlan();
+
+        $this->postWebhook([
+            'event' => [
+                'id' => 'evt_bdt',
+                'type' => 'INITIAL_PURCHASE',
+                'app_user_id' => (string) $user->id,
+                'product_id' => 'rc_prod_pro',
+                'store' => 'PLAY_STORE',
+                'transaction_id' => 'txn_bdt',
+                'original_transaction_id' => 'orig_bdt',
+                'price' => 70.12,
+                'price_in_purchased_currency' => 8500,
+                'currency' => 'BDT',
+                'purchased_at_ms' => now()->subMinutes(5)->timestamp * 1000,
+                'expiration_at_ms' => now()->addMonth()->timestamp * 1000,
+                'event_timestamp_ms' => now()->timestamp * 1000,
+            ],
+        ])->assertOk();
+
+        $this->assertDatabaseHas('transactions', [
+            'provider_transaction_id' => 'txn_bdt',
+            'amount' => 70.12,
+            'currency' => 'usd',
+            'original_amount' => 8500,
+            'original_currency' => 'bdt',
+        ]);
+        $this->assertEqualsWithDelta(70.12, (float) Transaction::earning()->sum('amount'), 0.001);
+    }
+
+    public function test_sandbox_events_are_ignored_in_production(): void
+    {
+        $user = User::factory()->create();
+        $this->makePlan();
+        $this->app['env'] = 'production';
+
+        $this->postWebhook([
+            'event' => [
+                'id' => 'evt_sandbox',
+                'type' => 'INITIAL_PURCHASE',
+                'environment' => 'SANDBOX',
+                'app_user_id' => (string) $user->id,
+                'product_id' => 'rc_prod_pro',
+                'store' => 'APP_STORE',
+                'transaction_id' => 'txn_sandbox',
+                'original_transaction_id' => 'orig_sandbox',
+                'price' => 9.99,
+                'currency' => 'USD',
+                'expiration_at_ms' => now()->addMonth()->timestamp * 1000,
+                'event_timestamp_ms' => now()->timestamp * 1000,
+            ],
+        ])->assertOk();
+
+        $this->assertDatabaseCount('subscriptions', 0);
+    }
+
+    public function test_a_store_purchase_leaves_a_stripe_subscription_alone(): void
+    {
+        $user = User::factory()->create();
+        $plan = $this->makePlan();
+
+        $stripeSubscription = Subscription::create([
+            'user_id' => $user->id,
+            'plan_id' => $plan->id,
+            'platform' => 'stripe',
+            'provider_subscription_id' => 'sub_web',
+            'status' => 'active',
+            'current_period_end' => now()->addDays(20),
+        ]);
+
+        $this->postWebhook([
+            'event' => [
+                'id' => 'evt_store',
+                'type' => 'INITIAL_PURCHASE',
+                'app_user_id' => (string) $user->id,
+                'product_id' => 'rc_prod_pro',
+                'store' => 'APP_STORE',
+                'transaction_id' => 'txn_store',
+                'original_transaction_id' => 'orig_store',
+                'price' => 9.99,
+                'currency' => 'USD',
+                'expiration_at_ms' => now()->addMonth()->timestamp * 1000,
+                'event_timestamp_ms' => now()->timestamp * 1000,
+            ],
+        ])->assertOk();
+
+        // The web subscription is billed by Stripe; marking it canceled locally would hide a live charge.
+        $this->assertSame('active', $stripeSubscription->fresh()->status);
     }
 
     public function test_new_purchase_cancels_previous_active_subscription(): void

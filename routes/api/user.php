@@ -353,7 +353,9 @@ Route::middleware('profile_completed')->group(function (): void {
     Route::post('/subscriptions/create', [SubscriptionController::class, 'create']);
     Route::get('/subscriptions/status', [SubscriptionController::class, 'status']);
     Route::post('/subscriptions/{subscription}/cancel', [SubscriptionController::class, 'cancel']);
+    Route::post('/subscriptions/{subscription}/resume', [SubscriptionController::class, 'resume']);
     Route::get('/billing-history', [SubscriptionController::class, 'billingHistory']);
+    Route::get('/billing-history/{transaction}/receipt', [SubscriptionController::class, 'receipt'])->middleware('throttle:30,1');
 
     // Publications Feed & Management
     Route::prefix('publications')->group(function (): void {

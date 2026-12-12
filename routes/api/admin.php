@@ -92,7 +92,9 @@ Route::prefix('admin')->group(function (): void {
 
     // Subscription management routes
     Route::get('/subscriptions', [SubscriptionManagementController::class, 'index']);
+    Route::get('/subscriptions/overview', [SubscriptionManagementController::class, 'overview']);
     Route::post('/subscriptions/{subscription}/cancel', [SubscriptionManagementController::class, 'cancel']);
+    Route::post('/subscriptions/{subscription}/resume', [SubscriptionManagementController::class, 'resume']);
 
     // User Management
     Route::prefix('user-manage')->group(function (): void {

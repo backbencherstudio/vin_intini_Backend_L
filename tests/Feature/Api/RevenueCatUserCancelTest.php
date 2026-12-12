@@ -44,35 +44,35 @@ class RevenueCatUserCancelTest extends TestCase
         ]);
     }
 
-    public function test_user_can_cancel_own_revenuecat_subscription(): void
+    public function test_store_subscription_is_canceled_in_the_store_not_by_revoking_access(): void
     {
         $plan = $this->makePlan();
         $subscription = Subscription::create([
             'user_id' => $this->user->id,
             'plan_id' => $plan->id,
             'platform' => 'revenuecat',
+            'store' => 'APP_STORE',
             'provider_subscription_id' => 'orig_1',
             'provider_customer_id' => (string) $this->user->id,
             'product_id' => 'rc_prod_pro',
             'status' => 'active',
         ]);
 
+        // Apple keeps billing a store subscription whatever we do: revoking access here
+        // would leave the member paying for nothing.
         $this->mock(RevenueCatService::class, function (MockInterface $mock): void {
-            $mock->shouldReceive('appUserIdFor')->andReturn('1');
-            $mock->shouldReceive('revokeEntitlements')
-                ->once()
-                ->with(\Mockery::any(), ['premium'])
-                ->andReturn([]);
+            $mock->shouldNotReceive('revokeEntitlements');
         });
 
-        $response = $this->actingAs($this->user, 'api')
-            ->postJson("/api/subscriptions/{$subscription->id}/cancel");
-
-        $response->assertOk()->assertJsonPath('success', true);
+        $this->actingAs($this->user, 'api')
+            ->postJson("/api/subscriptions/{$subscription->id}/cancel")
+            ->assertStatus(422)
+            ->assertJsonPath('success', false)
+            ->assertJsonPath('message', 'This subscription is billed by the App Store. Cancel it in your App Store subscription settings; you keep your benefits until the end of the period you paid for.');
 
         $this->assertDatabaseHas('subscriptions', [
             'id' => $subscription->id,
-            'status' => 'canceled',
+            'status' => 'active',
         ]);
     }
 

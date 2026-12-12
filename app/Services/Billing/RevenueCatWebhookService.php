@@ -6,14 +6,22 @@ use App\Models\Plan;
 use App\Models\Subscription;
 use App\Models\Transaction;
 use App\Models\User;
+use App\Notifications\SubscriptionUpdateNotification as Update;
 use Illuminate\Support\Carbon;
 
 class RevenueCatWebhookService
 {
+    public function __construct(private readonly SubscriptionNotifier $notifier) {}
+
     public function handle(array $payload): void
     {
         $event = $payload['event'] ?? [];
         $type = $event['type'] ?? null;
+
+        // TestFlight and App Review purchases are free sandbox purchases: they must not unlock paid plans in production.
+        if (strtoupper((string) ($event['environment'] ?? '')) === 'SANDBOX' && app()->isProduction()) {
+            return;
+        }
 
         match ($type) {
             'INITIAL_PURCHASE' => $this->handleInitialPurchase($event, $payload),
@@ -24,7 +32,7 @@ class RevenueCatWebhookService
             'SUBSCRIPTION_PAUSED' => $this->handleStatusChange($event, 'paused'),
             'SUBSCRIPTION_RESUMED' => $this->handleStatusChange($event, 'active'),
             'PRODUCT_CHANGE' => $this->handleProductChange($event),
-            'BILLING_ISSUE' => $this->handleStatusChange($event, 'past_due'),
+            'BILLING_ISSUE' => $this->handleBillingIssue($event),
             'REFUND' => $this->handleRefund($event),
             'SUBSCRIPTION_PERIOD_CHANGED' => $this->handlePeriodChanged($event),
             'EXPIRATION' => $this->handleExpiration($event),
@@ -43,7 +51,8 @@ class RevenueCatWebhookService
         $isTrial = ($event['period_type'] ?? null) === 'TRIAL' || ! empty($event['is_trial_period']);
         $subscription = $this->upsertSubscription($event, $user, $isTrial ? 'trialing' : 'active');
 
-        $this->recordTransaction($event, $subscription, 'succeeded');
+        $payment = $this->recordTransaction($event, $subscription, 'succeeded');
+        $this->notifier->started($subscription->load('plan', 'user'), $payment);
     }
 
     private function handleRenewal(array $event, array $payload): void
@@ -55,7 +64,10 @@ class RevenueCatWebhookService
 
         $subscription = $this->upsertSubscription($event, $user, 'active');
 
-        $this->recordTransaction($event, $subscription, 'succeeded');
+        $payment = $this->recordTransaction($event, $subscription, 'succeeded');
+        if ($payment instanceof Transaction) {
+            $this->notifier->renewed($subscription->load('plan', 'user'), $payment);
+        }
     }
 
     private function handleCancellation(array $event): void
@@ -65,12 +77,18 @@ class RevenueCatWebhookService
             return;
         }
 
+        // CANCELLATION means auto-renew was turned off: the member keeps what they paid for
+        // until it expires, and EXPIRATION ends it.
         $subscription->update([
-            'status' => 'canceled',
-            'cancel_at_period_end' => false,
+            'cancel_at_period_end' => true,
             'canceled_at' => now(),
-            'ends_at' => $this->fromTimestamp($event['expiration_at_ms'] ?? $event['expiration_at'] ?? $event['cancel_at']) ?? $subscription->current_period_end,
+            'ends_at' => $this->fromTimestamp($event['expiration_at_ms'] ?? $event['expiration_at'] ?? $event['cancel_at'] ?? null) ?? $subscription->current_period_end,
         ]);
+
+        // A billing error and a refund also arrive as CANCELLATION; BILLING_ISSUE and REFUND tell those.
+        if (! in_array($event['cancel_reason'] ?? null, ['BILLING_ERROR', 'CUSTOMER_SUPPORT'], true)) {
+            $this->notifier->cancellationScheduled($subscription, Update::BY_STORE);
+        }
     }
 
     private function handleUncancellation(array $event): void
@@ -86,6 +104,8 @@ class RevenueCatWebhookService
             'canceled_at' => null,
             'ends_at' => null,
         ]);
+
+        $this->notifier->resumed($subscription, Update::BY_STORE);
     }
 
     private function handleNonRenewingPurchase(array $event, array $payload): void
@@ -108,6 +128,17 @@ class RevenueCatWebhookService
         $subscription->update(['status' => $status]);
     }
 
+    private function handleBillingIssue(array $event): void
+    {
+        $subscription = $this->findSubscription($event);
+        if (! $subscription instanceof Subscription) {
+            return;
+        }
+
+        $subscription->update(['status' => 'past_due']);
+        $this->notifier->paymentFailed($subscription, (string) ($event['id'] ?? $event['transaction_id'] ?? ''));
+    }
+
     private function handleProductChange(array $event): void
     {
         $subscription = $this->findSubscription($event);
@@ -128,21 +159,27 @@ class RevenueCatWebhookService
     {
         $transactionId = $event['transaction_id'] ?? null;
 
-        if ($transactionId) {
-            $transaction = Transaction::where('provider_transaction_id', $transactionId)->first();
-            $transaction?->update([
-                'status' => 'refunded',
-                'refunded_amount' => $transaction->amount,
-                'refunded_at' => now(),
-            ]);
-        }
+        $transaction = $transactionId ? Transaction::where('provider_transaction_id', $transactionId)->first() : null;
+        $transaction?->update([
+            'status' => 'refunded',
+            'refunded_amount' => $transaction->amount,
+            'refunded_at' => now(),
+        ]);
 
         $subscription = $this->findSubscription($event);
+        $wasLive = $subscription?->isActive() || in_array($subscription?->status, ['past_due', 'paused'], true);
         $subscription?->update([
             'status' => 'canceled',
             'canceled_at' => now(),
             'ends_at' => now(),
         ]);
+
+        if ($transaction instanceof Transaction && $transaction->subscription_id !== null) {
+            $this->notifier->refunded($transaction);
+        }
+        if ($subscription instanceof Subscription && $wasLive) {
+            $this->notifier->ended($subscription, Update::ENDED_REFUNDED);
+        }
     }
 
     private function handlePeriodChanged(array $event): void
@@ -165,10 +202,18 @@ class RevenueCatWebhookService
             return;
         }
 
+        $wasLive = ! in_array($subscription->status, ['expired', 'canceled'], true);
+
         $subscription->update([
             'status' => 'expired',
             'ends_at' => $this->fromTimestamp($event['expiration_at_ms'] ?? $event['expiration_at'] ?? null) ?? $subscription->current_period_end,
         ]);
+
+        if ($wasLive) {
+            $this->notifier->ended($subscription, ($event['expiration_reason'] ?? null) === 'BILLING_ERROR'
+                ? Update::ENDED_PAYMENT_FAILED
+                : Update::ENDED_PERIOD_OVER);
+        }
     }
 
     private function handleTransfer(array $event): void
@@ -197,7 +242,9 @@ class RevenueCatWebhookService
         $appUserId = $event['app_user_id'] ?? null;
 
         if (in_array($status, ['active', 'trialing'], true)) {
+            // Only other store subscriptions: a Stripe subscription keeps billing until it is cancelled in Stripe.
             Subscription::where('user_id', $user->id)
+                ->where('platform', 'revenuecat')
                 ->whereIn('status', ['active', 'trialing'])
                 ->where(function ($query) use ($providerId): void {
                     $query->where('provider_subscription_id', '!=', $providerId)
@@ -230,24 +277,33 @@ class RevenueCatWebhookService
         );
     }
 
-    private function recordTransaction(array $event, Subscription $subscription, string $status): void
+    private function recordTransaction(array $event, Subscription $subscription, string $status): ?Transaction
     {
         $transactionId = $event['transaction_id'] ?? null;
         if (! $transactionId) {
-            return;
+            return null;
         }
 
-        Transaction::updateOrCreate(
+        // RevenueCat sends `price` already converted to USD, and the price the buyer paid in their
+        // own currency separately. Revenue is reported in USD, so `amount` takes the USD price.
+        $usdPrice = $event['price'] ?? null;
+        $localCurrency = strtolower((string) ($event['currency'] ?? Transaction::REPORTING_CURRENCY));
+        $purchasedAtMs = $event['purchased_at_ms'] ?? $event['event_timestamp_ms'] ?? null;
+
+        return Transaction::updateOrCreate(
             ['provider_transaction_id' => $transactionId],
             [
                 'user_id' => $subscription->user_id,
                 'plan_id' => $subscription->plan_id,
                 'subscription_id' => $subscription->id,
-                'amount' => (float) ($event['price_in_purchased_currency'] ?? $event['price'] ?? 0),
-                'currency' => strtolower($event['currency'] ?? 'usd'),
+                'amount' => (float) ($usdPrice ?? $event['price_in_purchased_currency'] ?? 0),
+                // Without a USD price the local one is all we have: keep its currency so it is never counted as USD.
+                'currency' => $usdPrice !== null ? Transaction::REPORTING_CURRENCY : $localCurrency,
+                'original_amount' => isset($event['price_in_purchased_currency']) ? (float) $event['price_in_purchased_currency'] : null,
+                'original_currency' => $localCurrency,
                 'status' => $status,
                 'refunded_amount' => 0,
-                'paid_at' => now(),
+                'paid_at' => is_numeric($purchasedAtMs) ? Carbon::createFromTimestampMs((int) $purchasedAtMs) : now(),
             ],
         );
     }

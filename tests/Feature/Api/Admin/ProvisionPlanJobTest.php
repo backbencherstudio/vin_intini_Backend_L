@@ -38,6 +38,25 @@ class ProvisionPlanJobTest extends TestCase
         $this->assertSame('price_job', $plan->stripe_price_id);
     }
 
+    public function test_price_in_cents_is_not_a_cent_short(): void
+    {
+        $this->mock(StripeService::class, function (MockInterface $mock): void {
+            $mock->shouldReceive('createProduct')->once()->andReturn(Product::constructFrom(['id' => 'prod_job']));
+            $mock->shouldReceive('createPrice')->once()->with(1999, 'usd', 'month', 'prod_job', Mockery::type('array'))
+                ->andReturn(Price::constructFrom(['id' => 'price_job']));
+        });
+
+        $plan = Plan::create([
+            'name' => 'Pro',
+            'billing_rate' => 19.99,
+            'billing_cycle' => 'monthly',
+            'status' => 'active',
+            'features' => ['company_profile'],
+        ]);
+
+        ProvisionPlan::dispatchSync($plan);
+    }
+
     public function test_job_updates_stripe_product_when_name_changes(): void
     {
         $this->mock(StripeService::class, function (MockInterface $mock): void {

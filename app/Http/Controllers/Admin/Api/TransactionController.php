@@ -11,6 +11,7 @@ use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Relations\MorphTo;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 use Symfony\Component\HttpFoundation\StreamedResponse;
 
 class TransactionController extends Controller
@@ -102,7 +103,10 @@ class TransactionController extends Controller
                 'Currency',
                 'Refunded Amount',
                 'Net Amount',
+                'Charged Amount (Local)',
+                'Charged Currency',
                 'Payment Status',
+                'Payment Platform',
                 'Card Brand',
                 'Card Last 4',
                 'Paid At (UTC)',
@@ -140,7 +144,15 @@ class TransactionController extends Controller
                         $row['currency'],
                         $row['refunded_amount'],
                         $row['net_amount'],
-                        ucfirst((string) $row['status']),
+                        $row['original_amount'] ?? $row['amount'],
+                        $row['original_currency'] ?? $row['currency'],
+                        ucfirst(str_replace('_', ' ', (string) $row['status'])),
+                        match ($row['payment_platform']) {
+                            'app_store' => 'App Store',
+                            'play_store' => 'Google Play',
+                            'app_store_other' => 'App store',
+                            default => 'Stripe',
+                        },
                         strtoupper((string) ($row['card_brand'] ?? '')),
                         $row['card_last4'] ?? '',
                         $row['purchased_at'] ?? '',
@@ -304,38 +316,36 @@ class TransactionController extends Controller
         };
 
         // Revenue breakdowns (all-time & monthly)
-        $subRevenueAll = (float) Transaction::whereNull('ad_campaign_id')->where('status', 'succeeded')->sum('amount');
-        $subRevenueCurrent = (float) Transaction::whereNull('ad_campaign_id')->where('status', 'succeeded')
-            ->whereBetween('paid_at', [$currentStart, $currentEnd])->sum('amount');
-        $subRevenuePrev = (float) Transaction::whereNull('ad_campaign_id')->where('status', 'succeeded')
-            ->whereBetween('paid_at', [$previousStart, $previousEnd])->sum('amount');
+        $subRevenueAll = (float) Transaction::whereNull('ad_campaign_id')->earning()->sum(DB::raw(Transaction::NET_AMOUNT));
+        $subRevenueCurrent = (float) Transaction::whereNull('ad_campaign_id')->earning()
+            ->whereBetween('paid_at', [$currentStart, $currentEnd])->sum(DB::raw(Transaction::NET_AMOUNT));
+        $subRevenuePrev = (float) Transaction::whereNull('ad_campaign_id')->earning()
+            ->whereBetween('paid_at', [$previousStart, $previousEnd])->sum(DB::raw(Transaction::NET_AMOUNT));
 
-        $boostRevenueAll = (float) Transaction::whereNotNull('ad_campaign_id')->where('status', 'succeeded')->sum('amount');
-        $boostRevenueCurrent = (float) Transaction::whereNotNull('ad_campaign_id')->where('status', 'succeeded')
-            ->whereBetween('paid_at', [$currentStart, $currentEnd])->sum('amount');
-        $boostRevenuePrev = (float) Transaction::whereNotNull('ad_campaign_id')->where('status', 'succeeded')
-            ->whereBetween('paid_at', [$previousStart, $previousEnd])->sum('amount');
+        $boostRevenueAll = (float) Transaction::whereNotNull('ad_campaign_id')->earning()->sum(DB::raw(Transaction::NET_AMOUNT));
+        $boostRevenueCurrent = (float) Transaction::whereNotNull('ad_campaign_id')->earning()
+            ->whereBetween('paid_at', [$currentStart, $currentEnd])->sum(DB::raw(Transaction::NET_AMOUNT));
+        $boostRevenuePrev = (float) Transaction::whereNotNull('ad_campaign_id')->earning()
+            ->whereBetween('paid_at', [$previousStart, $previousEnd])->sum(DB::raw(Transaction::NET_AMOUNT));
 
-        $totalRevenueAll = (float) $scopedQuery()->where('status', 'succeeded')->sum('amount');
-        $totalRevenueCurrent = (float) $scopedQuery()->where('status', 'succeeded')
-            ->whereBetween('paid_at', [$currentStart, $currentEnd])->sum('amount');
-        $totalRevenuePrev = (float) $scopedQuery()->where('status', 'succeeded')
-            ->whereBetween('paid_at', [$previousStart, $previousEnd])->sum('amount');
+        $totalRevenueAll = (float) $scopedQuery()->earning()->sum(DB::raw(Transaction::NET_AMOUNT));
+        $totalRevenueCurrent = (float) $scopedQuery()->earning()
+            ->whereBetween('paid_at', [$currentStart, $currentEnd])->sum(DB::raw(Transaction::NET_AMOUNT));
+        $totalRevenuePrev = (float) $scopedQuery()->earning()
+            ->whereBetween('paid_at', [$previousStart, $previousEnd])->sum(DB::raw(Transaction::NET_AMOUNT));
 
-        $succeededAll = $scopedQuery()->where('status', 'succeeded')->count();
-        $succeededCurrent = $scopedQuery()->where('status', 'succeeded')
+        // A payment refunded later still went through, so it counts as successful.
+        $succeededAll = $scopedQuery()->whereIn('status', Transaction::SUCCESSFUL_STATUSES)->count();
+        $succeededCurrent = $scopedQuery()->whereIn('status', Transaction::SUCCESSFUL_STATUSES)
             ->whereBetween('paid_at', [$currentStart, $currentEnd])->count();
-        $succeededPrev = $scopedQuery()->where('status', 'succeeded')
+        $succeededPrev = $scopedQuery()->whereIn('status', Transaction::SUCCESSFUL_STATUSES)
             ->whereBetween('paid_at', [$previousStart, $previousEnd])->count();
 
-        $totalTxnAll = $scopedQuery()->count();
-        $successRate = $totalTxnAll > 0 ? round(($succeededAll / $totalTxnAll) * 100, 1) : 0;
-
-        $refundedAll = (float) $scopedQuery()->where('refunded_amount', '>', 0)->sum('refunded_amount');
-        $refundedCurrent = (float) $scopedQuery()->where('refunded_amount', '>', 0)
-            ->whereBetween('refunded_at', [$currentStart, $currentEnd])->sum('refunded_amount');
-        $refundedPrev = (float) $scopedQuery()->where('refunded_amount', '>', 0)
-            ->whereBetween('refunded_at', [$previousStart, $previousEnd])->sum('refunded_amount');
+        $refunds = fn (): Builder => $scopedQuery()->inReportingCurrency()->where('refunded_amount', '>', 0);
+        $refundedAll = (float) $refunds()->sum('refunded_amount');
+        $refundedCurrent = (float) $refunds()->whereBetween('refunded_at', [$currentStart, $currentEnd])->sum('refunded_amount');
+        $refundedPrev = (float) $refunds()->whereBetween('refunded_at', [$previousStart, $previousEnd])->sum('refunded_amount');
+        $refundCount = $refunds()->count();
 
         $failedAll = $scopedQuery()->where('status', 'failed')->count();
         $failedCurrent = $scopedQuery()->where('status', 'failed')
@@ -343,8 +353,16 @@ class TransactionController extends Controller
         $failedPrev = $scopedQuery()->where('status', 'failed')
             ->whereBetween('created_at', [$previousStart, $previousEnd])->count();
 
-        $subTxnCount = Transaction::whereNull('ad_campaign_id')->where('status', 'succeeded')->count();
-        $boostTxnCount = Transaction::whereNotNull('ad_campaign_id')->where('status', 'succeeded')->count();
+        // Pending payments have no outcome yet, so they are left out of the rate.
+        $settledCount = $succeededAll + $failedAll;
+        $successRate = $settledCount > 0 ? round(($succeededAll / $settledCount) * 100, 1) : 0;
+
+        // Store purchases recorded before USD prices were kept cannot be added to USD totals.
+        $otherCurrencyPayments = $scopedQuery()->whereIn('status', Transaction::SUCCESSFUL_STATUSES)
+            ->whereRaw('LOWER(currency) <> ?', [Transaction::REPORTING_CURRENCY])->count();
+
+        $subTxnCount = Transaction::whereNull('ad_campaign_id')->whereIn('status', Transaction::SUCCESSFUL_STATUSES)->count();
+        $boostTxnCount = Transaction::whereNotNull('ad_campaign_id')->whereIn('status', Transaction::SUCCESSFUL_STATUSES)->count();
         $activeSubscribers = Subscription::whereIn('status', ['active', 'trialing'])->count();
         $activeCampaigns = AdCampaign::where('status', 'active')->count();
 
@@ -413,7 +431,7 @@ class TransactionController extends Controller
                 $succeededAll,
                 $succeededCurrent,
                 $succeededPrev,
-                sprintf('%.1f%% success rate', $successRate),
+                sprintf('%.1f%% success rate • %d failed', $successRate, $failedAll),
             ),
             $makeCard(
                 'refunded_amount',
@@ -422,7 +440,7 @@ class TransactionController extends Controller
                 $refundedAll,
                 $refundedCurrent,
                 $refundedPrev,
-                sprintf('%d failed payments', $failedAll),
+                $refundCount === 1 ? '1 refund' : sprintf('%d refunds', $refundCount),
             ),
         ];
 
@@ -438,6 +456,8 @@ class TransactionController extends Controller
                 'successful_payments' => $succeededAll,
                 'failed_payments' => $failedAll,
                 'refunded_amount' => $refundedAll,
+                'other_currency_payments' => $otherCurrencyPayments,
+                'reporting_currency' => strtoupper(Transaction::REPORTING_CURRENCY),
                 'active_subscribers' => $activeSubscribers,
                 'active_campaigns' => $activeCampaigns,
             ],
@@ -574,6 +594,9 @@ class TransactionController extends Controller
             'boosting' => $boostingData,
             'amount' => number_format($amount, 2, '.', ''),
             'currency' => strtoupper($transaction->currency ?: 'USD'),
+            'original_amount' => $transaction->original_amount !== null ? number_format((float) $transaction->original_amount, 2, '.', '') : null,
+            'original_currency' => $transaction->original_currency ? strtoupper($transaction->original_currency) : null,
+            'payment_platform' => $this->paymentPlatform($transaction),
             'status' => $transaction->status,
             'card_brand' => $transaction->card_brand,
             'card_last4' => $transaction->card_last4,
@@ -595,6 +618,14 @@ class TransactionController extends Controller
         }
 
         return $payload;
+    }
+
+    /**
+     * Where the member paid: on the website through Stripe, or in an app store.
+     */
+    private function paymentPlatform(Transaction $transaction): string
+    {
+        return $transaction->paymentPlatform();
     }
 
     /**

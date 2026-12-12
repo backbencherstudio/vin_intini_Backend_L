@@ -13,21 +13,28 @@ use App\Models\Subscription;
 use App\Models\Transaction;
 use App\Models\User;
 use App\Notifications\SubscriptionOtpNotification;
-use App\Services\Billing\RevenueCatException;
+use App\Notifications\SubscriptionUpdateNotification;
 use App\Services\Billing\RevenueCatService;
 use App\Services\Billing\StripeService;
+use App\Services\Billing\SubscriptionNotifier;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
 use Stripe\Exception\ApiErrorException;
+use Stripe\Exception\CardException;
 use Stripe\Exception\InvalidRequestException;
 use Stripe\Subscription as StripeSubscription;
 
 class SubscriptionController extends Controller
 {
+    private const MAX_OTP_ATTEMPTS = 5;
+
     public function __construct(
         private readonly StripeService $stripe,
         private readonly RevenueCatService $revenueCat,
+        private readonly SubscriptionNotifier $notifier,
     ) {}
 
     public function show(int $id): JsonResponse
@@ -157,18 +164,32 @@ class SubscriptionController extends Controller
             ], 422);
         }
 
-        if ($this->hasActiveSubscription($user)) {
+        // One checkout at a time per member: two quick taps must not create two paid subscriptions.
+        $lock = Cache::lock('subscription-create:'.$user->id, 60);
+
+        if (! $lock->get()) {
             return response()->json([
                 'success' => false,
-                'message' => 'You already have an active subscription.',
-            ], 422);
+                'message' => 'Your payment is already being processed. Please wait a moment.',
+            ], 429);
         }
 
-        if (! $this->verifyOtp($user, $validated['otp'])) {
-            return $this->invalidOtpResponse($user);
-        }
+        try {
+            if ($this->hasActiveSubscription($user)) {
+                return response()->json([
+                    'success' => false,
+                    'message' => 'You already have an active subscription.',
+                ], 422);
+            }
 
-        return $this->completeSubscription($user, $plan, $validated['payment_method']);
+            if (! $this->verifyOtp($user, $validated['otp'])) {
+                return $this->invalidOtpResponse($user);
+            }
+
+            return $this->completeSubscription($user, $plan, $validated['payment_method']);
+        } finally {
+            $lock->release();
+        }
     }
 
     public function status(Request $request): JsonResponse
@@ -182,7 +203,13 @@ class SubscriptionController extends Controller
                 ->first();
 
         if ($subscription) {
+            $wasAwaitingPayment = $subscription->status === 'incomplete';
             $this->stripe->hydrateSubscriptionDates($subscription);
+
+            // A 3D Secure payment finished: this is when the subscription really started.
+            if ($wasAwaitingPayment && $subscription->isActive()) {
+                $this->notifier->started($subscription);
+            }
         }
 
         if (! $subscription || ! $subscription->isActive()) {
@@ -214,7 +241,53 @@ class SubscriptionController extends Controller
                 ] : null,
                 'expiresAt' => $subscription->current_period_end?->toIso8601String(),
                 'willRenew' => ! $subscription->cancel_at_period_end,
+                // Store subscriptions are managed in the App Store / Google Play, not on the web.
+                'platform' => $subscription->platform,
+                'store' => $subscription->store,
             ],
+        ], 200);
+    }
+
+    /**
+     * Undo a cancellation that has not taken effect yet: the subscription renews as before.
+     */
+    public function resume(Request $request, Subscription $subscription): JsonResponse
+    {
+        if ($subscription->user_id !== $request->user()->id) {
+            return response()->json(['success' => false, 'message' => 'This subscription does not belong to you.'], 403);
+        }
+
+        if (! $subscription->cancel_at_period_end || ! $subscription->isActive()) {
+            return response()->json(['success' => false, 'message' => 'This subscription is not scheduled to end.'], 422);
+        }
+
+        // App Store and Google Play subscriptions are resumed in the store, not by us.
+        if ($subscription->platform !== 'stripe' || ! $subscription->provider_subscription_id) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Turn auto-renew back on from the App Store or Google Play subscription settings.',
+            ], 422);
+        }
+
+        try {
+            $this->stripe->cancelSubscription($subscription->provider_subscription_id, false);
+        } catch (ApiErrorException $e) {
+            Log::warning('Stripe subscription resume failed.', ['subscription_id' => $subscription->id, 'error' => $e->getMessage()]);
+
+            return response()->json([
+                'success' => false,
+                'message' => 'We could not resume your subscription right now. Please try again in a few minutes.',
+            ], 422);
+        }
+
+        $subscription->update(['cancel_at_period_end' => false, 'canceled_at' => null, 'ends_at' => null]);
+
+        $this->notifier->resumed($subscription, SubscriptionUpdateNotification::BY_MEMBER);
+
+        return response()->json([
+            'success' => true,
+            'message' => 'Your subscription will renew as usual.',
+            'data' => ['subscription' => ['id' => $subscription->id, 'status' => $subscription->status, 'cancel_at_period_end' => false]],
         ], 200);
     }
 
@@ -247,13 +320,21 @@ class SubscriptionController extends Controller
             try {
                 $this->stripe->cancelSubscription($subscription->provider_subscription_id, true);
             } catch (ApiErrorException $e) {
+                Log::warning('Stripe subscription cancel failed.', ['subscription_id' => $subscription->id, 'error' => $e->getMessage()]);
+
                 return response()->json([
                     'success' => false,
-                    'message' => 'Failed to cancel subscription: '.$e->getMessage(),
+                    'message' => 'We could not cancel your subscription right now. Please try again in a few minutes.',
                 ], 422);
             }
 
-            $subscription->update(['cancel_at_period_end' => true]);
+            $subscription->update([
+                'cancel_at_period_end' => true,
+                'canceled_at' => now(),
+                'ends_at' => $subscription->current_period_end,
+            ]);
+
+            $this->notifier->cancellationScheduled($subscription, SubscriptionUpdateNotification::BY_MEMBER);
 
             return response()->json([
                 'success' => true,
@@ -275,43 +356,14 @@ class SubscriptionController extends Controller
             ], 422);
         }
 
-        $entitlementId = $subscription->plan?->revenuecat_entitlement_identifier;
-
-        if (! $entitlementId) {
-            return response()->json([
-                'success' => false,
-                'message' => 'This subscription is not linked to a RevenueCat entitlement.',
-            ], 422);
-        }
-
-        $appUserId = $subscription->provider_customer_id ?? $this->revenueCat->appUserIdFor($user);
-
-        try {
-            $this->revenueCat->revokeEntitlements($appUserId, [$entitlementId]);
-        } catch (RevenueCatException $e) {
-            return response()->json([
-                'success' => false,
-                'message' => 'Failed to cancel subscription: '.$e->getMessage(),
-            ], 422);
-        }
-
-        $subscription->update([
-            'status' => 'canceled',
-            'cancel_at_period_end' => false,
-            'canceled_at' => now(),
-            'ends_at' => now(),
-        ]);
+        // Apple and Google bill store subscriptions; only the member can stop that, in the store.
+        // Taking access away here would leave them paying for nothing.
+        $store = strtoupper((string) $subscription->store) === 'PLAY_STORE' ? 'Google Play' : 'App Store';
 
         return response()->json([
-            'success' => true,
-            'message' => 'Subscription canceled successfully.',
-            'data' => [
-                'subscription' => [
-                    'id' => $subscription->id,
-                    'status' => $subscription->status,
-                ],
-            ],
-        ], 200);
+            'success' => false,
+            'message' => "This subscription is billed by the {$store}. Cancel it in your {$store} subscription settings; you keep your benefits until the end of the period you paid for.",
+        ], 422);
     }
 
     public function billingHistory(Request $request): JsonResponse
@@ -356,7 +408,11 @@ class SubscriptionController extends Controller
             };
 
             $cardLast4 = $transaction->card_last4;
-            if ($formattedBrand && $cardLast4) {
+            $platform = $transaction->paymentPlatform();
+            if ($platform !== 'stripe') {
+                // Apple and Google take the payment: we never see the card.
+                $paymentMethod = $platform === 'play_store' ? 'Google Play' : 'App Store';
+            } elseif ($formattedBrand && $cardLast4) {
                 $paymentMethod = "{$formattedBrand} ****{$cardLast4}";
             } elseif ($formattedBrand) {
                 $paymentMethod = $formattedBrand;
@@ -372,6 +428,7 @@ class SubscriptionController extends Controller
                 'expired' => 'Expired',
                 'failed' => 'Failed',
                 'refunded' => 'Refunded',
+                'partially_refunded' => 'Partially refunded',
                 'pending' => 'Pending',
                 'canceled', 'cancelled' => 'Cancelled',
                 default => ucfirst((string) $transaction->status),
@@ -417,6 +474,9 @@ class SubscriptionController extends Controller
                     'payment_date' => $issueDate?->toIso8601String(),
                     'payment_date_formatted' => $issueDate?->format('d M Y h:i A'),
                     'payment_method' => $paymentMethod,
+                    'payment_platform' => $platform,
+                    'refunded_amount' => (float) $transaction->refunded_amount,
+                    'has_receipt' => $this->hasReceipt($transaction, $platform),
                     'card_brand' => $transaction->card_brand,
                     'card_last4' => $transaction->card_last4,
                     'amount' => $amount,
@@ -449,22 +509,19 @@ class SubscriptionController extends Controller
                 ];
             }
 
-            // Subscription transaction representation (100% identical to existing response)
             $cycle = strtolower((string) ($transaction->plan?->billing_cycle ?? 'monthly'));
 
-            $dueDate = match ($cycle) {
+            // The period this payment paid for, as Stripe billed it. Older rows predate the stored
+            // period, so estimate it from the payment date and the plan's cycle.
+            $periodStart = $transaction->period_start ?? $issueDate;
+            $periodEnd = $transaction->period_end ?? match ($cycle) {
                 'yearly' => $issueDate?->copy()->addYear(),
                 'weekly' => $issueDate?->copy()->addWeek(),
                 default => $issueDate?->copy()->addMonth(),
             };
 
-            $cycleLabel = match ($cycle) {
-                'yearly' => '/ year',
-                'weekly' => '/ week',
-                default => '/ month',
-            };
-
-            $amountFormatted = $currencySymbol.number_format($amount, 2).' '.$cycleLabel;
+            // An invoice is for one amount: the plan's cycle belongs in the plan column.
+            $amountFormatted = $currencySymbol.number_format($amount, 2);
 
             $planType = $transaction->plan?->plan_type instanceof PlanType
                 ? $transaction->plan->plan_type->value
@@ -485,13 +542,18 @@ class SubscriptionController extends Controller
                     'badge_color' => $transaction->plan->badge_color,
                 ] : null,
                 'issue_date' => $issueDate?->toIso8601String(),
-                'due_date' => $dueDate?->toIso8601String(),
+                'due_date' => $periodEnd?->toIso8601String(),
+                'period_start' => $periodStart?->toIso8601String(),
+                'period_end' => $periodEnd?->toIso8601String(),
+                'payment_platform' => $platform,
+                'refunded_amount' => (float) $transaction->refunded_amount,
+                'has_receipt' => $this->hasReceipt($transaction, $platform),
                 'payment_method' => $paymentMethod,
                 'card_brand' => $transaction->card_brand,
                 'card_last4' => $transaction->card_last4,
                 'amount' => $amount,
                 'currency' => $currency,
-                'amount_formatted' => trim($amountFormatted),
+                'amount_formatted' => $amountFormatted,
                 'receipt_url' => null,
             ];
         })->values();
@@ -507,6 +569,53 @@ class SubscriptionController extends Controller
                 'total' => $paginated->total(),
             ],
         ], 200);
+    }
+
+    /**
+     * The member's receipt for one payment. Stripe hosts it; the link is fetched fresh each time.
+     */
+    public function receipt(Request $request, Transaction $transaction): JsonResponse
+    {
+        if ($transaction->user_id !== $request->user()->id) {
+            return response()->json(['success' => false, 'message' => 'Receipt not found.'], 404);
+        }
+
+        $platform = $transaction->paymentPlatform();
+
+        if ($platform !== 'stripe') {
+            $store = $platform === 'play_store' ? 'Google Play' : 'Apple';
+
+            return response()->json([
+                'success' => false,
+                'message' => "This purchase was made through {$store}. Your receipt is in your {$store} account.",
+            ], 422);
+        }
+
+        if (! $this->hasReceipt($transaction, $platform)) {
+            return response()->json(['success' => false, 'message' => 'A receipt is only available for completed payments.'], 422);
+        }
+
+        try {
+            $url = $this->stripe->receiptUrl((string) $transaction->provider_transaction_id, $transaction->provider_invoice_id);
+        } catch (ApiErrorException $e) {
+            Log::warning('Receipt lookup failed.', ['transaction_id' => $transaction->id, 'error' => $e->getMessage()]);
+            $url = null;
+        }
+
+        if (! $url) {
+            return response()->json(['success' => false, 'message' => 'We could not load this receipt right now. Please try again later.'], 422);
+        }
+
+        return response()->json(['success' => true, 'data' => ['url' => $url]], 200);
+    }
+
+    private function hasReceipt(Transaction $transaction, string $platform): bool
+    {
+        $id = (string) $transaction->provider_transaction_id;
+
+        return $platform === 'stripe'
+            && in_array($transaction->status, Transaction::SUCCESSFUL_STATUSES, true)
+            && (str_starts_with($id, 'pi_') || str_starts_with($id, 'inv_') || $transaction->provider_invoice_id !== null);
     }
 
     private function applyEffectivePricing(Plan $plan): void
@@ -556,6 +665,8 @@ class SubscriptionController extends Controller
 
         $otp = random_int(1000, 9999);
 
+        Cache::forget($this->otpAttemptsKey($user));
+
         Otp::updateOrCreate(
             ['user_id' => $user->id, 'type' => OtpType::SUBSCRIPTION->value],
             ['otp' => $otp, 'expires_at' => now()->addMinutes(3), 'verified_at' => null],
@@ -597,12 +708,34 @@ class SubscriptionController extends Controller
         return $otpRecord->expires_at && ! now()->greaterThan($otpRecord->expires_at);
     }
 
+    private function otpAttemptsKey(User $user): string
+    {
+        return 'subscription-otp-attempts:'.$user->id;
+    }
+
     private function invalidOtpResponse(User $user): JsonResponse
     {
         $otpRecord = Otp::where('user_id', $user->id)
             ->where('type', OtpType::SUBSCRIPTION->value)
             ->first();
         $expired = $otpRecord && $otpRecord->expires_at && now()->greaterThan($otpRecord->expires_at);
+
+        // A 4-digit code can be guessed by brute force: after a few wrong tries the code is void.
+        if ($otpRecord && ! $expired) {
+            $key = $this->otpAttemptsKey($user);
+            Cache::add($key, 0, now()->addMinutes(10));
+
+            if (Cache::increment($key) >= self::MAX_OTP_ATTEMPTS) {
+                $otpRecord->delete();
+                Cache::forget($key);
+
+                return response()->json([
+                    'success' => false,
+                    'message' => 'Too many incorrect codes. Please request a new code.',
+                    'data' => ['can_resend_otp' => true],
+                ], 429);
+            }
+        }
 
         return response()->json([
             'success' => false,
@@ -614,9 +747,20 @@ class SubscriptionController extends Controller
     private function completeSubscription(User $user, Plan $plan, string $paymentMethodId): JsonResponse
     {
         try {
+            // Outside the DB transaction: the Stripe customer exists even if a later step fails,
+            // so keeping its id on the user stops every failed attempt from creating a new customer.
+            $customer = $this->stripe->getOrCreateCustomer($user);
+
+            // Our records can lag behind Stripe (a missed webhook). Stripe is the source of truth.
+            if ($this->stripe->liveSubscriptionIds($customer->id) !== []) {
+                return response()->json([
+                    'success' => false,
+                    'message' => 'You already have an active subscription.',
+                ], 422);
+            }
+
             DB::beginTransaction();
 
-            $customer = $this->stripe->getOrCreateCustomer($user);
             $this->stripe->attachPaymentMethod($paymentMethodId, $customer->id);
 
             $stripeSubscription = $this->stripe->createSubscription(
@@ -626,10 +770,13 @@ class SubscriptionController extends Controller
                 $paymentMethodId,
             );
 
-            $paymentIntent = data_get($stripeSubscription, 'latest_invoice.payment_intent');
+            $paymentIntent = $this->paymentIntentFrom($stripeSubscription);
+            $clientSecret = $paymentIntent?->client_secret
+                ?? data_get($stripeSubscription, 'latest_invoice.confirmation_secret.client_secret');
+            $paymentStatus = $paymentIntent?->status ?? 'requires_action';
 
-            if ($stripeSubscription->status === 'incomplete' && $paymentIntent?->status === 'requires_action') {
-                $this->storeSubscriptionRecord($stripeSubscription, $plan, $user, $customer->id);
+            if ($stripeSubscription->status === 'incomplete' && $clientSecret && $paymentStatus === 'requires_action') {
+                $this->storeSubscriptionRecord($stripeSubscription, $plan, $user, $customer->id, $paymentIntent);
 
                 DB::commit();
                 Otp::where('user_id', $user->id)->where('type', OtpType::SUBSCRIPTION->value)->delete();
@@ -638,8 +785,9 @@ class SubscriptionController extends Controller
                     'success' => true,
                     'message' => 'Additional authentication is required to complete your payment.',
                     'data' => [
-                        'payment_intent_client_secret' => $paymentIntent->client_secret,
-                        'payment_status' => $paymentIntent->status,
+                        'requires_action' => true,
+                        'payment_intent_client_secret' => $clientSecret,
+                        'payment_status' => $paymentStatus,
                     ],
                 ], 200);
             }
@@ -648,10 +796,15 @@ class SubscriptionController extends Controller
                 throw new InvalidRequestException("Subscription could not be activated (status: {$stripeSubscription->status}).");
             }
 
-            $subscription = $this->storeSubscriptionRecord($stripeSubscription, $plan, $user, $customer->id);
+            $subscription = $this->storeSubscriptionRecord($stripeSubscription, $plan, $user, $customer->id, $paymentIntent);
 
             DB::commit();
             Otp::where('user_id', $user->id)->where('type', OtpType::SUBSCRIPTION->value)->delete();
+
+            $this->notifier->started(
+                $subscription,
+                $paymentIntent?->id ? Transaction::where('provider_transaction_id', $paymentIntent->id)->first() : null,
+            );
 
             return response()->json([
                 'success' => true,
@@ -671,16 +824,27 @@ class SubscriptionController extends Controller
                     ],
                 ],
             ], 201);
-        } catch (ApiErrorException $exception) {
-            DB::rollBack();
+        } catch (CardException $exception) {
+            $this->rollBackOpenTransaction();
 
+            // Card errors are written for the cardholder ("Your card was declined."), so they are safe to show.
             return response()->json([
                 'success' => false,
                 'message' => 'Subscription payment failed. Please try again.',
                 'errors' => ['error' => $exception->getMessage()],
             ], 422);
-        } catch (\Throwable) {
-            DB::rollBack();
+        } catch (ApiErrorException $exception) {
+            $this->rollBackOpenTransaction();
+            Log::warning('Stripe subscription checkout failed.', ['user_id' => $user->id, 'plan_id' => $plan->id, 'error' => $exception->getMessage()]);
+
+            return response()->json([
+                'success' => false,
+                'message' => 'Subscription payment failed. Please try again.',
+                'errors' => ['error' => 'We could not complete the payment with this card. Please try another card.'],
+            ], 422);
+        } catch (\Throwable $exception) {
+            $this->rollBackOpenTransaction();
+            report($exception);
 
             return response()->json([
                 'success' => false,
@@ -689,11 +853,48 @@ class SubscriptionController extends Controller
         }
     }
 
+    private function rollBackOpenTransaction(): void
+    {
+        if (DB::transactionLevel() > 0) {
+            DB::rollBack();
+        }
+    }
+
+    /**
+     * The PaymentIntent of the subscription's first invoice: inline on old Stripe API versions,
+     * listed under the invoice's payments since 2025-03-31.
+     */
+    private function paymentIntentFrom(StripeSubscription $stripeSubscription): ?object
+    {
+        $paymentIntent = data_get($stripeSubscription, 'latest_invoice.payment_intent');
+
+        if (is_object($paymentIntent) && isset($paymentIntent->id)) {
+            return $paymentIntent;
+        }
+
+        $paymentIntentId = data_get($stripeSubscription, 'latest_invoice.payments.data.0.payment.payment_intent');
+
+        if (is_object($paymentIntentId)) {
+            return $paymentIntentId;
+        }
+
+        if (! is_string($paymentIntentId) || $paymentIntentId === '') {
+            return null;
+        }
+
+        try {
+            return $this->stripe->retrievePaymentIntent($paymentIntentId);
+        } catch (ApiErrorException) {
+            return null;
+        }
+    }
+
     private function storeSubscriptionRecord(
         StripeSubscription $stripeSubscription,
         Plan $plan,
         User $user,
         string $customerId,
+        ?object $paymentIntent = null,
     ): Subscription {
         [$periodStart, $periodEnd] = $this->stripe->periodDatesFromSubscription($stripeSubscription);
 
@@ -720,19 +921,21 @@ class SubscriptionController extends Controller
             ],
         );
 
-        $this->storeTransactionRecord($stripeSubscription, $subscription, $user, $plan);
+        $latestInvoice = $stripeSubscription->latest_invoice ?? null;
+        $invoiceId = is_string($latestInvoice) ? $latestInvoice : data_get($latestInvoice, 'id');
+
+        $this->storeTransactionRecord($paymentIntent, $subscription, $user, $plan, $invoiceId);
 
         return $subscription;
     }
 
     private function storeTransactionRecord(
-        StripeSubscription $stripeSubscription,
+        ?object $paymentIntent,
         Subscription $subscription,
         User $user,
         Plan $plan,
+        ?string $invoiceId = null,
     ): void {
-        $paymentIntent = data_get($stripeSubscription, 'latest_invoice.payment_intent');
-
         if (! $paymentIntent?->id) {
             return;
         }
@@ -750,6 +953,9 @@ class SubscriptionController extends Controller
                 'status' => $paymentIntent->status === 'succeeded' ? 'succeeded' : 'pending',
                 'refunded_amount' => 0,
                 'paid_at' => $paymentIntent->status === 'succeeded' ? now() : null,
+                'provider_invoice_id' => $invoiceId,
+                'period_start' => $subscription->current_period_start,
+                'period_end' => $subscription->current_period_end,
             ],
         );
     }

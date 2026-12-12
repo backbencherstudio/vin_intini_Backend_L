@@ -19,12 +19,14 @@ use App\Notifications\SubscriptionOtpNotification;
 use App\Services\Billing\StripeService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Notification;
 use Mockery\MockInterface;
 use Spatie\Permission\Models\Role;
 use Spatie\Permission\PermissionRegistrar;
 use Stripe\Customer;
 use Stripe\Exception\ApiConnectionException;
+use Stripe\PaymentIntent;
 use Stripe\PaymentMethod;
 use Stripe\Subscription as StripeSubscription;
 use Tests\TestCase;
@@ -424,6 +426,7 @@ class SubscriptionFlowTest extends TestCase
             $mock->shouldReceive('getOrCreateCustomer')->once()->andReturn(
                 Customer::constructFrom(['id' => 'cus_mock']),
             );
+            $mock->shouldReceive('liveSubscriptionIds')->once()->with('cus_mock')->andReturn([]);
             $mock->shouldReceive('attachPaymentMethod')->once()
                 ->with('pm_mock', 'cus_mock')
                 ->andReturn(PaymentMethod::constructFrom(['id' => 'pm_mock']));
@@ -480,6 +483,7 @@ class SubscriptionFlowTest extends TestCase
             $mock->shouldReceive('getOrCreateCustomer')->once()->andReturn(
                 Customer::constructFrom(['id' => 'cus_mock']),
             );
+            $mock->shouldReceive('liveSubscriptionIds')->once()->with('cus_mock')->andReturn([]);
             $mock->shouldReceive('attachPaymentMethod')->once()
                 ->with('pm_mock', 'cus_mock')
                 ->andReturn(PaymentMethod::constructFrom(['id' => 'pm_mock']));
@@ -520,6 +524,120 @@ class SubscriptionFlowTest extends TestCase
             'provider_subscription_id' => 'sub_3ds',
             'status' => 'incomplete',
         ]);
+    }
+
+    public function test_create_returns_client_secret_with_current_stripe_invoice_shape(): void
+    {
+        $plan = $this->makePlan();
+
+        $this->seedSubscriptionOtp();
+
+        $this->mock(StripeService::class, function (MockInterface $mock): void {
+            $mock->shouldReceive('getOrCreateCustomer')->once()->andReturn(Customer::constructFrom(['id' => 'cus_mock']));
+            $mock->shouldReceive('liveSubscriptionIds')->once()->andReturn([]);
+            $mock->shouldReceive('attachPaymentMethod')->once()->andReturn(PaymentMethod::constructFrom(['id' => 'pm_mock']));
+            $mock->shouldReceive('createSubscription')->once()->andReturn($this->fakeStripeSubscription([
+                'id' => 'sub_3ds_new',
+                'status' => 'incomplete',
+                'latest_invoice' => [
+                    'payments' => ['data' => [['payment' => ['payment_intent' => 'pi_new']]]],
+                    'confirmation_secret' => ['client_secret' => 'pi_new_secret_abc'],
+                ],
+            ]));
+            $mock->shouldReceive('retrievePaymentIntent')->once()->with('pi_new')->andReturn(PaymentIntent::constructFrom([
+                'id' => 'pi_new',
+                'client_secret' => 'pi_new_secret_abc',
+                'status' => 'requires_action',
+                'amount' => 999,
+                'currency' => 'usd',
+            ]));
+            $mock->shouldReceive('periodDatesFromSubscription')->andReturn([now(), now()->addMonth()]);
+        });
+
+        $this->actingAs($this->user, 'api')->postJson('/api/subscriptions/create', [
+            'plan_id' => $plan->id,
+            'otp' => '1234',
+            'payment_method' => 'pm_mock',
+            'checkout_type' => 'stripe',
+        ])
+            ->assertOk()
+            ->assertJsonPath('data.requires_action', true)
+            ->assertJsonPath('data.payment_intent_client_secret', 'pi_new_secret_abc');
+    }
+
+    public function test_create_is_refused_when_stripe_already_bills_the_user(): void
+    {
+        $plan = $this->makePlan();
+
+        $this->seedSubscriptionOtp();
+
+        $this->mock(StripeService::class, function (MockInterface $mock): void {
+            $mock->shouldReceive('getOrCreateCustomer')->once()->andReturn(Customer::constructFrom(['id' => 'cus_mock']));
+            $mock->shouldReceive('liveSubscriptionIds')->once()->andReturn(['sub_existing']);
+            $mock->shouldReceive('createSubscription')->never();
+        });
+
+        $this->actingAs($this->user, 'api')->postJson('/api/subscriptions/create', [
+            'plan_id' => $plan->id,
+            'otp' => '1234',
+            'payment_method' => 'pm_mock',
+            'checkout_type' => 'stripe',
+        ])->assertStatus(422);
+
+        $this->assertDatabaseCount('subscriptions', 0);
+    }
+
+    public function test_create_is_refused_while_another_payment_is_in_progress(): void
+    {
+        $plan = $this->makePlan();
+
+        $this->seedSubscriptionOtp();
+
+        $this->mock(StripeService::class, function (MockInterface $mock): void {
+            $mock->shouldReceive('createSubscription')->never();
+        });
+
+        $lock = Cache::lock('subscription-create:'.$this->user->id, 60);
+        $lock->get();
+
+        try {
+            $this->actingAs($this->user, 'api')->postJson('/api/subscriptions/create', [
+                'plan_id' => $plan->id,
+                'otp' => '1234',
+                'payment_method' => 'pm_mock',
+                'checkout_type' => 'stripe',
+            ])->assertStatus(429);
+        } finally {
+            $lock->release();
+        }
+    }
+
+    public function test_too_many_wrong_codes_lock_the_otp(): void
+    {
+        $plan = $this->makePlan();
+
+        $this->seedSubscriptionOtp();
+
+        $payload = [
+            'plan_id' => $plan->id,
+            'otp' => '9999',
+            'payment_method' => 'pm_mock',
+            'checkout_type' => 'stripe',
+        ];
+
+        for ($attempt = 1; $attempt < 5; $attempt++) {
+            $this->actingAs($this->user, 'api')->postJson('/api/subscriptions/create', $payload)->assertStatus(400);
+        }
+
+        $this->actingAs($this->user, 'api')->postJson('/api/subscriptions/create', $payload)
+            ->assertStatus(429)
+            ->assertJsonPath('data.can_resend_otp', true);
+
+        $this->assertDatabaseMissing('otps', ['user_id' => $this->user->id, 'type' => OtpType::SUBSCRIPTION->value]);
+
+        // Even the right code no longer works: a new one must be requested.
+        $this->actingAs($this->user, 'api')->postJson('/api/subscriptions/create', [...$payload, 'otp' => '1234'])
+            ->assertStatus(400);
     }
 
     public function test_user_cannot_create_subscription_when_already_active(): void
@@ -705,6 +823,37 @@ class SubscriptionFlowTest extends TestCase
             ->assertJsonPath('data.willRenew', true);
     }
 
+    public function test_status_picks_up_a_finished_3d_secure_payment_from_stripe(): void
+    {
+        $plan = $this->makePlan();
+
+        $subscription = Subscription::create([
+            'user_id' => $this->user->id,
+            'plan_id' => $plan->id,
+            'platform' => 'stripe',
+            'provider_subscription_id' => 'sub_3ds',
+            'status' => 'incomplete',
+            'current_period_end' => now()->addMonth(),
+        ]);
+
+        $this->mock(StripeService::class, function (MockInterface $mock): void {
+            $mock->shouldReceive('hydrateSubscriptionDates')->passthru();
+            $mock->shouldReceive('periodDatesFromSubscription')->passthru();
+            $mock->shouldReceive('retrieveSubscription')->once()->with('sub_3ds')->andReturn(StripeSubscription::constructFrom([
+                'id' => 'sub_3ds',
+                'status' => 'active',
+                'cancel_at_period_end' => false,
+                'items' => ['data' => [['current_period_start' => now()->timestamp, 'current_period_end' => now()->addMonth()->timestamp]]],
+            ]));
+        });
+
+        $this->actingAs($this->user, 'api')->getJson('/api/subscriptions/status')
+            ->assertOk()
+            ->assertJsonPath('data.isActive', true);
+
+        $this->assertSame('active', $subscription->fresh()->status);
+    }
+
     public function test_me_returns_free_user_when_no_subscription(): void
     {
         $response = $this->actingAs($this->user, 'api')->getJson('/api/me');
@@ -803,10 +952,154 @@ class SubscriptionFlowTest extends TestCase
             ->assertJsonPath('data.0.plan.plan_type', 'premium')
             ->assertJsonPath('data.0.payment_method', 'VISA ****5675')
             ->assertJsonPath('data.0.amount', 29.99)
-            ->assertJsonPath('data.0.amount_formatted', '$29.99 / month')
+            ->assertJsonPath('data.0.amount_formatted', '$29.99')
+            ->assertJsonPath('data.0.has_receipt', true)
             ->assertJsonPath('data.0.issue_date', $transaction->paid_at->toIso8601String())
             ->assertJsonPath('pagination.total', 1)
             ->assertJsonPath('pagination.per_page', 10);
+    }
+
+    public function test_billing_history_shows_the_period_stripe_billed(): void
+    {
+        $plan = $this->makePlan();
+        $paidAt = now()->subDays(3)->startOfSecond();
+        $periodEnd = now()->addDays(27)->startOfSecond();
+
+        Transaction::create([
+            'provider_transaction_id' => 'pi_renewal',
+            'provider_invoice_id' => 'in_renewal',
+            'user_id' => $this->user->id,
+            'plan_id' => $plan->id,
+            'amount' => 9.99,
+            'currency' => 'usd',
+            'status' => 'partially_refunded',
+            'refunded_amount' => 2.50,
+            'paid_at' => $paidAt,
+            'period_start' => $paidAt,
+            'period_end' => $periodEnd,
+        ]);
+
+        $this->actingAs($this->user, 'api')->getJson('/api/billing-history')
+            ->assertOk()
+            ->assertJsonPath('data.0.status', 'Partially refunded')
+            ->assertJsonPath('data.0.refunded_amount', 2.5)
+            ->assertJsonPath('data.0.period_start', $paidAt->toIso8601String())
+            ->assertJsonPath('data.0.period_end', $periodEnd->toIso8601String())
+            ->assertJsonPath('data.0.payment_platform', 'stripe');
+    }
+
+    public function test_store_purchases_show_the_store_and_have_no_stripe_receipt(): void
+    {
+        $plan = $this->makePlan();
+        $subscription = Subscription::create([
+            'user_id' => $this->user->id,
+            'plan_id' => $plan->id,
+            'platform' => 'revenuecat',
+            'store' => 'PLAY_STORE',
+            'status' => 'active',
+            'current_period_start' => now(),
+            'current_period_end' => now()->addMonth(),
+        ]);
+        $transaction = Transaction::create([
+            'provider_transaction_id' => 'GPA.1234',
+            'user_id' => $this->user->id,
+            'plan_id' => $plan->id,
+            'subscription_id' => $subscription->id,
+            'amount' => 9.99,
+            'currency' => 'usd',
+            'status' => 'succeeded',
+            'paid_at' => now(),
+        ]);
+
+        $this->actingAs($this->user, 'api')->getJson('/api/billing-history')
+            ->assertOk()
+            ->assertJsonPath('data.0.payment_method', 'Google Play')
+            ->assertJsonPath('data.0.has_receipt', false);
+
+        $this->actingAs($this->user, 'api')->getJson("/api/billing-history/{$transaction->id}/receipt")
+            ->assertStatus(422)
+            ->assertJsonPath('message', 'This purchase was made through Google Play. Your receipt is in your Google Play account.');
+    }
+
+    public function test_member_gets_a_fresh_stripe_receipt_link_for_their_own_payment(): void
+    {
+        $plan = $this->makePlan();
+        $transaction = Transaction::create([
+            'provider_transaction_id' => 'pi_paid',
+            'provider_invoice_id' => 'in_paid',
+            'user_id' => $this->user->id,
+            'plan_id' => $plan->id,
+            'amount' => 9.99,
+            'currency' => 'usd',
+            'status' => 'succeeded',
+            'paid_at' => now(),
+        ]);
+
+        $this->mock(StripeService::class, function (MockInterface $mock): void {
+            $mock->shouldReceive('receiptUrl')->once()->with('pi_paid', 'in_paid')->andReturn('https://invoice.stripe.com/i/test');
+        });
+
+        $this->actingAs($this->user, 'api')->getJson("/api/billing-history/{$transaction->id}/receipt")
+            ->assertOk()
+            ->assertJsonPath('data.url', 'https://invoice.stripe.com/i/test');
+
+        $stranger = User::factory()->create(['is_verified' => true]);
+        $stranger->assignRole('user');
+        UserProfile::create(['user_id' => $stranger->id]);
+        $this->actingAs($stranger, 'api')->getJson("/api/billing-history/{$transaction->id}/receipt")
+            ->assertNotFound();
+    }
+
+    public function test_failed_payment_has_no_receipt(): void
+    {
+        $transaction = Transaction::create([
+            'provider_transaction_id' => 'pi_failed',
+            'user_id' => $this->user->id,
+            'amount' => 9.99,
+            'currency' => 'usd',
+            'status' => 'failed',
+        ]);
+
+        $this->actingAs($this->user, 'api')->getJson("/api/billing-history/{$transaction->id}/receipt")
+            ->assertStatus(422);
+    }
+
+    public function test_member_can_undo_a_scheduled_cancellation(): void
+    {
+        $plan = $this->makePlan();
+        $subscription = Subscription::create([
+            'user_id' => $this->user->id,
+            'plan_id' => $plan->id,
+            'platform' => 'stripe',
+            'provider_subscription_id' => 'sub_resume',
+            'status' => 'active',
+            'cancel_at_period_end' => true,
+            'canceled_at' => now(),
+            'ends_at' => now()->addDays(10),
+            'current_period_start' => now()->subDays(20),
+            'current_period_end' => now()->addDays(10),
+        ]);
+
+        $this->mock(StripeService::class, function (MockInterface $mock): void {
+            $mock->shouldReceive('cancelSubscription')->once()->with('sub_resume', false);
+        });
+
+        $this->actingAs($this->user, 'api')->postJson("/api/subscriptions/{$subscription->id}/resume")
+            ->assertOk();
+
+        $subscription->refresh();
+        $this->assertFalse($subscription->cancel_at_period_end);
+        $this->assertNull($subscription->canceled_at);
+        $this->assertNull($subscription->ends_at);
+
+        // Nothing left to undo, and nobody else may undo it.
+        $this->actingAs($this->user, 'api')->postJson("/api/subscriptions/{$subscription->id}/resume")
+            ->assertStatus(422);
+        $stranger = User::factory()->create(['is_verified' => true]);
+        $stranger->assignRole('user');
+        UserProfile::create(['user_id' => $stranger->id]);
+        $this->actingAs($stranger, 'api')->postJson("/api/subscriptions/{$subscription->id}/resume")
+            ->assertForbidden();
     }
 
     public function test_billing_history_does_not_leak_other_user_transactions(): void
@@ -973,7 +1266,7 @@ class SubscriptionFlowTest extends TestCase
             ->assertJsonCount(1, 'data')
             ->assertJsonPath('data.0.id', $subscriptionTx->id)
             ->assertJsonPath('data.0.plan.name', 'Monthly Pro')
-            ->assertJsonPath('data.0.amount_formatted', '$19.99 / month')
+            ->assertJsonPath('data.0.amount_formatted', '$19.99')
             ->assertJsonMissing(['type' => 'boosting']);
 
         // 2. type=subscription: returns ONLY subscription transactions in identical structure
@@ -987,7 +1280,7 @@ class SubscriptionFlowTest extends TestCase
             ->assertJsonPath('data.0.invoice_no', sprintf('#MU%06d', $subscriptionTx->id))
             ->assertJsonPath('data.0.payment_method', 'VISA ****4242')
             ->assertJsonPath('data.0.amount', 19.99)
-            ->assertJsonPath('data.0.amount_formatted', '$19.99 / month');
+            ->assertJsonPath('data.0.amount_formatted', '$19.99');
 
         // 3. type=boosting: returns ONLY boosting transactions with 5-column table format
         $boostResponse = $this->actingAs($this->user, 'api')

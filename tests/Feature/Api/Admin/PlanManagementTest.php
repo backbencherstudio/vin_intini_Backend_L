@@ -13,6 +13,7 @@ use Illuminate\Support\Facades\Queue;
 use Mockery\MockInterface;
 use Spatie\Permission\Models\Role;
 use Spatie\Permission\PermissionRegistrar;
+use Stripe\Exception\ApiConnectionException;
 use Stripe\Price;
 use Stripe\Product;
 use Tests\TestCase;
@@ -194,6 +195,31 @@ class PlanManagementTest extends TestCase
             ->assertOk()
             ->assertJsonPath('success', true)
             ->assertJsonPath('data.status', 'active');
+    }
+
+    public function test_admin_can_toggle_a_plan_sold_only_in_the_app_stores(): void
+    {
+        $plan = Plan::create(['name' => 'App Plan', 'billing_rate' => 10, 'billing_cycle' => 'monthly', 'status' => 'active', 'features' => ['search_profiles'], 'revenuecat_store_identifier_ios' => 'rc_app']);
+
+        $this->actingAs($this->admin, 'api')
+            ->patchJson('/api/admin/plans/'.$plan->id.'/status')
+            ->assertOk()
+            ->assertJsonPath('data.status', 'inactive');
+    }
+
+    public function test_plan_status_is_unchanged_when_stripe_fails(): void
+    {
+        $this->mock(StripeService::class, function (MockInterface $mock): void {
+            $mock->shouldReceive('updateProduct')->once()->andThrow(new ApiConnectionException('Stripe is down'));
+        });
+
+        $plan = Plan::create(['name' => 'Plan', 'billing_rate' => 10, 'billing_cycle' => 'monthly', 'status' => 'active', 'features' => ['search_profiles'], 'stripe_product_id' => 'prod_mock', 'stripe_price_id' => 'price_mock']);
+
+        $this->actingAs($this->admin, 'api')
+            ->patchJson('/api/admin/plans/'.$plan->id.'/status')
+            ->assertStatus(422);
+
+        $this->assertSame('active', $plan->fresh()->status);
     }
 
     public function test_admin_can_show_single_plan(): void

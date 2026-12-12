@@ -12,7 +12,9 @@ use App\Services\Billing\StripeService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Validation\Rule;
+use Stripe\Exception\ApiErrorException;
 
 class PlanController extends Controller
 {
@@ -167,12 +169,27 @@ class PlanController extends Controller
 
     public function toggleStatus(Plan $plan): JsonResponse
     {
-        $plan->status = $plan->status === 'active' ? 'inactive' : 'active';
-        $plan->save();
+        $newStatus = $plan->status === 'active' ? 'inactive' : 'active';
 
-        $this->stripe->updateProduct($plan->stripe_product_id, [
-            'active' => $plan->status === 'active',
-        ]);
+        // Update Stripe first, so a failure leaves the plan as it was on both sides.
+        // A plan sold only in the app stores has no Stripe product.
+        if ($plan->stripe_product_id) {
+            try {
+                $this->stripe->updateProduct($plan->stripe_product_id, [
+                    'active' => $newStatus === 'active',
+                ]);
+            } catch (ApiErrorException $e) {
+                Log::warning('Plan status could not be synced to Stripe.', ['plan_id' => $plan->id, 'error' => $e->getMessage()]);
+
+                return response()->json([
+                    'success' => false,
+                    'message' => 'Could not update the plan in Stripe. Please try again in a few minutes.',
+                ], 422);
+            }
+        }
+
+        $plan->status = $newStatus;
+        $plan->save();
 
         return response()->json(['success' => true, 'data' => $plan], 200);
     }

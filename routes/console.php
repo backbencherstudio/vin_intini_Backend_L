@@ -14,3 +14,8 @@ Schedule::command('jobs:evaluate-deadlines')->hourly();
 // Account closure: remind members 3 days before, then anonymise once the 30-day grace period ends.
 Schedule::command('account:send-deletion-reminders')->dailyAt('09:00')->withoutOverlapping();
 Schedule::command('accounts:purge-closed')->dailyAt('03:00')->withoutOverlapping();
+
+// Billing: a missed Stripe webhook must not leave a subscription "active" after its paid period.
+Schedule::command('subscriptions:reconcile')->hourly()->withoutOverlapping();
+// ...and a lost invoice.paid webhook must not leave a renewal out of billing history and revenue.
+Schedule::command('subscriptions:reconcile --invoices')->dailyAt('04:00')->withoutOverlapping();

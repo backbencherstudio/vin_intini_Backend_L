@@ -11,6 +11,7 @@ use Stripe\Coupon;
 use Stripe\Customer;
 use Stripe\Event;
 use Stripe\Exception\ApiErrorException;
+use Stripe\Exception\SignatureVerificationException;
 use Stripe\PaymentIntent;
 use Stripe\PaymentMethod;
 use Stripe\Price;
@@ -108,9 +109,11 @@ class StripeService
                 'plan_id' => (string) $plan->id,
                 'registration_flow' => 'subscription',
             ],
+            // Since API 2025-03-31 an invoice has no payment_intent: it lists its payments, and
+            // confirmation_secret holds the client secret when the card needs 3D Secure.
             'expand' => [
-                'latest_invoice.payment_intent.payment_method',
-                'latest_invoice.payment_intent.payment_method.card',
+                'latest_invoice.payments',
+                'latest_invoice.confirmation_secret',
             ],
         ];
 
@@ -152,9 +155,40 @@ class StripeService
         return StripeSubscription::update($subscriptionId, ['cancel_at_period_end' => $atPeriodEnd]);
     }
 
+    /**
+     * End the subscription now: no further charges or retries. (cancelSubscription() only schedules it.)
+     */
+    public function cancelSubscriptionNow(string $subscriptionId): StripeSubscription
+    {
+        return StripeSubscription::retrieve($subscriptionId)->cancel();
+    }
+
     public function constructEvent(string $payload, string $signature): Event
     {
-        return Webhook::constructEvent($payload, $signature, config('services.stripe.webhook_secret'));
+        $secret = (string) config('services.stripe.webhook_secret');
+
+        // An empty secret would make every signature "valid" (HMAC with an empty key).
+        if ($secret === '') {
+            throw new SignatureVerificationException('Stripe webhook secret is not configured.');
+        }
+
+        return Webhook::constructEvent($payload, $signature, $secret);
+    }
+
+    /**
+     * Stripe subscriptions of this customer that still bill or grant access.
+     *
+     * @return list<string>
+     */
+    public function liveSubscriptionIds(string $customerId): array
+    {
+        $subscriptions = StripeSubscription::all(['customer' => $customerId, 'status' => 'all', 'limit' => 20]);
+
+        return collect($subscriptions->data)
+            ->filter(fn ($subscription): bool => in_array($subscription->status, ['active', 'trialing', 'past_due', 'unpaid'], true))
+            ->map(fn ($subscription): string => (string) $subscription->id)
+            ->values()
+            ->all();
     }
 
     public function retrieveSession(string $sessionId): Session
@@ -169,6 +203,44 @@ class StripeService
         ]);
     }
 
+    /**
+     * Paid invoices of a subscription, newest first, to recover payments whose webhook never arrived.
+     *
+     * @return list<StripeObject>
+     */
+    public function paidInvoicesForSubscription(string $subscriptionId, Carbon $since): array
+    {
+        $invoices = $this->client()->invoices->all([
+            'subscription' => $subscriptionId,
+            'status' => 'paid',
+            'created' => ['gte' => $since->getTimestamp()],
+            'limit' => 100,
+        ]);
+
+        return array_values($invoices->data);
+    }
+
+    /**
+     * A page where the member can see and download what they paid: Stripe's hosted invoice for a
+     * subscription payment (it offers the invoice and receipt PDFs), or the card receipt otherwise.
+     */
+    public function receiptUrl(string $providerTransactionId, ?string $invoiceId): ?string
+    {
+        $invoiceId ??= str_starts_with($providerTransactionId, 'inv_') ? substr($providerTransactionId, 4) : null;
+
+        if ($invoiceId) {
+            return $this->client()->invoices->retrieve($invoiceId)->hosted_invoice_url ?? null;
+        }
+
+        if (! str_starts_with($providerTransactionId, 'pi_')) {
+            return null;
+        }
+
+        $paymentIntent = $this->client()->paymentIntents->retrieve($providerTransactionId, ['expand' => ['latest_charge']]);
+
+        return data_get($paymentIntent, 'latest_charge.receipt_url');
+    }
+
     public function retrieveSubscription(string $subscriptionId): StripeSubscription
     {
         return $this->client()->subscriptions->retrieve($subscriptionId);
@@ -176,7 +248,13 @@ class StripeService
 
     public function hydrateSubscriptionDates(Subscription $subscription): void
     {
-        if ($subscription->current_period_end?->greaterThan(now())
+        // An incomplete subscription is waiting on 3D Secure: ask Stripe whether it went through.
+        $awaitingPayment = $subscription->status === 'incomplete';
+        // An ended subscription cannot change again; asking Stripe on every page view only costs time.
+        $hasEnded = in_array($subscription->status, ['canceled', 'expired', 'incomplete_expired'], true);
+
+        if ($hasEnded
+            || ($subscription->current_period_end?->greaterThan(now()) && ! $awaitingPayment)
             || $subscription->platform !== 'stripe'
             || ! $subscription->provider_subscription_id) {
             return;
@@ -264,6 +342,24 @@ class StripeService
         return $this->client()->paymentIntents->retrieve($paymentIntentId, [
             'expand' => ['payment_method'],
         ]);
+    }
+
+    /**
+     * Since API 2025-03-31 an invoice no longer names its payment intent; its invoice payments do.
+     */
+    public function paymentIntentIdForInvoice(string $invoiceId): ?string
+    {
+        $payments = $this->client()->invoicePayments->all(['invoice' => $invoiceId, 'limit' => 10]);
+
+        foreach ($payments->data as $payment) {
+            $paymentIntentId = data_get($payment, 'payment.payment_intent');
+
+            if ($paymentIntentId && ($payment->status ?? null) === 'paid') {
+                return is_string($paymentIntentId) ? $paymentIntentId : data_get($paymentIntentId, 'id');
+            }
+        }
+
+        return null;
     }
 
     public function findPaymentIntentBySession(string $sessionId, string $customerId): ?PaymentIntent

@@ -5,13 +5,18 @@ namespace App\Services\Billing;
 use App\Models\Plan;
 use App\Models\Subscription;
 use App\Models\Transaction;
+use App\Notifications\SubscriptionUpdateNotification as Update;
 use Illuminate\Support\Carbon;
+use Stripe\Exception\ApiErrorException;
 use Stripe\PaymentIntent;
 use Stripe\StripeObject;
 
 class BillingWebhookService
 {
-    public function __construct(private readonly StripeService $stripe) {}
+    public function __construct(
+        private readonly StripeService $stripe,
+        private readonly SubscriptionNotifier $notifier,
+    ) {}
 
     public function handleCheckoutCompleted(StripeObject $session): void
     {
@@ -86,6 +91,8 @@ class BillingWebhookService
 
         [$periodStart, $periodEnd] = $this->stripe->periodDatesFromSubscription($stripeSubscription);
 
+        $wasCanceling = (bool) $subscription->cancel_at_period_end;
+
         $subscription->update([
             'status' => $stripeSubscription->status ?? $subscription->status,
             'current_period_start' => $periodStart,
@@ -94,6 +101,13 @@ class BillingWebhookService
             'canceled_at' => $this->fromTimestamp(data_get($stripeSubscription, 'canceled_at')),
             'ends_at' => $this->fromTimestamp(data_get($stripeSubscription, 'ended_at')),
         ]);
+
+        // Our own API already sent these; this catches changes made in the Stripe dashboard.
+        if ($subscription->isActive() && $wasCanceling !== (bool) $subscription->cancel_at_period_end) {
+            $subscription->cancel_at_period_end
+                ? $this->notifier->cancellationScheduled($subscription, Update::BY_SYSTEM)
+                : $this->notifier->resumed($subscription, Update::BY_SYSTEM);
+        }
 
         $priceId = $this->normalizeId(data_get($stripeSubscription, 'items.data.0.price.id'));
         $productId = $this->normalizeId(data_get($stripeSubscription, 'items.data.0.price.product'));
@@ -123,12 +137,24 @@ class BillingWebhookService
             return;
         }
 
+        $previousStatus = $subscription->status;
+        $wasCanceling = (bool) $subscription->cancel_at_period_end;
+
         $subscription->update([
             'status' => 'canceled',
             'canceled_at' => $this->fromTimestamp($stripeSubscription->canceled_at ?? null) ?? now(),
             'ends_at' => $this->fromTimestamp($stripeSubscription->ended_at ?? null) ?? now(),
             'cancel_at_period_end' => false,
         ]);
+
+        // An end we caused ourselves (an admin's "cancel now") was already announced.
+        if (in_array($previousStatus, ['active', 'trialing', 'past_due', 'unpaid'], true)) {
+            $this->notifier->ended($subscription, match (true) {
+                $wasCanceling => Update::ENDED_PERIOD_OVER,
+                in_array($previousStatus, ['past_due', 'unpaid'], true) => Update::ENDED_PAYMENT_FAILED,
+                default => Update::ENDED_PERIOD_OVER,
+            });
+        }
     }
 
     public function handlePaymentIntentFailed(StripeObject $paymentIntent): void
@@ -155,6 +181,10 @@ class BillingWebhookService
 
     public function handleChargeRefunded(StripeObject $charge): void
     {
+        $refundedCents = (int) ($charge->amount_refunded ?? 0);
+        // A partial refund keeps the rest of the payment as revenue.
+        $refundStatus = $refundedCents >= (int) ($charge->amount ?? 0) ? 'refunded' : 'partially_refunded';
+
         $transaction = Transaction::where('provider_transaction_id', $charge->payment_intent)->first();
 
         if (! $transaction) {
@@ -175,12 +205,12 @@ class BillingWebhookService
                 'user_id' => $subscription->user_id,
                 'plan_id' => $subscription->plan_id,
                 'subscription_id' => $subscription->id,
-                'amount' => $charge->amount_refunded / 100,
+                'amount' => ($charge->amount ?? $refundedCents) / 100,
                 'currency' => $charge->currency ?? 'usd',
                 'card_brand' => data_get($paymentIntent, 'payment_method.card.brand'),
                 'card_last4' => data_get($paymentIntent, 'payment_method.card.last4'),
-                'status' => 'refunded',
-                'refunded_amount' => $charge->amount_refunded / 100,
+                'status' => $refundStatus,
+                'refunded_amount' => $refundedCents / 100,
                 'refunded_at' => now(),
             ]);
 
@@ -188,13 +218,21 @@ class BillingWebhookService
         }
 
         $transaction->update([
-            'status' => 'refunded',
-            'refunded_amount' => $charge->amount_refunded / 100,
+            'status' => $refundStatus,
+            'refunded_amount' => $refundedCents / 100,
             'refunded_at' => now(),
         ]);
+
+        if ($transaction->subscription_id !== null) {
+            $this->notifier->refunded($transaction);
+        }
     }
 
-    public function handleInvoicePaid(StripeObject $invoice): void
+    /**
+     * @param  bool  $syncSubscription  false when recording an old invoice after the fact: the
+     *                                  subscription's state is then taken from Stripe, not from it.
+     */
+    public function handleInvoicePaid(StripeObject $invoice, bool $syncSubscription = true): void
     {
         $subscription = $this->resolveSubscriptionFromInvoice($invoice);
 
@@ -204,8 +242,13 @@ class BillingWebhookService
 
         $paymentIntent = $this->resolvePaymentIntentForInvoice($invoice, $subscription);
 
+        // On a renewal invoice, invoice.period_* is the period that just ended; the subscription
+        // line item carries the period that was paid for.
+        [$periodStart, $periodEnd] = $this->paidPeriodFromInvoice($invoice);
+
         $this->upsertTransaction([
             'provider_transaction_id' => $paymentIntent?->id ?? 'inv_'.$invoice->id,
+            'provider_invoice_id' => $invoice->id ?? null,
             'user_id' => $subscription->user_id,
             'plan_id' => $subscription->plan_id,
             'subscription_id' => $subscription->id,
@@ -215,15 +258,33 @@ class BillingWebhookService
             'card_last4' => data_get($paymentIntent, 'payment_method.card.last4'),
             'status' => 'succeeded',
             'refunded_amount' => 0,
-            'paid_at' => now(),
+            // A retried or backfilled event arrives late: the invoice says when it was really paid.
+            'paid_at' => $this->fromTimestamp(data_get($invoice, 'status_transitions.paid_at')) ?? now(),
+            'period_start' => $periodStart,
+            'period_end' => $periodEnd,
         ]);
 
-        $periodStart = $this->fromTimestamp($invoice->period_start);
-        $periodEnd = $this->fromTimestamp($invoice->period_end);
+        if (! $syncSubscription) {
+            return;
+        }
+
+        $payment = Transaction::where('provider_transaction_id', $paymentIntent?->id ?? 'inv_'.$invoice->id)->first();
+        $billingReason = $invoice->billing_reason ?? null;
+
+        // A late invoice.paid (retried after the subscription ended) must not bring it back.
+        if ($subscription->status === 'canceled' && $subscription->ends_at?->isPast()) {
+            return;
+        }
 
         if (! $periodEnd instanceof Carbon || $periodEnd->lessThanOrEqualTo(now())) {
             $stripeSubscription = $this->stripe->retrieveSubscription((string) $subscription->provider_subscription_id);
             [$periodStart, $periodEnd] = $this->stripe->periodDatesFromSubscription($stripeSubscription);
+        }
+
+        // Events can arrive out of order: never move the paid-up date backwards.
+        if ($periodEnd instanceof Carbon && $subscription->current_period_end?->greaterThan($periodEnd)) {
+            $periodStart = $subscription->current_period_start;
+            $periodEnd = $subscription->current_period_end;
         }
 
         $subscription->update([
@@ -233,6 +294,32 @@ class BillingWebhookService
             'canceled_at' => null,
             'ends_at' => null,
         ]);
+
+        if ($billingReason === 'subscription_create') {
+            $this->notifier->started($subscription, $payment);
+        } elseif ($billingReason === 'subscription_cycle' && $payment instanceof Transaction && (float) $payment->amount > 0) {
+            $this->notifier->renewed($subscription, $payment);
+        }
+    }
+
+    /**
+     * @return array{0: ?Carbon, 1: ?Carbon}
+     */
+    private function paidPeriodFromInvoice(StripeObject $invoice): array
+    {
+        $lines = collect(data_get($invoice, 'lines.data', []))
+            ->filter(fn ($line): bool => data_get($line, 'period.end') !== null);
+
+        if ($lines->isNotEmpty()) {
+            $latest = $lines->sortByDesc(fn ($line) => (int) data_get($line, 'period.end'))->first();
+
+            return [
+                $this->fromTimestamp(data_get($latest, 'period.start')),
+                $this->fromTimestamp(data_get($latest, 'period.end')),
+            ];
+        }
+
+        return [$this->fromTimestamp($invoice->period_start ?? null), $this->fromTimestamp($invoice->period_end ?? null)];
     }
 
     public function handleInvoicePaymentFailed(StripeObject $invoice): void
@@ -247,6 +334,7 @@ class BillingWebhookService
 
         $this->upsertTransaction([
             'provider_transaction_id' => $paymentIntent?->id ?? 'inv_'.$invoice->id,
+            'provider_invoice_id' => $invoice->id ?? null,
             'user_id' => $subscription->user_id,
             'plan_id' => $subscription->plan_id,
             'subscription_id' => $subscription->id,
@@ -258,9 +346,17 @@ class BillingWebhookService
             'refunded_amount' => 0,
         ]);
 
-        $subscription->update([
-            'status' => 'past_due',
-        ]);
+        // Only a failed renewal makes a paying member past due. The first invoice also "fails" while
+        // the bank's 3D Secure check is pending, and an ended subscription must stay ended.
+        $isRenewal = ($invoice->billing_reason ?? null) !== 'subscription_create';
+        $alreadyPaid = Transaction::where('provider_transaction_id', $paymentIntent?->id ?? 'inv_'.$invoice->id)
+            ->whereIn('status', ['succeeded', 'partially_refunded', 'refunded'])
+            ->exists();
+
+        if ($isRenewal && ! $alreadyPaid && in_array($subscription->status, ['active', 'trialing'], true)) {
+            $subscription->update(['status' => 'past_due']);
+            $this->notifier->paymentFailed($subscription, (string) $invoice->id);
+        }
     }
 
     private function syncSubscriptionFromStripe(StripeObject $stripeSubscription): ?Subscription
@@ -357,6 +453,16 @@ class BillingWebhookService
             return $this->stripe->retrievePaymentIntent((string) $paymentIntentId);
         }
 
+        if ($invoice->id ?? null) {
+            try {
+                if ($paymentIntentId = $this->stripe->paymentIntentIdForInvoice((string) $invoice->id)) {
+                    return $this->stripe->retrievePaymentIntent($paymentIntentId);
+                }
+            } catch (ApiErrorException) {
+                // Fall back to matching the payment intent's order reference below.
+            }
+        }
+
         return $this->stripe->findPaymentIntentBySession(
             (string) $invoice->id,
             (string) $subscription->provider_customer_id,
@@ -371,10 +477,31 @@ class BillingWebhookService
             return;
         }
 
+        $existing = Transaction::where('provider_transaction_id', $providerTransactionId)->first();
+
+        // Stripe does not deliver events in order and retries failed deliveries, so a late
+        // "payment failed" can arrive after the payment went through, or "paid" after a refund.
+        if ($existing && $this->transactionStage($data['status'] ?? null) < $this->transactionStage($existing->status)) {
+            return;
+        }
+
         Transaction::updateOrCreate(
             ['provider_transaction_id' => $providerTransactionId],
             $data,
         );
+    }
+
+    /**
+     * How far a payment has progressed: a status may only move to the same or a later stage.
+     */
+    private function transactionStage(?string $status): int
+    {
+        return match ($status) {
+            'succeeded' => 1,
+            'partially_refunded' => 2,
+            'refunded' => 3,
+            default => 0,
+        };
     }
 
     private function priceIdFromSession(StripeObject $session): ?string

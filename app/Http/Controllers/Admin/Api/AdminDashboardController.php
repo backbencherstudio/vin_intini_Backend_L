@@ -16,6 +16,7 @@ use App\Models\User;
 use Carbon\Carbon;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 
 class AdminDashboardController extends Controller
 {
@@ -193,13 +194,13 @@ class AdminDashboardController extends Controller
      */
     private function buildRevenueReport(Carbon $dateFrom, Carbon $dateTo, Carbon $compFrom, Carbon $compTo): array
     {
-        $currentRevenue = (float) Transaction::where('status', 'succeeded')
+        $currentRevenue = (float) Transaction::earning()
             ->whereBetween('paid_at', [$dateFrom, $dateTo])
-            ->sum('amount');
+            ->sum(DB::raw(Transaction::NET_AMOUNT));
 
-        $compRevenue = (float) Transaction::where('status', 'succeeded')
+        $compRevenue = (float) Transaction::earning()
             ->whereBetween('paid_at', [$compFrom, $compTo])
-            ->sum('amount');
+            ->sum(DB::raw(Transaction::NET_AMOUNT));
 
         $diff = $currentRevenue - $compRevenue;
         $growthRate = $compRevenue > 0
@@ -226,13 +227,13 @@ class AdminDashboardController extends Controller
                 $nextCompCursor = $compTo->copy();
             }
 
-            $bucketRevenue = (float) Transaction::where('status', 'succeeded')
+            $bucketRevenue = (float) Transaction::earning()
                 ->whereBetween('paid_at', [$cursor, $nextCursor])
-                ->sum('amount');
+                ->sum(DB::raw(Transaction::NET_AMOUNT));
 
-            $compBucketRevenue = (float) Transaction::where('status', 'succeeded')
+            $compBucketRevenue = (float) Transaction::earning()
                 ->whereBetween('paid_at', [$compCursor, $nextCompCursor])
-                ->sum('amount');
+                ->sum(DB::raw(Transaction::NET_AMOUNT));
 
             $isEdge = $index === 0 || $nextCursor->gte($dateTo);
 
@@ -302,15 +303,15 @@ class AdminDashboardController extends Controller
      */
     private function buildRevenueBreakdown(): array
     {
-        $subscriptionRevenue = (float) Transaction::where('status', 'succeeded')
+        $subscriptionRevenue = (float) Transaction::earning()
             ->where(function ($q): void {
                 $q->whereNotNull('plan_id')->orWhereNotNull('subscription_id');
             })
-            ->sum('amount');
+            ->sum(DB::raw(Transaction::NET_AMOUNT));
 
-        $advertisementRevenue = (float) Transaction::where('status', 'succeeded')
+        $advertisementRevenue = (float) Transaction::earning()
             ->whereNotNull('ad_campaign_id')
-            ->sum('amount');
+            ->sum(DB::raw(Transaction::NET_AMOUNT));
 
         $total = $subscriptionRevenue + $advertisementRevenue;
 

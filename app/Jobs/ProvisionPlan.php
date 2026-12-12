@@ -90,7 +90,8 @@ class ProvisionPlan implements ShouldQueue
 
     private function unitAmount(float|string $rate): int
     {
-        return (int) (round((float) $rate, 2) * 100);
+        // round() before the cast: 19.99 * 100 is 1998.9999… in floating point and (int) would drop a cent.
+        return (int) round((float) $rate * 100);
     }
 
     private function intervalFor(string $billingCycle): string
