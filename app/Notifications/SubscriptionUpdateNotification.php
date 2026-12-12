@@ -138,6 +138,7 @@ class SubscriptionUpdateNotification extends Notification implements ShouldQueue
                     "We received your payment and your {$plan} plan continues without interruption. Here is your receipt summary.",
                 ],
                 'rows' => array_filter([
+                    'Invoice' => $this->transaction?->invoiceNumber(),
                     'Plan' => $plan,
                     'Amount paid' => $this->money($this->transaction?->amount),
                     'Payment method' => $this->paymentMethod(),

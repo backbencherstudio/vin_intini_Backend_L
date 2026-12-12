@@ -496,8 +496,7 @@ class TransactionController extends Controller
         $subscription = $transaction->subscription;
 
         $purchasedAt = $transaction->paid_at ?? $transaction->created_at;
-        $invoiceYear = $purchasedAt ? $purchasedAt->format('Y') : now()->format('Y');
-        $invoiceNumber = sprintf('INV-%s-%06d', $invoiceYear, $transaction->id);
+        $invoiceNumber = $transaction->invoiceNumber();
 
         $amount = (float) $transaction->amount;
         $refundedAmount = (float) ($transaction->refunded_amount ?? 0);
@@ -609,15 +608,37 @@ class TransactionController extends Controller
         if ($detailed) {
             $payload['checkout_session_id'] = $transaction->checkout_session_id;
             $payload['created_at'] = $transaction->created_at?->toIso8601String();
+            // The invoice is dated when the money was taken, not when our row was written.
+            $payload['paid_at'] = $transaction->paid_at?->toIso8601String();
+            $payload['period_start'] = $transaction->period_start?->toIso8601String();
+            $payload['period_end'] = $transaction->period_end?->toIso8601String();
+            $payload['provider_invoice_id'] = $transaction->provider_invoice_id;
+            $payload['stripe_dashboard_url'] = $this->stripeDashboardUrl($transaction);
             $payload['issued_by'] = [
-                'name' => 'MindUnite',
+                'name' => 'Mind Unite',
                 'tagline' => 'Psychology & Neuroscience Professional Network',
-                'email' => 'billing@mindunite.com',
+                'website' => 'mindunite.com',
             ];
             $payload['line_items'] = $this->buildInvoiceLineItems($transaction, $type, $plan, $boostingData, $amount);
         }
 
         return $payload;
+    }
+
+    /**
+     * The payment in the Stripe dashboard, in the mode (test or live) of the configured key.
+     */
+    private function stripeDashboardUrl(Transaction $transaction): ?string
+    {
+        $id = (string) $transaction->provider_transaction_id;
+
+        if ($this->paymentPlatform($transaction) !== 'stripe' || ! str_starts_with($id, 'pi_')) {
+            return null;
+        }
+
+        $mode = str_starts_with((string) config('services.stripe.secret'), 'sk_test_') ? 'test/' : '';
+
+        return "https://dashboard.stripe.com/{$mode}payments/{$id}";
     }
 
     /**
@@ -660,11 +681,15 @@ class TransactionController extends Controller
         }
 
         $planName = $plan?->name ?? 'Subscription Plan';
-        $cycle = $plan?->billing_cycle ? ucfirst($plan->billing_cycle).' Billing' : 'Recurring Plan';
+        $cycle = $plan?->billing_cycle ? ucfirst($plan->billing_cycle).' billing' : 'Recurring plan';
+        // The period this payment paid for, as billed.
+        $period = $transaction->period_start && $transaction->period_end
+            ? $transaction->period_start->format('M j, Y').' – '.$transaction->period_end->format('M j, Y')
+            : null;
 
         return [[
-            'title' => "{$planName} Subscription",
-            'description' => $cycle,
+            'title' => "{$planName} subscription",
+            'description' => $period ? "{$cycle} • {$period}" : $cycle,
             'quantity' => 1,
             'unit_price' => number_format($amount, 2, '.', ''),
             'total' => number_format($amount, 2, '.', ''),

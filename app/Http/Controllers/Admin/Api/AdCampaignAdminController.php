@@ -348,12 +348,7 @@ class AdCampaignAdminController extends Controller
         $user = $campaign->user;
         $industry = $campaign->industry;
 
-        $invoiceNumber = null;
-        if ($transaction) {
-            $purchasedAt = $transaction->paid_at ?? $transaction->created_at;
-            $invoiceYear = $purchasedAt ? $purchasedAt->format('Y') : now()->format('Y');
-            $invoiceNumber = sprintf('INV-%s-%06d', $invoiceYear, $transaction->id);
-        }
+        $invoiceNumber = $transaction?->invoiceNumber();
 
         $remainingText = match ($statusValue) {
             AdCampaignStatus::CANCELLED->value => 'Cancelled',

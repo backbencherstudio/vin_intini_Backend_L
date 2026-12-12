@@ -67,6 +67,14 @@ class Transaction extends Model
     ];
 
     /**
+     * The one invoice number for this payment, the same for the member, the admin and every export.
+     */
+    public function invoiceNumber(): string
+    {
+        return sprintf('MU-%06d', $this->id);
+    }
+
+    /**
      * Where the money was taken: stripe, app_store, play_store or app_store_other.
      */
     public function paymentPlatform(): string

@@ -6,6 +6,7 @@ use App\Models\Plan;
 use App\Models\Subscription;
 use App\Models\Transaction;
 use App\Models\User;
+use App\Models\UserProfile;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Spatie\Permission\Models\Role;
 use Spatie\Permission\PermissionRegistrar;
@@ -37,6 +38,32 @@ class TransactionManagementTest extends TestCase
             'status' => 'active',
             'features' => ['search_profiles'],
         ]);
+    }
+
+    public function test_invoice_matches_what_the_member_sees_and_is_dated_when_paid(): void
+    {
+        config(['services.stripe.secret' => 'sk_test_x']);
+        $member = User::factory()->create(['is_verified' => true]);
+        $member->assignRole(Role::create(['name' => 'user', 'guard_name' => 'api']));
+        UserProfile::create(['user_id' => $member->id]);
+        $plan = $this->makePlan('Premium Monthly');
+        $paidAt = now()->subDays(19)->startOfSecond();
+        $transaction = Transaction::create([
+            'provider_transaction_id' => 'pi_inv', 'provider_invoice_id' => 'in_inv',
+            'user_id' => $member->id, 'plan_id' => $plan->id, 'amount' => 9.99, 'currency' => 'usd',
+            'status' => 'succeeded', 'paid_at' => $paidAt,
+            'period_start' => $paidAt, 'period_end' => $paidAt->copy()->addMonth(),
+        ]);
+
+        $admin = $this->actingAs($this->admin, 'api')->getJson("/api/admin/transactions/{$transaction->id}")->assertOk();
+        $memberView = $this->actingAs($member, 'api')->getJson('/api/billing-history')->json('data.0');
+
+        $this->assertSame(sprintf('MU-%06d', $transaction->id), $admin->json('data.invoice_number'));
+        $this->assertSame($memberView['invoice_no'] ?? null, $admin->json('data.invoice_number'));
+        $admin->assertJsonPath('data.paid_at', $paidAt->toIso8601String())
+            ->assertJsonPath('data.provider_invoice_id', 'in_inv')
+            ->assertJsonPath('data.stripe_dashboard_url', 'https://dashboard.stripe.com/test/payments/pi_inv')
+            ->assertJsonPath('data.line_items.0.description', 'Monthly billing • '.$paidAt->format('M j, Y').' – '.$paidAt->copy()->addMonth()->format('M j, Y'));
     }
 
     public function test_admin_can_list_transactions(): void

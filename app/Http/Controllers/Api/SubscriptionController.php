@@ -467,7 +467,7 @@ class SubscriptionController extends Controller
                 return [
                     'id' => $transaction->id,
                     'type' => 'boosting',
-                    'invoice_no' => sprintf('#MU%06d', $transaction->id),
+                    'invoice_no' => $transaction->invoiceNumber(),
                     'transaction_id' => $transaction->provider_transaction_id,
                     'status' => $statusLabel,
                     'payment_status' => $transaction->status,
@@ -529,7 +529,7 @@ class SubscriptionController extends Controller
 
             return [
                 'id' => $transaction->id,
-                'invoice_no' => sprintf('#MU%06d', $transaction->id),
+                'invoice_no' => $transaction->invoiceNumber(),
                 'transaction_id' => $transaction->provider_transaction_id,
                 'status' => $statusLabel,
                 'payment_status' => $transaction->status,
