@@ -84,6 +84,12 @@ class StripeService
         return $customer;
     }
 
+    /** Keep the billing email on the Stripe customer in step with the account email. */
+    public function updateCustomerEmail(string $customerId, string $email): Customer
+    {
+        return Customer::update($customerId, ['email' => $email]);
+    }
+
     public function attachPaymentMethod(string $paymentMethodId, string $customerId): PaymentMethod
     {
         return PaymentMethod::retrieve($paymentMethodId)->attach(['customer' => $customerId]);

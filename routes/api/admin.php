@@ -26,6 +26,7 @@ use App\Http\Controllers\Admin\Api\PublicationManagementController;
 use App\Http\Controllers\Admin\Api\SkillController;
 use App\Http\Controllers\Admin\Api\SubscriptionManagementController;
 use App\Http\Controllers\Admin\Api\TransactionController;
+use App\Http\Controllers\Admin\Api\UserAccountAccessController;
 use App\Http\Controllers\Admin\Api\UserInsightsController;
 use App\Http\Controllers\Admin\Api\UserManagementController;
 use App\Http\Controllers\Admin\Api\UserReportController;
@@ -107,6 +108,13 @@ Route::prefix('admin')->group(function (): void {
         Route::post('users/{id}/toggle-suspend', [UserManagementController::class, 'toggleSuspend'])->whereNumber('id');
         Route::post('users/{id}/onboarding-reminder', [UserManagementController::class, 'sendOnboardingReminder'])->whereNumber('id');
         Route::delete('users/{id}/incomplete-signup', [UserManagementController::class, 'removeIncompleteSignup'])->whereNumber('id');
+        // Account recovery: the member finishes every change from their own inbox.
+        Route::middleware('throttle:30,1')->group(function (): void {
+            Route::post('users/{id}/password-reset', [UserAccountAccessController::class, 'sendPasswordReset'])->whereNumber('id');
+            Route::post('users/{id}/sign-out-everywhere', [UserAccountAccessController::class, 'signOutEverywhere'])->whereNumber('id');
+            Route::post('users/{id}/email-change', [UserAccountAccessController::class, 'requestEmailChange'])->whereNumber('id');
+            Route::delete('users/{id}/email-change', [UserAccountAccessController::class, 'cancelEmailChange'])->whereNumber('id');
+        });
         Route::get('users/{id}/insights/{section}', [UserInsightsController::class, 'show'])
             ->whereNumber('id')
             ->whereIn('section', UserInsightsController::SECTIONS);

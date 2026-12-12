@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use App\Http\Controllers\Api\AuthController;
+use App\Http\Controllers\Api\EmailChangeController;
 use App\Http\Controllers\Api\ForgotPasswordController;
 use App\Http\Controllers\Api\SecuritySettingsController;
 use App\Http\Controllers\Api\SocialController;
@@ -21,6 +22,7 @@ Route::post('/send-otp', [ForgotPasswordController::class, 'sendOtp'])->middlewa
 Route::post('/verify-otp', [ForgotPasswordController::class, 'verifyOtp'])->middleware('throttle:api-verify-otp');
 Route::post('/password-reset', [ForgotPasswordController::class, 'resetPassword'])->middleware('throttle:5,1');
 Route::post('/account/restore', [SecuritySettingsController::class, 'restore'])->middleware('throttle:5,1');
+Route::post('/account/email-change/confirm', [EmailChangeController::class, 'confirm'])->middleware('throttle:10,1');
 
 Route::post('/register', [AuthController::class, 'register'])->name('api.register')->middleware('throttle:api-register');
 Route::post('/register/verify-otp', [AuthController::class, 'verifyRegisterOtp'])->middleware('throttle:api-verify-otp');

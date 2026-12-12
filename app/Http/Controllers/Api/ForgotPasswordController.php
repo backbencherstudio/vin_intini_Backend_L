@@ -121,6 +121,7 @@ class ForgotPasswordController extends Controller
                 [
                     'token' => Hash::make($resetToken),
                     'created_at' => Carbon::now(),
+                    'expires_at' => Carbon::now()->addMinutes(15),
                 ]
             );
 
@@ -162,7 +163,12 @@ class ForgotPasswordController extends Controller
                 ], 400);
             }
 
-            if (Carbon::parse($record->created_at)->addMinutes(15)->isPast()) {
+            // Links an admin sends carry their own expiry; codes a member types last 15 minutes.
+            $expiresAt = ! empty($record->expires_at)
+                ? Carbon::parse($record->expires_at)
+                : Carbon::parse($record->created_at)->addMinutes(15);
+
+            if ($expiresAt->isPast()) {
                 DB::table('password_reset_tokens')->where('email', $request->email)->delete();
 
                 return response()->json([

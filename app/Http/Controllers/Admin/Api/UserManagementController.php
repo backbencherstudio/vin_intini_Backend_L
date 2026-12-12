@@ -10,6 +10,7 @@ use App\Models\Connection;
 use App\Models\Conversation;
 use App\Models\DeletedAccountLog;
 use App\Models\Education;
+use App\Models\EmailChangeRequest;
 use App\Models\Experience;
 use App\Models\FcmToken;
 use App\Models\GroupUser;
@@ -531,6 +532,10 @@ class UserManagementController extends Controller
                 'is_deleted' => $user->trashed(),
                 'deleted_at' => $this->displayTime($user->deleted_at, 'd M Y, h:i A'),
                 'is_admin' => $user->hasRole('admin'),
+                'has_password' => (bool) $user->has_password,
+                'pending_email_change' => ($pendingEmailChange = EmailChangeRequest::query()->pending()->where('user_id', $user->id)->latest('id')->first())
+                    ? UserAccountAccessController::presentPending($pendingEmailChange)
+                    : null,
                 'last_login' => $lastLogin ? [
                     'at' => $this->displayTime($lastLogin->login_at, 'd M Y, h:i A'),
                     'at_human' => $lastLogin->login_at?->diffForHumans(),
