@@ -336,6 +336,26 @@ class UserManagementController extends Controller
             'website' => $graduatedInstitute->website,
         ] : null;
 
+        // What the member set on their own profile (user_profiles), with no fallback, for the About card.
+        $profileCompany = $user->profile?->currentPosition;
+        $profileInstitute = $user->profile?->currentInstitute;
+        $profileCompanyData = $profileCompany ? [
+            'id' => $profileCompany->id,
+            'name' => $profileCompany->name,
+            'company_name' => $profileCompany->name,
+            'logo' => $formatLogoUrl($profileCompany->logo),
+            'logo_url' => $formatLogoUrl($profileCompany->logo),
+            'website' => $profileCompany->website,
+        ] : null;
+        $profileInstituteData = $profileInstitute ? [
+            'id' => $profileInstitute->id,
+            'name' => $profileInstitute->name,
+            'institution_name' => $profileInstitute->name,
+            'logo' => $formatLogoUrl($profileInstitute->logo),
+            'logo_url' => $formatLogoUrl($profileInstitute->logo),
+            'website' => $profileInstitute->website,
+        ] : null;
+
         // Activity: Recent posts & comments
         $recentPosts = $user->posts()
             ->withoutGlobalScope(VisiblePostScope::class)
@@ -560,8 +580,8 @@ class UserManagementController extends Controller
                     'institution' => $user->profile->institution,
                     'graduation_year' => $user->profile->graduation_year,
                     'skills' => $skills,
-                    'current_position' => $currentCompanyData,
-                    'current_institute' => $graduatedInstituteData,
+                    'current_position' => $profileCompanyData,
+                    'current_institute' => $profileInstituteData,
                 ] : null,
                 'experiences' => $experiences,
                 'educations' => $educations,
