@@ -32,9 +32,6 @@ Broadcast::channel('industry.{id}', fn ($user, $id) => Industry::where('id', $id
 // Schedule::command('model:prune')->daily();
 Schedule::command('model:prune', ['--chunk' => 5000])->dailyAt('02:00')->timezone('America/New_York')->withoutOverlapping();
 
-// added for sending account deletion reminder emails
-Schedule::command('account:send-deletion-reminders')->dailyAt('10:00')->timezone('America/New_York');
-
 // session cleanup for login activities older than 30 days and not from native mobile app
 Schedule::call(function (): void {
     $rollingMinutes = config('jwt.rolling_window', 43200);

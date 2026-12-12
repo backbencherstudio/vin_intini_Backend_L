@@ -12,7 +12,8 @@ Schedule::command('boost:clean-expired')->hourly();
 Schedule::command('jobs:evaluate-deadlines')->hourly();
 
 // Account closure: remind members 3 days before, then anonymise once the 30-day grace period ends.
-Schedule::command('account:send-deletion-reminders')->dailyAt('09:00')->withoutOverlapping();
+// Scheduled here only: a second entry (it once also lived in routes/channels.php) emails every member twice.
+Schedule::command('account:send-deletion-reminders')->dailyAt('10:00')->timezone('America/New_York')->withoutOverlapping();
 Schedule::command('accounts:purge-closed')->dailyAt('03:00')->withoutOverlapping();
 
 // Billing: a missed Stripe webhook must not leave a subscription "active" after its paid period.
