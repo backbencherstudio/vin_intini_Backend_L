@@ -10,6 +10,7 @@ use App\Models\Otp;
 use App\Models\SecurityAuditLog;
 use App\Models\User;
 use App\Notifications\AccountDeletionRequestedNotification;
+use App\Services\Account\AccountClosureBillingService;
 use App\Services\Auth\DeviceTrustService;
 use App\Services\Auth\RefreshTokenService;
 use App\Services\Auth\SessionIssuanceService;
@@ -817,6 +818,10 @@ class SecuritySettingsController extends Controller
             'requested_at' => now(),
             'permanent_delete_at' => $permanentDeleteAt,
         ]);
+
+        // Closing the account stops renewals: no charge after the member has left.
+        // App Store / Play subscriptions can only be cancelled by the member in the store.
+        app(AccountClosureBillingService::class)->stopRenewals($user);
 
         $user->notify(new AccountDeletionRequestedNotification($user, $permanentDeleteAt));
 

@@ -190,6 +190,10 @@ class MessageController extends Controller
             return response()->json(['success' => false, 'message' => 'Cannot send messages to a deleted user.'], 403);
         }
 
+        if (! $otherUser->isVisibleToMembers()) {
+            return response()->json(['success' => false, 'message' => 'This member is not available.'], 403);
+        }
+
         if (($error = $this->ensureNotBlocked($currentUser->id, $otherUser->id)) instanceof JsonResponse) {
             return $error;
         }

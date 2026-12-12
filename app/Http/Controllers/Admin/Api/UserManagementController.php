@@ -35,29 +35,174 @@ use App\Models\UserBlock;
 use App\Models\UserFollow;
 use App\Models\UserJobPreference;
 use App\Models\UserReport;
+use App\Notifications\OnboardingReminderNotification;
+use App\Services\Account\AccountPurgeService;
 use App\Services\Safety\AccountModerationService;
+use App\Services\Security\SecurityAuditService;
 use Carbon\Carbon;
+use Carbon\CarbonInterface;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Collection;
+use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Validation\Rule;
+use Illuminate\Validation\ValidationException;
+use Symfony\Component\HttpFoundation\StreamedResponse;
 
 class UserManagementController extends Controller
 {
+    /** Shortest suspension reason accepted; the member is shown it. */
+    public const MIN_SUSPENSION_REASON_LENGTH = 5;
+
+    public const STATUSES = ['all', 'active', 'suspended', 'deletion_pending', 'incomplete'];
+
+    /** Hours before another onboarding reminder may be sent to the same person. */
+    public const REMINDER_COOLDOWN_HOURS = 24;
+
+    public const SORTS = ['newest', 'oldest', 'name_asc', 'name_desc', 'last_active'];
+
+    /** Most rows one export may contain. */
+    public const EXPORT_LIMIT = 10000;
+
     /**
      * Unified list endpoint supporting tier filtering via ?type=basic|premium|pro_industry|all.
      */
     public function index(Request $request): JsonResponse
     {
-        $type = $request->input('type', 'all');
-        $type = str_replace('-', '_', strtolower((string) $type));
+        return $this->getUsersByTier($request, $this->resolveTier($request));
+    }
+
+    /**
+     * Download every user matching the current filters as CSV, not just one page.
+     */
+    public function export(Request $request): StreamedResponse
+    {
+        $tier = $this->resolveTier($request);
+        $filters = $this->validatedListFilters($request);
+        $query = $this->filteredUserQuery($tier, $filters);
+        $total = (clone $query)->count();
+
+        app(SecurityAuditService::class)->log($request->user(), 'admin.users.exported', [
+            'tier' => $tier,
+            'filters' => $filters,
+            'rows' => min($total, self::EXPORT_LIMIT),
+        ], 'warning', $request);
+
+        $fileName = 'users-'.$tier.'-'.now()->format('Y-m-d').'.csv';
+
+        return response()->streamDownload(function () use ($query): void {
+            $out = fopen('php://output', 'w');
+            fputcsv($out, ['ID', 'Name', 'Email', 'Username', 'Tier', 'Plan', 'Company', 'Status', 'Joined', 'Last sign-in', 'Open reports']);
+
+            $query->limit(self::EXPORT_LIMIT)->lazy(500)->each(function (User $user) use ($out): void {
+                $row = $this->formatUserListRow($user, 0, 'all');
+                fputcsv($out, array_map([$this, 'csvSafe'], [
+                    $row['id'],
+                    $row['full_name'],
+                    $row['email'],
+                    $row['username'],
+                    $row['tier'],
+                    $row['plan']['name'] ?? '',
+                    $row['company']['name'] ?? '',
+                    $row['status'],
+                    $row['joined_at'],
+                    $row['last_active_at'] ?? '',
+                    $row['open_reports_against'],
+                ]));
+            });
+
+            fclose($out);
+        }, $fileName, [
+            'Content-Type' => 'text/csv; charset=UTF-8',
+            'X-Export-Total' => (string) $total,
+            'X-Export-Limit' => (string) self::EXPORT_LIMIT,
+        ]);
+    }
+
+    /**
+     * Keep spreadsheet apps from running a cell as a formula (CSV injection).
+     */
+    private function csvSafe(mixed $value): string
+    {
+        $value = (string) ($value ?? '');
+
+        return preg_match('/^[=+\-@\t\r]/', $value) ? "'".$value : $value;
+    }
+
+    private function resolveTier(Request $request): string
+    {
+        $type = str_replace('-', '_', strtolower((string) $request->input('type', 'all')));
 
         if ($type === 'industry' || $type === 'pro_industry') {
-            $type = 'pro_industry';
-        } elseif (! in_array($type, ['basic', 'premium', 'all'], true)) {
-            $type = 'all';
+            return 'pro_industry';
         }
 
-        return $this->getUsersByTier($request, $type);
+        return in_array($type, ['basic', 'premium', 'all'], true) ? $type : 'all';
+    }
+
+    /**
+     * @return array{search: string, status: string, sort: string}
+     */
+    private function validatedListFilters(Request $request): array
+    {
+        $validated = $request->validate([
+            'search' => ['nullable', 'string', 'max:100'],
+            'status' => ['nullable', 'string', Rule::in(self::STATUSES)],
+            'sort' => ['nullable', 'string', Rule::in(self::SORTS)],
+            'per_page' => ['nullable', 'integer', 'min:1', 'max:100'],
+        ]);
+
+        return [
+            'search' => trim((string) ($validated['search'] ?? '')),
+            'status' => $validated['status'] ?? 'all',
+            'sort' => $validated['sort'] ?? 'newest',
+        ];
+    }
+
+    /**
+     * The list query shared by the table and the export.
+     *
+     * @param  array{search: string, status: string, sort: string}  $filters
+     */
+    private function filteredUserQuery(string $tier, array $filters): Builder
+    {
+        // Incomplete sign-ups have no profile yet, so they live outside the member directory.
+        // They have no plan either, so a plan tab never narrows them.
+        $incomplete = $filters['status'] === 'incomplete';
+        $query = $filters['status'] === 'deletion_pending'
+            ? $this->buildBaseUserQuery(null)
+            : $this->buildBaseUserQuery(! $incomplete);
+        if (! $incomplete) {
+            $this->applyTierScope($query, $tier);
+        }
+        $this->applySearch($query, $filters['search']);
+        $this->applyStatusFilter($query, $filters['status']);
+
+        $query->select('users.*')
+            ->addSelect([
+                'last_login_at' => LoginActivity::query()
+                    ->select('login_at')
+                    ->whereColumn('login_activities.user_id', 'users.id')
+                    ->latest('login_at')
+                    ->limit(1),
+                'open_reports_against_count' => UserReport::query()
+                    ->selectRaw('COUNT(*)')
+                    ->whereColumn('user_reports.reported_user_id', 'users.id')
+                    ->whereIn('status', UserReport::OPEN_STATUSES),
+            ])
+            ->with(['profile.state', 'subscriptions.plan', 'industry', 'socialAccounts:id,user_id,provider']);
+
+        match ($filters['sort']) {
+            'oldest' => $query->oldest('users.id'),
+            'name_asc' => $query->orderBy('users.first_name')->orderBy('users.last_name')->orderBy('users.id'),
+            'name_desc' => $query->orderByDesc('users.first_name')->orderByDesc('users.last_name')->orderByDesc('users.id'),
+            'last_active' => $query->orderByRaw('last_login_at IS NULL')->orderByDesc('last_login_at')->orderByDesc('users.id'),
+            default => $query->latest('users.id'),
+        };
+
+        return $query;
     }
 
     /**
@@ -225,7 +370,7 @@ class UserManagementController extends Controller
             'description' => $post->description,
             'excerpt' => $post->plainTextExcerpt(220),
             'created_at' => $post->created_at?->diffForHumans(),
-            'created_at_formatted' => $post->created_at?->format('d M Y, h:i A'),
+            'created_at_formatted' => $this->displayTime($post->created_at, 'd M Y, h:i A'),
             'created_at_iso' => $post->created_at?->toIso8601String(),
             'total_like' => (int) ($post->total_like ?? 0),
             'total_comment' => (int) ($post->total_comment ?? 0),
@@ -252,7 +397,7 @@ class UserManagementController extends Controller
             'like_count' => (int) ($comment->like_count ?? 0),
             'reply_count' => (int) ($comment->reply_count ?? 0),
             'created_at' => $comment->created_at?->diffForHumans(),
-            'created_at_formatted' => $comment->created_at?->format('d M Y, h:i A'),
+            'created_at_formatted' => $this->displayTime($comment->created_at, 'd M Y, h:i A'),
             'created_at_iso' => $comment->created_at?->toIso8601String(),
             'post' => $comment->post ? [
                 'id' => $comment->post->id,
@@ -343,7 +488,7 @@ class UserManagementController extends Controller
                 'id' => $user->id,
                 'first_name' => $user->first_name,
                 'last_name' => $user->last_name,
-                'full_name' => trim(($user->first_name ?? '').' '.($user->last_name ?? '')) ?: ($user->username ?? 'No Name Provided'),
+                'full_name' => trim(($user->first_name ?? '').' '.($user->last_name ?? '')) ?: ($user->username ?: $user->email),
                 'username' => $user->username,
                 'title' => $user->title,
                 'about' => $user->profile?->about,
@@ -352,16 +497,20 @@ class UserManagementController extends Controller
                 'profile_image_url' => $user->profile_image_url,
                 'cover_image_url' => $user->cover_image_url,
                 'is_verified' => (bool) $user->is_verified,
-                'email_verified_at' => $user->email_verified_at?->format('d M Y, h:i A'),
+                'email_verified_at' => $this->displayTime($user->email_verified_at, 'd M Y, h:i A'),
                 'is_suspended' => (bool) $user->is_suspended,
-                'status' => $user->trashed() ? 'deleted' : ($user->is_suspended ? 'suspended' : 'active'),
-                'suspended_at' => $user->suspended_at?->format('d M Y, h:i A'),
+                'status' => $user->purged_at ? 'closed' : ($user->trashed() ? 'deleted' : ($user->is_suspended ? 'suspended' : ($user->profile === null ? 'incomplete' : 'active'))),
+                'email_verified' => (bool) $user->is_verified,
+                'is_purged' => $user->purged_at !== null,
+                'purged_at' => $this->displayTime($user->purged_at, 'd M Y, h:i A'),
+                'onboarding_complete' => $user->profile !== null,
+                'suspended_at' => $this->displayTime($user->suspended_at, 'd M Y, h:i A'),
                 'suspension_reason' => $user->suspension_reason,
                 'is_deleted' => $user->trashed(),
-                'deleted_at' => $user->deleted_at?->format('d M Y, h:i A'),
+                'deleted_at' => $this->displayTime($user->deleted_at, 'd M Y, h:i A'),
                 'is_admin' => $user->hasRole('admin'),
                 'last_login' => $lastLogin ? [
-                    'at' => $lastLogin->login_at?->format('d M Y, h:i A'),
+                    'at' => $this->displayTime($lastLogin->login_at, 'd M Y, h:i A'),
                     'at_human' => $lastLogin->login_at?->diffForHumans(),
                     'device' => $lastLogin->device,
                     'browser' => $lastLogin->browser,
@@ -376,8 +525,8 @@ class UserManagementController extends Controller
                 'total_connections' => $connectionsCount,
                 'current_company' => $currentCompanyData,
                 'graduated_institution' => $graduatedInstituteData,
-                'member_since' => $user->created_at?->format('d M Y'),
-                'terms_accepted_at' => $user->terms_accepted_at?->format('d M Y, h:i A'),
+                'member_since' => $this->displayTime($user->created_at, 'd M Y'),
+                'terms_accepted_at' => $this->displayTime($user->terms_accepted_at, 'd M Y, h:i A'),
                 'created_at' => $user->created_at?->toIso8601String(),
                 'stats' => [
                     'posts_count' => $postsCount,
@@ -438,7 +587,7 @@ class UserManagementController extends Controller
             'security' => [
                 'has_password' => (bool) $user->has_password,
                 'two_factor_enabled' => $user->two_factor_confirmed_at !== null,
-                'two_factor_enabled_at' => $user->two_factor_confirmed_at?->format('d M Y, h:i A'),
+                'two_factor_enabled_at' => $this->displayTime($user->two_factor_confirmed_at, 'd M Y, h:i A'),
                 'recovery_email' => $user->recovery_email,
                 'recovery_email_verified' => $user->recovery_email_verified_at !== null,
                 'linked_accounts' => SocialAccount::where('user_id', $user->id)->pluck('provider')->unique()->values(),
@@ -468,13 +617,13 @@ class UserManagementController extends Controller
             ] : null,
             'deletion_request' => $deletionRequest ? [
                 'reason' => $deletionRequest->reason,
-                'requested_at' => $deletionRequest->requested_at ? Carbon::parse($deletionRequest->requested_at)->format('d M Y, h:i A') : null,
-                'permanent_delete_at' => $deletionRequest->permanent_delete_at ? Carbon::parse($deletionRequest->permanent_delete_at)->format('d M Y') : null,
+                'requested_at' => $deletionRequest->requested_at ? $this->displayTime(Carbon::parse($deletionRequest->requested_at), 'd M Y, h:i A') : null,
+                'permanent_delete_at' => $deletionRequest->permanent_delete_at ? $this->displayTime(Carbon::parse($deletionRequest->permanent_delete_at), 'd M Y') : null,
             ] : null,
             'messaging' => [
                 'conversations' => Conversation::where('user_id_1', $user->id)->orWhere('user_id_2', $user->id)->count(),
                 'messages_sent' => Message::withTrashed()->where('sender_id', $user->id)->count(),
-                'last_message_at' => $lastMessageAt ? Carbon::parse($lastMessageAt)->format('d M Y, h:i A') : null,
+                'last_message_at' => $lastMessageAt ? $this->displayTime(Carbon::parse($lastMessageAt), 'd M Y, h:i A') : null,
             ],
             'counts' => [
                 'posts' => Post::withModerated()->where('user_id', $user->id)->count(),
@@ -520,6 +669,13 @@ class UserManagementController extends Controller
 
         $accountModeration = app(AccountModerationService::class);
 
+        if ($user->trashed()) {
+            return response()->json([
+                'success' => false,
+                'message' => 'This account is pending deletion and cannot be suspended or reactivated.',
+            ], 422);
+        }
+
         if (! $accountModeration->canBeSuspended($user)) {
             return response()->json([
                 'success' => false,
@@ -535,9 +691,18 @@ class UserManagementController extends Controller
             $suspend = ! $user->is_suspended;
         }
 
+        $reason = trim((string) $request->input('reason', ''));
+
+        // The member is told why at sign-in and by email, so a suspension always needs a reason.
+        if ($suspend && ! $user->is_suspended && mb_strlen($reason) < self::MIN_SUSPENSION_REASON_LENGTH) {
+            throw ValidationException::withMessages([
+                'reason' => 'Write the reason for this suspension (at least '.self::MIN_SUSPENSION_REASON_LENGTH.' characters). The member is shown it.',
+            ]);
+        }
+
         // Records the reason, signs the member out everywhere, audits and emails them.
         $suspend
-            ? $accountModeration->suspend($user, $request->user(), $request->input('reason'), ['source' => 'user_management'])
+            ? $accountModeration->suspend($user, $request->user(), $reason, ['source' => 'user_management'])
             : $accountModeration->reactivate($user, $request->user());
 
         return response()->json([
@@ -556,42 +721,198 @@ class UserManagementController extends Controller
     }
 
     /**
+     * Email someone who signed up but never finished onboarding. At most once a day per person.
+     */
+    public function sendOnboardingReminder(Request $request, int $id): JsonResponse
+    {
+        $user = $this->findIncompleteSignup($id);
+
+        if ($user->is_suspended) {
+            return response()->json(['success' => false, 'message' => 'This account is suspended.'], 422);
+        }
+
+        $key = $this->reminderCacheKey($user->id);
+        $sentAt = now()->toIso8601String();
+
+        // Cache::add is atomic, so two quick clicks cannot both send an email.
+        if (! Cache::add($key.':cooldown', $sentAt, now()->addHours(self::REMINDER_COOLDOWN_HOURS))) {
+            $lastSent = Cache::get($key) ?? Cache::get($key.':cooldown');
+
+            return response()->json([
+                'success' => false,
+                'message' => 'A reminder was already sent '.Carbon::parse($lastSent)->diffForHumans().'. Try again tomorrow.',
+            ], 429);
+        }
+
+        try {
+            $user->notify(new OnboardingReminderNotification((bool) $user->is_verified));
+        } catch (\Throwable $e) {
+            Cache::forget($key.':cooldown');
+            throw $e;
+        }
+        Cache::put($key, $sentAt, now()->addDays(30));
+
+        app(SecurityAuditService::class)->log($request->user(), 'admin.user.onboarding_reminder_sent', [
+            'target_user_id' => $user->id,
+        ], 'info', $request);
+
+        return response()->json([
+            'success' => true,
+            'message' => 'Reminder sent to '.$user->email.'.',
+            'data' => ['id' => $user->id, 'last_reminded_at' => $sentAt],
+        ]);
+    }
+
+    /**
+     * Remove an abandoned or fake sign-up. It never finished onboarding, so there
+     * is nothing to keep: the account is closed and anonymised straight away.
+     * Members who did finish onboarding are suspended instead, never removed here.
+     */
+    public function removeIncompleteSignup(Request $request, int $id): JsonResponse
+    {
+        $validated = $request->validate([
+            'reason' => ['required', 'string', 'min:'.self::MIN_SUSPENSION_REASON_LENGTH, 'max:1000'],
+        ]);
+
+        $user = $this->findIncompleteSignup($id);
+        $email = $user->email;
+
+        $user->delete();
+
+        try {
+            app(AccountPurgeService::class)->purge($user, 'admin_removed_incomplete_signup', $request->user());
+        } catch (\Throwable $e) {
+            // All or nothing: never leave a closed account that no list shows.
+            $user->restore();
+            report($e);
+
+            return response()->json([
+                'success' => false,
+                'message' => 'The sign-up could not be removed. Nothing was changed; please try again.',
+            ], 503);
+        }
+
+        app(SecurityAuditService::class)->log($request->user(), 'admin.user.incomplete_signup_removed', [
+            'target_user_id' => $user->id,
+            'reason' => $validated['reason'],
+        ], 'warning', $request);
+
+        return response()->json([
+            'success' => true,
+            'message' => "The sign-up for {$email} was removed.",
+        ]);
+    }
+
+    private function findIncompleteSignup(int $id): User
+    {
+        /** @var User $user */
+        $user = User::query()->with('profile')->findOrFail($id);
+
+        if ($user->hasRole('admin')) {
+            abort(response()->json(['success' => false, 'message' => 'Admin accounts cannot be changed here.'], 403));
+        }
+
+        if ($user->profile !== null) {
+            abort(response()->json([
+                'success' => false,
+                'message' => 'This member has finished signing up. Suspend the account instead.',
+            ], 422));
+        }
+
+        return $user;
+    }
+
+    /**
+     * Format a timestamp in the viewing admin's time zone (sent by the dashboard as
+     * X-Timezone), falling back to the app time zone. Stored times stay UTC.
+     */
+    private function displayTime(?CarbonInterface $time, string $format = 'd M Y, h:i A'): ?string
+    {
+        if ($time === null) {
+            return null;
+        }
+
+        $zone = request()->header('X-Timezone');
+        $zone = is_string($zone) && in_array($zone, \DateTimeZone::listIdentifiers(), true)
+            ? $zone
+            : config('app.timezone');
+
+        return $time->copy()->setTimezone($zone)->format($format);
+    }
+
+    private function reminderCacheKey(int $userId): string
+    {
+        return "admin:onboarding-reminder:{$userId}";
+    }
+
+    /**
      * Get deleted account logs (Leave Requests).
      */
     public function getDeletedAccountLogs(Request $request): JsonResponse
     {
-        $search = $request->input('search');
-
-        $deletedAccounts = DeletedAccountLog::query()
-            ->when($search, function ($query, $search): void {
-                $query->where(function ($q) use ($search): void {
-                    $q->where('user_name', 'like', "%{$search}%")
-                        ->orWhere('user_email', 'like', "%{$search}%");
-                });
-            })
-            ->latest()
-            ->paginate($request->input('per_page', 20));
-
-        $data = $deletedAccounts->getCollection()->map(fn ($account, $index): array => [
-            'sl_no' => (($deletedAccounts->currentPage() - 1) * $deletedAccounts->perPage()) + $index + 1,
-            'id' => $account->id,
-            'user_id' => $account->user_id,
-            'full_name' => $account->user_name,
-            'email' => $account->user_email,
-            'reason' => $account->reason,
-            'request_date' => Carbon::parse($account->requested_at)->format('d M Y'),
-            'permanently_delete' => Carbon::parse($account->permanent_delete_at)->format('d M Y'),
-            'remaining_days' => $account->permanent_delete_at
-                ? max(0, Carbon::now()->startOfDay()->diffInDays(
-                    Carbon::parse($account->permanent_delete_at)->startOfDay(),
-                    false
-                )).' Days'
-                : null,
+        $validated = $request->validate([
+            'search' => ['nullable', 'string', 'max:100'],
+            'sort' => ['nullable', 'string', Rule::in(['soonest', 'newest', 'oldest'])],
+            'per_page' => ['nullable', 'integer', 'min:1', 'max:100'],
         ]);
+        $search = trim((string) ($validated['search'] ?? ''));
+
+        // Every closed account in its grace period; the request log only adds the reason and dates.
+        $graceDays = AccountPurgeService::GRACE_DAYS;
+        $query = $this->closedAccountsQuery()
+            ->leftJoin('deleted_account_logs as dal', 'dal.user_id', '=', 'users.id')
+            ->select([
+                'users.id as user_id',
+                'users.first_name',
+                'users.last_name',
+                'users.email',
+                'users.deleted_at',
+                'dal.id as log_id',
+                'dal.user_name',
+                'dal.user_email',
+                'dal.reason',
+                DB::raw('COALESCE(dal.requested_at, users.deleted_at) as requested_at'),
+                DB::raw("COALESCE(dal.permanent_delete_at, DATE_ADD(users.deleted_at, INTERVAL {$graceDays} DAY)) as delete_on"),
+            ]);
+        $this->applySearch($query, $search);
+
+        $overdueCount = (clone $query)->having('delete_on', '<', now()->startOfDay())->get()->count();
+
+        match ($validated['sort'] ?? 'soonest') {
+            'newest' => $query->orderByDesc('requested_at')->orderByDesc('users.id'),
+            'oldest' => $query->orderBy('requested_at')->orderBy('users.id'),
+            default => $query->orderBy('delete_on')->orderBy('users.id'),
+        };
+
+        $deletedAccounts = $query->paginate((int) ($validated['per_page'] ?? 20));
+        $today = Carbon::now()->startOfDay();
+
+        $data = $deletedAccounts->getCollection()->map(function (User $account, int $index) use ($deletedAccounts, $today): array {
+            $requestedAt = Carbon::parse($account->getAttribute('requested_at'));
+            $deleteOn = Carbon::parse($account->getAttribute('delete_on'));
+            $daysLeft = (int) $today->diffInDays($deleteOn->copy()->startOfDay(), false);
+            $name = trim(($account->first_name ?? '').' '.($account->last_name ?? ''));
+
+            return [
+                'sl_no' => (($deletedAccounts->currentPage() - 1) * $deletedAccounts->perPage()) + $index + 1,
+                'id' => $account->getAttribute('log_id') ?? 'user-'.$account->user_id,
+                'user_id' => $account->getAttribute('user_id'),
+                'full_name' => $name !== '' ? $name : ($account->getAttribute('user_name') ?: $account->email),
+                'email' => $account->email ?? $account->getAttribute('user_email'),
+                'reason' => $account->getAttribute('reason'),
+                'request_date' => $this->displayTime($requestedAt, 'd M Y'),
+                'permanently_delete' => $this->displayTime($deleteOn, 'd M Y'),
+                'remaining_days' => max(0, $daysLeft).' Days',
+                'days_left' => $daysLeft,
+                'requested_at_iso' => $requestedAt->toIso8601String(),
+                'permanent_delete_at_iso' => $deleteOn->toIso8601String(),
+            ];
+        });
 
         return response()->json([
             'success' => true,
-            'total_request' => DeletedAccountLog::count(),
+            'total_request' => $this->closedAccountsQuery()->count(),
+            'overdue_count' => $overdueCount,
             'data' => $data,
 
             'pagination' => [
@@ -610,20 +931,10 @@ class UserManagementController extends Controller
      */
     protected function getUsersByTier(Request $request, string $tier): JsonResponse
     {
-        $search = $request->input('search');
-        $status = $request->input('status');
-        $perPage = (int) $request->input('per_page', 15);
+        $filters = $this->validatedListFilters($request);
+        $perPage = min(max($request->integer('per_page', 15), 1), 100);
 
-        $baseQuery = $this->buildBaseUserQuery();
-        $this->applyTierScope($baseQuery, $tier);
-
-        // Apply filters to query
-        $this->applySearch($baseQuery, $search);
-        $this->applyStatusFilter($baseQuery, $status);
-
-        $paginated = $baseQuery
-            ->with(['profile.state', 'subscriptions.plan', 'industry'])
-            ->latest('id')
+        $paginated = $this->filteredUserQuery($tier, $filters)
             ->paginate($perPage)
             ->withQueryString();
 
@@ -636,6 +947,7 @@ class UserManagementController extends Controller
         return response()->json([
             'success' => true,
             'tier' => $tier,
+            'filters' => $filters,
             'summary' => $this->getSummaryMetrics(),
             'total_users' => $paginated->total(),
             'data' => $rows,
@@ -724,7 +1036,9 @@ class UserManagementController extends Controller
 
         $suspendedCount = (clone $base)->where('is_suspended', true)->count();
         $activeCount = (clone $base)->where('is_suspended', false)->count();
-        $pendingLeavesCount = DeletedAccountLog::count();
+        $deletionPendingCount = $this->closedAccountsQuery()->count();
+        $pendingLeavesCount = $deletionPendingCount;
+        $incompleteCount = $this->buildBaseUserQuery(false)->doesntHave('profile')->count();
         $newThisMonth = (clone $base)->where('created_at', '>=', now()->startOfMonth())->count();
 
         return [
@@ -735,6 +1049,8 @@ class UserManagementController extends Controller
             'active_users' => $activeCount,
             'suspended_users' => $suspendedCount,
             'pending_leaves' => $pendingLeavesCount,
+            'deletion_pending_users' => $deletionPendingCount,
+            'incomplete_users' => $incompleteCount,
             'new_this_month' => $newThisMonth,
         ];
     }
@@ -742,12 +1058,22 @@ class UserManagementController extends Controller
     /**
      * Build base query excluding admins and un-onboarded users (must have user_profile).
      */
-    protected function buildBaseUserQuery(): Builder
+    protected function buildBaseUserQuery(?bool $onboarded = true): Builder
     {
         return User::query()
             ->whereDoesntHave('roles', fn (Builder $q) => $q->where('name', 'admin'))
             ->where('email', '!=', 'admin@gmail.com')
-            ->has('profile');
+            ->when($onboarded === true, fn (Builder $q) => $q->has('profile'))
+            ->when($onboarded === false, fn (Builder $q) => $q->doesntHave('profile'));
+    }
+
+    /**
+     * Closed accounts still in their grace period. The single source for the
+     * "Pending deletion" filter, its count and the Deletion requests page.
+     */
+    private function closedAccountsQuery(): Builder
+    {
+        return $this->buildBaseUserQuery(null)->onlyTrashed()->whereNull('users.purged_at');
     }
 
     /**
@@ -802,7 +1128,8 @@ class UserManagementController extends Controller
      */
     protected function applySearch(Builder $query, ?string $search): void
     {
-        if (! $search) {
+        $search = $this->escapeLike(trim((string) $search));
+        if ($search === '') {
             return;
         }
 
@@ -829,7 +1156,15 @@ class UserManagementController extends Controller
             $query->where('is_suspended', true);
         } elseif ($status === 'active') {
             $query->where('is_suspended', false);
+        } elseif ($status === 'deletion_pending') {
+            // Members who asked to delete their account are soft deleted until it is purged.
+            $query->onlyTrashed()->whereNull('users.purged_at');
         }
+    }
+
+    private function escapeLike(string $value): string
+    {
+        return str_replace(['\\', '%', '_'], ['\\\\', '\\%', '\\_'], $value);
     }
 
     /**
@@ -841,9 +1176,12 @@ class UserManagementController extends Controller
         $country = $user->profile?->country;
         $location = trim(implode(', ', array_filter([$state, $country]))) ?: null;
 
-        $userTier = $tier === 'all' ? $user->tier : $tier;
+        // Worked out from the eager-loaded subscriptions: no queries per row.
+        $liveSubscriptions = $this->liveSubscriptions($user->subscriptions);
+        $userTier = $tier !== 'all' ? $tier : $this->tierFromLoaded($user, $liveSubscriptions);
 
-        $activeSub = $user->activeSubscription() ?? $user->subscriptions->sortByDesc('id')->first();
+        // Only a plan that grants access right now; a lapsed plan would contradict the tier shown.
+        $activeSub = $liveSubscriptions->sortByDesc('id')->first();
         $planData = $activeSub && $activeSub->plan ? [
             'id' => $activeSub->plan->id,
             'name' => $activeSub->plan->name,
@@ -868,7 +1206,7 @@ class UserManagementController extends Controller
         return [
             'sl_no' => $slNo,
             'id' => $user->id,
-            'full_name' => trim(($user->first_name ?? '').' '.($user->last_name ?? '')) ?: ($user->username ?? 'No Name Provided'),
+            'full_name' => trim(($user->first_name ?? '').' '.($user->last_name ?? '')) ?: ($user->username ?: $user->email),
             'first_name' => $user->first_name,
             'last_name' => $user->last_name,
             'username' => $user->username,
@@ -878,16 +1216,56 @@ class UserManagementController extends Controller
             'title' => $user->title,
             'location' => $location,
             'profession' => $user->profile?->profession,
-            'status' => $user->is_suspended ? 'suspended' : 'active',
+            'status' => $user->trashed() ? 'deletion_pending' : ($user->is_suspended ? 'suspended' : ($user->relationLoaded('profile') && $user->profile === null ? 'incomplete' : 'active')),
+            'onboarding_complete' => $user->relationLoaded('profile') ? $user->profile !== null : null,
+            'email_verified' => (bool) $user->is_verified,
+            'signup_method' => $user->relationLoaded('socialAccounts') && $user->socialAccounts->isNotEmpty()
+                ? $user->socialAccounts->pluck('provider')->unique()->implode(', ')
+                : 'email',
+            'last_reminded_at' => Cache::get($this->reminderCacheKey($user->id)),
             'is_suspended' => (bool) $user->is_suspended,
-            'suspended_at' => $user->suspended_at?->format('d M Y, h:i A'),
+            'is_deleted' => $user->trashed(),
+            'suspended_at' => $this->displayTime($user->suspended_at, 'd M Y, h:i A'),
+            'suspension_reason' => $user->suspension_reason,
             'is_verified' => (bool) $user->is_verified,
-            'terms_accepted_at' => $user->terms_accepted_at?->format('d M Y, h:i A'),
-            'joined_at' => $user->created_at?->format('d M Y'),
+            'last_active_at' => $user->last_login_at ? Carbon::parse($user->last_login_at)->toIso8601String() : null,
+            'open_reports_against' => (int) ($user->open_reports_against_count ?? 0),
+            'terms_accepted_at' => $this->displayTime($user->terms_accepted_at, 'd M Y, h:i A'),
+            'joined_at' => $this->displayTime($user->created_at, 'd M Y'),
             'created_at' => $user->created_at?->toIso8601String(),
             'tier' => $userTier,
             'plan' => $planData,
             'company' => $companyData,
         ];
+    }
+
+    /**
+     * Subscriptions that currently grant access, using the same rule as the tier filters.
+     *
+     * @param  Collection<int, Subscription>  $subscriptions
+     * @return Collection<int, Subscription>
+     */
+    private function liveSubscriptions(Collection $subscriptions): Collection
+    {
+        return $subscriptions->filter(fn (Subscription $sub): bool => in_array($sub->status, ['active', 'trialing'], true)
+            && ($sub->current_period_end === null || $sub->current_period_end->isFuture()));
+    }
+
+    /**
+     * @param  Collection<int, Subscription>  $liveSubscriptions
+     */
+    private function tierFromLoaded(User $user, Collection $liveSubscriptions): string
+    {
+        $hasPlan = fn (PlanType $type): bool => $liveSubscriptions->contains(function (Subscription $sub) use ($type): bool {
+            $planType = $sub->plan?->plan_type;
+
+            return ($planType instanceof PlanType ? $planType->value : $planType) === $type->value;
+        });
+
+        if ($user->industry !== null || $hasPlan(PlanType::INDUSTRY)) {
+            return 'pro_industry';
+        }
+
+        return $hasPlan(PlanType::PREMIUM) ? 'premium' : 'basic';
     }
 }

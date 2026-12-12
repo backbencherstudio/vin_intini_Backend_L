@@ -3,6 +3,8 @@
 namespace App\Models;
 
 use App\Enums\AdCampaignStatus;
+use App\Services\Advertising\BoostSettingService;
+use Carbon\CarbonInterface;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Casts\Attribute;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
@@ -12,6 +14,7 @@ use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Database\Eloquent\Relations\MorphMany;
 use Illuminate\Database\Eloquent\Relations\MorphOne;
 use Illuminate\Database\Eloquent\SoftDeletes;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Cache;
 
 /**
@@ -323,7 +326,7 @@ class Publication extends Model
 
             if (! isset($publication->attributes['is_new_release']) || $publication->is_new_release === null) {
                 try {
-                    $newReleaseHours = app(\App\Services\Advertising\BoostSettingService::class)->getNewReleaseHours();
+                    $newReleaseHours = app(BoostSettingService::class)->getNewReleaseHours();
                 } catch (\Throwable) {
                     $newReleaseHours = (int) config('boosting.new_release_hours', 24);
                 }
@@ -337,7 +340,7 @@ class Publication extends Model
         static::updating(function (Publication $publication): void {
             if ($publication->isDirty('status') && in_array($publication->status, self::LIVE_STATUSES, true) && empty($publication->new_release_expires_at)) {
                 try {
-                    $newReleaseHours = app(\App\Services\Advertising\BoostSettingService::class)->getNewReleaseHours();
+                    $newReleaseHours = app(BoostSettingService::class)->getNewReleaseHours();
                 } catch (\Throwable) {
                     $newReleaseHours = (int) config('boosting.new_release_hours', 24);
                 }
@@ -413,6 +416,21 @@ class Publication extends Model
                 return ! empty($extension) ? strtolower($extension) : null;
             },
         );
+    }
+
+    /**
+     * Publications other members may see: the creator is not suspended or closed
+     * and, for company publications, the page is visible too.
+     */
+    public function scopeVisibleToMembers(Builder $query): Builder
+    {
+        return $query
+            ->where(fn (Builder $q) => $q
+                ->whereNull($q->qualifyColumn('creator_id'))
+                ->orWhereHas('creator', fn (Builder $creatorQuery) => $creatorQuery->visibleToMembers()))
+            ->where(fn (Builder $q) => $q
+                ->whereNull($q->qualifyColumn('industry_id'))
+                ->orWhereHas('industry', fn (Builder $industryQuery) => $industryQuery->visibleToMembers()));
     }
 
     public function creator(): BelongsTo
@@ -519,9 +537,9 @@ class Publication extends Model
             return true;
         }
 
-        $expiresAt = $this->new_release_expires_at instanceof \Carbon\CarbonInterface
+        $expiresAt = $this->new_release_expires_at instanceof CarbonInterface
             ? $this->new_release_expires_at
-            : \Illuminate\Support\Carbon::parse($this->new_release_expires_at);
+            : Carbon::parse($this->new_release_expires_at);
 
         return $expiresAt->isFuture();
     }

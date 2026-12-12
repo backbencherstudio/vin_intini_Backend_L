@@ -72,6 +72,12 @@ return [
     'timezone' => 'UTC',
 
     /*
+    | Admin account that takes over groups, company pages and publications when
+    | their owner's account is deleted. Empty: the oldest admin account.
+    */
+    'platform_owner_email' => env('PLATFORM_OWNER_EMAIL'),
+
+    /*
     |--------------------------------------------------------------------------
     | Application Locale Configuration
     |--------------------------------------------------------------------------

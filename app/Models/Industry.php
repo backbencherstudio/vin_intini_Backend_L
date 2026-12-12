@@ -71,6 +71,31 @@ class Industry extends Model
             });
     }
 
+    /**
+     * Pages other members may see: ownerless pages, or pages whose owner is not
+     * suspended or closed (soft-deleted owners drop out of the whereHas). Pages
+     * owned by the platform admin account stay visible.
+     */
+    public function scopeVisibleToMembers(Builder $query): Builder
+    {
+        return $query->where(function (Builder $q): void {
+            $q->whereNull($q->qualifyColumn('created_by'))
+                ->orWhereHas('creator', fn (Builder $creatorQuery) => $creatorQuery->visibleToMembers());
+        });
+    }
+
+    /** Whether other members may see this page and everything published under it. */
+    public function isVisibleToMembers(): bool
+    {
+        if ($this->created_by === null) {
+            return true;
+        }
+
+        $creator = $this->creator;
+
+        return $creator !== null && $creator->isVisibleToMembers();
+    }
+
     protected function logo(): Attribute
     {
         return Attribute::make(

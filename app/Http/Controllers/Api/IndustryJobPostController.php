@@ -13,6 +13,7 @@ use App\Models\IndustryJobPostLike;
 use App\Models\IndustryJobPostSave;
 use App\Models\IndustryJobPostView;
 use App\Models\User;
+use Carbon\Carbon;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -282,7 +283,12 @@ class IndustryJobPostController extends Controller
             IndustryJobPostStatus::CLOSED->value,
         ];
 
-        if (! $isCreator && ! $isAdmin && ! in_array($currentStatus, $allowedPublicStatuses, true)) {
+        // Jobs of suspended or closed owners are hidden from other members.
+        $isOwnerVisible = $jobPost->industry_id !== null
+            ? ($jobPost->industry?->isVisibleToMembers() ?? false)
+            : ($jobPost->creator?->isVisibleToMembers() ?? false);
+
+        if (! $isCreator && ! $isAdmin && (! $isOwnerVisible || ! in_array($currentStatus, $allowedPublicStatuses, true))) {
             return response()->json([
                 'success' => false,
                 'message' => 'Job post not found.',
@@ -347,7 +353,7 @@ class IndustryJobPostController extends Controller
         $endDate = $validated['announcement_end_date'] ?? $validated['end_date'] ?? null;
 
         if (! $isDraft && ! empty($endDate)) {
-            $parsedEnd = \Carbon\Carbon::parse($endDate)->endOfDay();
+            $parsedEnd = Carbon::parse($endDate)->endOfDay();
             if ($parsedEnd->isPast()) {
                 return response()->json([
                     'success' => false,
@@ -465,7 +471,7 @@ class IndustryJobPostController extends Controller
 
         $isDeadlinePast = false;
         if (! empty($endDate)) {
-            $parsedEnd = \Carbon\Carbon::parse($endDate)->endOfDay();
+            $parsedEnd = Carbon::parse($endDate)->endOfDay();
             $isDeadlinePast = $parsedEnd->isPast();
         }
 
@@ -679,7 +685,7 @@ class IndustryJobPostController extends Controller
             $updateData['rejection_reason'] = $validated['rejection_reason'];
             $updateData['reviewed_at'] = now();
         } elseif ($newStatus === IndustryJobPostStatus::PUBLISHED->value) {
-            $endDate = $jobPost->announcement_end_date ? \Carbon\Carbon::parse($jobPost->announcement_end_date)->endOfDay() : null;
+            $endDate = $jobPost->announcement_end_date ? Carbon::parse($jobPost->announcement_end_date)->endOfDay() : null;
             if ($endDate && $endDate->isPast()) {
                 return response()->json([
                     'success' => false,
@@ -694,7 +700,7 @@ class IndustryJobPostController extends Controller
             $updateData['reviewed_at'] = now();
 
             // If the job had a future start date (was scheduled) and is now manually published, make it live today
-            $startDate = $jobPost->announcement_start_date ? \Carbon\Carbon::parse($jobPost->announcement_start_date)->startOfDay() : null;
+            $startDate = $jobPost->announcement_start_date ? Carbon::parse($jobPost->announcement_start_date)->startOfDay() : null;
             if ($startDate && $startDate->isFuture() && ! array_key_exists('announcement_start_date', $validated)) {
                 $updateData['announcement_start_date'] = now()->toDateString();
             }

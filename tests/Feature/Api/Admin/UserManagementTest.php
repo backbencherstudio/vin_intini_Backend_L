@@ -380,7 +380,7 @@ class UserManagementTest extends TestCase
 
         // Toggle to suspend
         $responseSuspend = $this->actingAs($this->admin, 'api')
-            ->postJson("/api/admin/user-manage/users/{$user->id}/toggle-suspend");
+            ->postJson("/api/admin/user-manage/users/{$user->id}/toggle-suspend", ['reason' => 'Repeated spam']);
 
         $responseSuspend->assertOk()
             ->assertJsonPath('success', true)
@@ -413,7 +413,7 @@ class UserManagementTest extends TestCase
 
         // Explicit suspend via payload
         $resSuspend = $this->actingAs($this->admin, 'api')
-            ->postJson("/api/admin/user-manage/users/{$user->id}/toggle-suspend", ['is_suspended' => true]);
+            ->postJson("/api/admin/user-manage/users/{$user->id}/toggle-suspend", ['is_suspended' => true, 'reason' => 'Repeated spam']);
 
         $resSuspend->assertOk()
             ->assertJsonPath('data.is_suspended', true);
@@ -484,5 +484,123 @@ class UserManagementTest extends TestCase
             ->assertJsonPath('success', false)
             ->assertJsonPath('suspension_reason', 'Repeated harassment')
             ->assertJsonPath('message', 'Your account has been suspended: Repeated harassment. Please contact support if you believe this is a mistake.');
+    }
+
+    private function member(array $attributes = []): User
+    {
+        $user = User::factory()->create($attributes);
+        $user->assignRole($this->userRole);
+        UserProfile::create(['user_id' => $user->id]);
+
+        return $user;
+    }
+
+    public function test_suspending_requires_a_reason(): void
+    {
+        $user = $this->member();
+
+        $this->actingAs($this->admin, 'api')
+            ->postJson("/api/admin/user-manage/users/{$user->id}/toggle-suspend", ['is_suspended' => true])
+            ->assertUnprocessable()
+            ->assertJsonValidationErrors('reason');
+
+        $this->assertFalse((bool) $user->refresh()->is_suspended);
+    }
+
+    public function test_account_pending_deletion_cannot_be_suspended(): void
+    {
+        $user = $this->member();
+        $user->delete();
+
+        $this->actingAs($this->admin, 'api')
+            ->postJson("/api/admin/user-manage/users/{$user->id}/toggle-suspend", ['is_suspended' => true, 'reason' => 'Repeated spam'])
+            ->assertUnprocessable();
+
+        $this->assertFalse((bool) $user->refresh()->is_suspended);
+    }
+
+    public function test_list_shows_accounts_pending_deletion_only_under_their_own_filter(): void
+    {
+        $active = $this->member(['email' => 'active@test.com']);
+        $leaving = $this->member(['email' => 'leaving@test.com']);
+        $leaving->delete();
+
+        $this->actingAs($this->admin, 'api')
+            ->getJson('/api/admin/user-manage/users')
+            ->assertOk()
+            ->assertJsonCount(1, 'data')
+            ->assertJsonPath('data.0.id', $active->id)
+            ->assertJsonPath('summary.deletion_pending_users', 1);
+
+        $this->actingAs($this->admin, 'api')
+            ->getJson('/api/admin/user-manage/users?status=deletion_pending')
+            ->assertOk()
+            ->assertJsonCount(1, 'data')
+            ->assertJsonPath('data.0.id', $leaving->id)
+            ->assertJsonPath('data.0.status', 'deletion_pending');
+    }
+
+    public function test_list_sorts_on_the_server_and_reports_activity(): void
+    {
+        $zed = $this->member(['first_name' => 'Zed', 'last_name' => 'Last']);
+        $amy = $this->member(['first_name' => 'Amy', 'last_name' => 'First']);
+        LoginActivity::create(['user_id' => $zed->id, 'token_id' => 'jti-zed', 'login_at' => now()->subHour(), 'is_active' => true]);
+        UserReport::create(['reporter_id' => $amy->id, 'reported_user_id' => $zed->id, 'reason' => 'spam', 'status' => UserReport::STATUS_PENDING]);
+
+        $this->actingAs($this->admin, 'api')
+            ->getJson('/api/admin/user-manage/users?sort=name_asc')
+            ->assertOk()
+            ->assertJsonPath('data.0.id', $amy->id)
+            ->assertJsonPath('data.1.id', $zed->id);
+
+        $this->actingAs($this->admin, 'api')
+            ->getJson('/api/admin/user-manage/users?sort=last_active')
+            ->assertOk()
+            ->assertJsonPath('data.0.id', $zed->id)
+            ->assertJsonPath('data.0.open_reports_against', 1)
+            ->assertJsonPath('data.1.last_active_at', null);
+    }
+
+    public function test_list_rejects_unknown_filters_and_oversized_pages(): void
+    {
+        $this->actingAs($this->admin, 'api')
+            ->getJson('/api/admin/user-manage/users?sort=drop_table')
+            ->assertUnprocessable();
+
+        $this->actingAs($this->admin, 'api')
+            ->getJson('/api/admin/user-manage/users?per_page=5000')
+            ->assertUnprocessable();
+    }
+
+    public function test_search_treats_wildcards_literally(): void
+    {
+        $this->member(['email' => 'someone@test.com']);
+
+        $this->actingAs($this->admin, 'api')
+            ->getJson('/api/admin/user-manage/users?search=%25')
+            ->assertOk()
+            ->assertJsonCount(0, 'data');
+    }
+
+    public function test_admin_can_export_every_matching_user_as_csv(): void
+    {
+        $this->member(['first_name' => 'Csv', 'last_name' => 'Person', 'email' => 'csv@test.com']);
+        $this->member(['first_name' => '=HYPERLINK("x")', 'last_name' => '', 'email' => 'formula@test.com']);
+
+        $response = $this->actingAs($this->admin, 'api')
+            ->get('/api/admin/user-manage/users/export?sort=oldest');
+
+        $response->assertOk();
+        $csv = $response->streamedContent();
+        $this->assertStringContainsString('csv@test.com', $csv);
+        $this->assertStringContainsString("'=HYPERLINK", $csv);
+        $this->assertDatabaseHas('security_audit_logs', ['event' => 'admin.users.exported']);
+    }
+
+    public function test_non_admin_cannot_export_users(): void
+    {
+        $this->actingAs($this->member(), 'api')
+            ->getJson('/api/admin/user-manage/users/export')
+            ->assertForbidden();
     }
 }

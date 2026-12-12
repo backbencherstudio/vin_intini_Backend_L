@@ -3,6 +3,7 @@
 namespace App\Models;
 
 use App\Enums\IndustryJobPostStatus;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
@@ -98,6 +99,22 @@ class IndustryJobPost extends Model
         'submitted_at' => 'datetime',
         'reviewed_at' => 'datetime',
     ];
+
+    /**
+     * Items other members may see: those on a visible company page, or, without
+     * a page, those whose creator is not suspended or closed.
+     */
+    public function scopeVisibleToMembers(Builder $query): Builder
+    {
+        return $query->where(function (Builder $q): void {
+            $q->where(fn (Builder $onPage) => $onPage
+                ->whereNotNull($onPage->qualifyColumn('industry_id'))
+                ->whereHas('industry', fn (Builder $industryQuery) => $industryQuery->visibleToMembers()))
+                ->orWhere(fn (Builder $withoutPage) => $withoutPage
+                    ->whereNull($withoutPage->qualifyColumn('industry_id'))
+                    ->whereHas('creator', fn (Builder $creatorQuery) => $creatorQuery->visibleToMembers()));
+        });
+    }
 
     public function industry(): BelongsTo
     {

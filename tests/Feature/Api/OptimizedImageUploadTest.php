@@ -11,6 +11,7 @@ use App\Models\UserFollow;
 use App\Models\UserProfile;
 use App\Services\Media\MediaUploadService;
 use App\Services\Media\OptimizedImageUploadService;
+use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Notification;
 use Illuminate\Support\Facades\Storage;
@@ -20,6 +21,8 @@ use Tests\TestCase;
 
 class OptimizedImageUploadTest extends TestCase
 {
+    use RefreshDatabase;
+
     public function test_jpeg_upload_is_reencoded_to_webp(): void
     {
         Storage::fake('public');

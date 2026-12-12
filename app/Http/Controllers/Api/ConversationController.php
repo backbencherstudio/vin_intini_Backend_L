@@ -218,7 +218,9 @@ class ConversationController extends Controller
             return response()->json([
                 'success' => false,
                 'status' => 'error',
-                'message' => 'Direct messaging with administrative accounts is not permitted.',
+                'message' => $user->hasRole('admin')
+                    ? 'Direct messaging with administrative accounts is not permitted.'
+                    : 'This member is not available.',
             ], 403);
         }
 

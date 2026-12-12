@@ -35,6 +35,7 @@ class GroupController extends Controller
             ->notSuspended()
             ->where('type', 'public')
             ->where('discoverability', 'listed')
+            ->whereHas('creator', fn ($query) => $query->visibleToMembers())
             ->whereDoesntHave('members', function ($query) use ($user): void {
                 $query->where('users.id', $user->id);
             })
@@ -151,7 +152,7 @@ class GroupController extends Controller
 
     public function show(Request $request, $id)
     {
-        $group = Group::with(['creator:id,first_name,last_name,title,profile_image'])
+        $group = Group::with(['creator:id,first_name,last_name,title,profile_image,is_suspended,deleted_at'])
             ->withCount(['members' => function ($query): void {
                 $query->where('group_users.status', 'active');
             }])
@@ -163,6 +164,11 @@ class GroupController extends Controller
         // Suspended groups are gone for everyone except the creator, who sees why.
         if (! $group || ! $group->isAvailableTo($user)) {
             return response()->json(['status' => 'error', 'message' => 'Group not found'], 404);
+        }
+
+        // The group stays for its members, but a suspended or closed creator is not shown to them.
+        if ($group->creator?->isShieldedFrom($user)) {
+            $group->setRelation('creator', null);
         }
 
         $isMember = false;
@@ -195,6 +201,7 @@ class GroupController extends Controller
                 $mutualQuery = $group->members()
                     ->wherePivot('status', 'active')
                     ->whereNull('users.deleted_at')
+                    ->where('users.is_suspended', false)
                     ->whereIn('users.id', $myFriendIds)
                     ->select('users.id', 'username', 'first_name', 'last_name', 'profile_image');
 
@@ -300,6 +307,7 @@ class GroupController extends Controller
             ->excludeAdmins()
             ->whereIn('id', $inviteableUserIds)
             ->whereNull('deleted_at')
+            ->visibleToMembers()
             ->select(['id', 'username', 'first_name', 'last_name', 'title', 'profile_image'])
             ->when($search !== '', function ($query) use ($search): void {
                 $query->where(function ($subQuery) use ($search): void {
@@ -859,8 +867,8 @@ class GroupController extends Controller
 
         $baseQuery = GroupInvitation::query()
             ->where('invited_user_id', $request->user()->id)
-            ->whereHas('inviter', fn ($q) => $q->whereNull('deleted_at'))
-            ->whereHas('group.creator', fn ($q) => $q->whereNull('deleted_at'))
+            ->whereHas('inviter', fn ($q) => $q->whereNull('deleted_at')->visibleToMembers())
+            ->whereHas('group.creator', fn ($q) => $q->whereNull('deleted_at')->visibleToMembers())
             ->whereHas('group', fn ($q) => $q->whereNull('groups.suspended_at'))
             ->with([
                 'group' => function ($query): void {

@@ -836,8 +836,8 @@ class UserProfileController extends Controller
         return Connection::query()
             ->accepted()
             ->forUser($userId)
-            ->whereHas('sender', fn ($q) => $q->whereNull('deleted_at'))
-            ->whereHas('receiver', fn ($q) => $q->whereNull('deleted_at'))
+            ->whereHas('sender', fn ($q) => $q->whereNull('deleted_at')->visibleToMembers())
+            ->whereHas('receiver', fn ($q) => $q->whereNull('deleted_at')->visibleToMembers())
             ->get(['sender_id', 'receiver_id'])
             ->map(fn (Connection $connection): int => $connection->sender_id === $userId
                 ? (int) $connection->receiver_id
@@ -873,6 +873,7 @@ class UserProfileController extends Controller
         $previewUsers = User::query()
             ->whereIn('id', array_slice($mutualIds, 0, 2))
             ->whereNull('deleted_at')
+            ->visibleToMembers()
             ->get(['id', 'username', 'first_name', 'last_name', 'profile_image'])
             ->map(fn (User $mutual): array => [
                 'id' => $mutual->id,

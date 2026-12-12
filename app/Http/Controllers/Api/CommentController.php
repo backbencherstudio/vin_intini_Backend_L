@@ -5,6 +5,7 @@ namespace App\Http\Controllers\Api;
 use App\Http\Controllers\Controller;
 use App\Models\Comment;
 use App\Models\Connection;
+use App\Models\IndustryFollow;
 use App\Models\Post;
 use App\Models\Reply;
 use App\Models\User;
@@ -62,7 +63,7 @@ class CommentController extends Controller
 
         if ($post->who_can_comment === 'connections') {
             if ($post->isCompanyPost()) {
-                $isFollower = $company && \App\Models\IndustryFollow::where('industry_id', $company->id)
+                $isFollower = $company && IndustryFollow::where('industry_id', $company->id)
                     ->where('user_id', $user->id)
                     ->exists();
 
@@ -204,7 +205,7 @@ class CommentController extends Controller
             'industry:id,name,slug,tagline,logo',
             'post',
         ])
-            ->whereHas('user', fn ($q) => $q->whereNull('deleted_at'))
+            ->whereHas('user', fn ($q) => $q->whereNull('deleted_at')->visibleToMembers())
             ->withExists(['likes as liked_by_me' => fn ($q) => $q->where('user_id', $user->id)])
             ->where('post_id', $postId);
 
@@ -296,9 +297,9 @@ class CommentController extends Controller
             'user:id,username,title,first_name,last_name,profile_image',
             'industry:id,name,slug,tagline,logo',
             'comment.post',
-            'replyToUser:id,username,first_name,last_name',
+            'replyToUser:id,username,first_name,last_name,is_suspended',
         ])
-            ->whereHas('user', fn ($q) => $q->whereNull('deleted_at'))
+            ->whereHas('user', fn ($q) => $q->whereNull('deleted_at')->visibleToMembers())
             ->withExists(['likes as liked_by_me' => fn ($q) => $q->where('user_id', $user->id)])
             ->where('comment_id', $commentId);
 
@@ -363,7 +364,7 @@ class CommentController extends Controller
             $industry = $isCompany ? $reply->industry : null;
 
             $replyToUser = null;
-            if ($reply->replyToUser) {
+            if ($reply->replyToUser && $reply->replyToUser->isVisibleToMembers()) {
                 $replyToUser = [
                     'id' => $reply->replyToUser->id,
                     'name' => trim($reply->replyToUser->first_name.' '.$reply->replyToUser->last_name),

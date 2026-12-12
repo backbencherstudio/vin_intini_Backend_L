@@ -19,6 +19,7 @@ use App\Models\Subscription;
 use App\Models\User;
 use App\Services\Industry\IndustryMediaUploadService;
 use App\Services\Media\OptimizedImageUploadService;
+use App\Services\Social\PostRealtimeService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
@@ -145,13 +146,56 @@ class IndustryController extends Controller
         }
     }
 
+    /**
+     * Resolve a page by id or slug. Pages of suspended or closed owners are
+     * hidden (null) from other members; admins and the owner still see them.
+     */
     private function resolveIndustry(string|int $industryId): ?Industry
     {
-        if (is_numeric($industryId)) {
-            return Industry::find((int) $industryId);
+        $industry = is_numeric($industryId)
+            ? Industry::find((int) $industryId)
+            : Industry::where('slug', $industryId)->first();
+
+        if (! $industry instanceof Industry) {
+            return null;
         }
 
-        return Industry::where('slug', $industryId)->first();
+        if ($this->viewerIsAdmin() || (int) $industry->created_by === (int) auth()->id()) {
+            return $industry;
+        }
+
+        return $industry->isVisibleToMembers() ? $industry : null;
+    }
+
+    private function viewerIsAdmin(): bool
+    {
+        $viewer = auth()->user();
+
+        return $viewer instanceof User && $viewer->hasRole('admin');
+    }
+
+    /**
+     * Limit a post query to posts on pages other members may see.
+     */
+    private function onVisibleIndustry($query)
+    {
+        if ($this->viewerIsAdmin()) {
+            return $query->whereHas('industryLink');
+        }
+
+        $userId = auth()->id();
+
+        return $query->whereHas('industryLink.industry', fn ($industryQuery) => $industryQuery->where(
+            fn ($visible) => $visible->visibleToMembers()->orWhere('industries.created_by', $userId)
+        ));
+    }
+
+    /**
+     * Limit a comment, reply or like query to rows by members others may see.
+     */
+    private function byVisibleMember($query)
+    {
+        return $query->whereHas('user', fn ($userQuery) => $userQuery->visibleToMembers());
     }
 
     public function show($industryId)
@@ -502,7 +546,7 @@ class IndustryController extends Controller
             $industry = $post->industryLink?->industry;
 
             if ($post->user instanceof User) {
-                app(\App\Services\Social\PostRealtimeService::class)
+                app(PostRealtimeService::class)
                     ->dispatchForCreatedPost($post, $post->user, $industry);
             }
 
@@ -660,7 +704,7 @@ class IndustryController extends Controller
             $industry = $post->industryLink?->industry;
 
             if ($post->user instanceof User) {
-                app(\App\Services\Social\PostRealtimeService::class)
+                app(PostRealtimeService::class)
                     ->dispatchForCreatedPost($post, $post->user, $industry);
             }
 
@@ -928,7 +972,7 @@ class IndustryController extends Controller
             'user:id,username,first_name,last_name,title,profile_image',
         ])
             ->where('post_id', $post->id)
-            ->whereHas('user', fn ($query) => $query->whereNull('deleted_at'))
+            ->whereHas('user', fn ($query) => $query->visibleToMembers())
             ->latest()
             ->paginate($perPage);
 
@@ -1063,8 +1107,9 @@ class IndustryController extends Controller
             ->withExists([
                 'likes as is_liked' => fn ($query) => $query->where('user_id', $userId),
             ])
-            ->withCount('replies')
+            ->withCount(['replies' => fn ($query) => $this->byVisibleMember($query)])
             ->where('post_id', $post->id)
+            ->where(fn ($query) => $this->byVisibleMember($query))
             ->latest()
             ->paginate($perPage);
 
@@ -1251,7 +1296,7 @@ class IndustryController extends Controller
             'user:id,username,first_name,last_name,profile_image',
         ])
             ->where('comment_id', $comment->id)
-            ->whereHas('user', fn ($query) => $query->whereNull('deleted_at'))
+            ->whereHas('user', fn ($query) => $query->visibleToMembers())
             ->latest()
             ->paginate($perPage);
 
@@ -1391,6 +1436,7 @@ class IndustryController extends Controller
                 'likes as is_liked' => fn ($query) => $query->where('user_id', auth()->id()),
             ])
             ->where('comment_id', $comment->id)
+            ->where(fn ($query) => $this->byVisibleMember($query))
             ->latest()
             ->paginate($perPage);
 
@@ -1500,7 +1546,7 @@ class IndustryController extends Controller
             'user:id,username,first_name,last_name,profile_image',
         ])
             ->where('reply_id', $reply->id)
-            ->whereHas('user', fn ($query) => $query->whereNull('deleted_at'))
+            ->whereHas('user', fn ($query) => $query->visibleToMembers())
             ->latest()
             ->paginate($perPage);
 
@@ -1581,7 +1627,7 @@ class IndustryController extends Controller
                 'media',
                 'groups:id,name,logo',
             ])
-            ->whereHas('industryLink')
+            ->where(fn ($query) => $this->onVisibleIndustry($query))
             ->find($postId);
     }
 
@@ -1593,7 +1639,7 @@ class IndustryController extends Controller
         return Comment::query()
             ->whereHas(
                 'post',
-                fn ($query) => $query->forIndustry()
+                fn ($query) => $this->onVisibleIndustry($query)
             )
             ->with('post')
             ->find($commentId);
@@ -1607,7 +1653,7 @@ class IndustryController extends Controller
         return Reply::query()
             ->whereHas(
                 'post',
-                fn ($query) => $query->forIndustry()
+                fn ($query) => $this->onVisibleIndustry($query)
             )
             ->with('post')
             ->find($replyId);
@@ -1675,7 +1721,8 @@ class IndustryController extends Controller
                             ORDER BY created_at DESC, id DESC
                         ) as reply_rank'
                     )
-                    ->whereIn('comment_id', $commentIds),
+                    ->whereIn('comment_id', $commentIds)
+                    ->whereHas('user', fn ($userQuery) => $userQuery->visibleToMembers()),
                 'ranked_replies'
             )
             ->where('reply_rank', '<=', 3)

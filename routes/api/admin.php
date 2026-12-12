@@ -18,6 +18,7 @@ use App\Http\Controllers\Admin\Api\ModerationAppealController;
 use App\Http\Controllers\Admin\Api\PageController;
 use App\Http\Controllers\Admin\Api\PartnerManagementController;
 use App\Http\Controllers\Admin\Api\PlanController;
+use App\Http\Controllers\Admin\Api\PlatformContentController;
 use App\Http\Controllers\Admin\Api\PostBaccalaureateController;
 use App\Http\Controllers\Admin\Api\PostManagementController;
 use App\Http\Controllers\Admin\Api\ProductManagementController;
@@ -97,12 +98,21 @@ Route::prefix('admin')->group(function (): void {
     Route::prefix('user-manage')->group(function (): void {
         Route::get('overview', [UserManagementController::class, 'overview']);
         Route::get('users', [UserManagementController::class, 'index']);
-        Route::get('users/{id}', [UserManagementController::class, 'show']);
-        Route::post('users/{id}/toggle-suspend', [UserManagementController::class, 'toggleSuspend']);
+        Route::get('users/export', [UserManagementController::class, 'export'])->middleware('throttle:10,1');
+        Route::get('users/{id}', [UserManagementController::class, 'show'])->whereNumber('id');
+        Route::post('users/{id}/toggle-suspend', [UserManagementController::class, 'toggleSuspend'])->whereNumber('id');
+        Route::post('users/{id}/onboarding-reminder', [UserManagementController::class, 'sendOnboardingReminder'])->whereNumber('id');
+        Route::delete('users/{id}/incomplete-signup', [UserManagementController::class, 'removeIncompleteSignup'])->whereNumber('id');
         Route::get('users/{id}/insights/{section}', [UserInsightsController::class, 'show'])
             ->whereNumber('id')
             ->whereIn('section', UserInsightsController::SECTIONS);
         Route::get('leave-request', [UserManagementController::class, 'getDeletedAccountLogs']);
+        // Content from deleted accounts, held by the platform until an admin gives it a new owner.
+        Route::get('platform-content', [PlatformContentController::class, 'index']);
+        Route::post('platform-content/{type}/{id}/transfer', [PlatformContentController::class, 'transfer'])
+            ->whereIn('type', ['group', 'company', 'publication'])
+            ->whereNumber('id');
+        Route::post('platform-content/group/{id}/admins', [PlatformContentController::class, 'makeGroupAdmin'])->whereNumber('id');
         Route::get('reports', [UserReportController::class, 'index']);
         Route::get('reports/moderators', [UserReportController::class, 'moderators']);
         Route::post('reports/bulk', [UserReportController::class, 'bulk']);

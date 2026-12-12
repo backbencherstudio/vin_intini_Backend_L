@@ -207,7 +207,7 @@ class NotificationController extends Controller
         $userId = $data['sender_id'] ?? $data['user_id'] ?? $data['acceptor_id'] ?? $data['inviter_id'] ?? $data['applicant_id'] ?? null;
         if ($userId && (empty($data['sender_name']) || empty($data['sender_username']) || empty($data['sender_profile_image_url']))) {
             $user = $preloadedUsers?->get($userId) ?? User::find($userId);
-            if ($user) {
+            if ($user && $user->isVisibleToMembers()) {
                 $data['sender_id'] ??= $user->id;
                 $data['sender_name'] ??= trim(($user->first_name ?? '').' '.($user->last_name ?? ''));
                 $data['sender_username'] ??= $user->username;

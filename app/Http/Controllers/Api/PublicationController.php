@@ -69,6 +69,7 @@ class PublicationController extends Controller
             ->update(['is_new_release' => false]);
 
         $query = Publication::query()
+            ->visibleToMembers()
             ->whereIn('status', Publication::LIVE_STATUSES)
             ->where('network_type', $request->input('network_type'))
             ->with(['creator', 'industry', 'activeCampaign'])
@@ -161,6 +162,7 @@ class PublicationController extends Controller
         $perPage = min(max($request->integer('per_page', 10), 1), 50);
 
         $baseQuery = Publication::query()
+            ->visibleToMembers()
             ->whereIn('status', Publication::LIVE_STATUSES)
             ->with(['creator', 'industry', 'activeCampaign'])
             ->feedOrder();
@@ -242,8 +244,10 @@ class PublicationController extends Controller
         $user = auth('api')->user();
         $isAdmin = $user && method_exists($user, 'hasRole') && ($user->hasRole('admin') || $user->hasRole('super-admin'));
         $isLive = in_array((string) $publication->status, Publication::LIVE_STATUSES, true);
+        // Publications of suspended or closed members (or their pages) are hidden from others.
+        $isOwnerVisible = Publication::query()->whereKey($publication->id)->visibleToMembers()->exists();
 
-        if (! $isLive && ! $publication->isOwnedBy($user) && ! $isAdmin) {
+        if ((! $isLive || ! $isOwnerVisible) && ! $publication->isOwnedBy($user) && ! $isAdmin) {
             return response()->json([
                 'success' => false,
                 'message' => 'Publication not found.',
@@ -401,7 +405,11 @@ class PublicationController extends Controller
 
         // If user belongs to an Industry, load industry publications
         if ($user->industry && $user->hasActiveSubscription(PlanType::INDUSTRY)) {
-            $query->where('industry_id', $user->industry->id);
+            // Their own personal publications too, such as one an admin handed over to them.
+            $industryId = $user->industry->id;
+            $query->where(fn ($owned) => $owned
+                ->where('industry_id', $industryId)
+                ->orWhere(fn ($personal) => $personal->where('creator_id', $user->id)->whereNull('industry_id')));
         } else {
             // Individual user publications
             $query->where('creator_id', $user->id)->whereNull('industry_id');

@@ -46,7 +46,7 @@ return [
 
     'allowed_headers' => ['*'],
 
-    'exposed_headers' => ['Content-Disposition'],
+    'exposed_headers' => ['Content-Disposition', 'X-Export-Total', 'X-Export-Limit'],
 
     'max_age' => 86400,
 

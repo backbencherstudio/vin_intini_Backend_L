@@ -13,6 +13,7 @@ use App\Models\User;
 use App\Models\UserProfile;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\UploadedFile;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Storage;
 use Spatie\Permission\Models\Role;
 use Spatie\Permission\PermissionRegistrar;
@@ -273,7 +274,12 @@ class PublicationTest extends TestCase
         $response->assertJsonValidationErrors(['publication_type']);
     }
 
-    public function test_deleting_premium_user_deletes_their_personal_publications(): void
+    /**
+     * Closing an account keeps the member's publications so they can come back
+     * with them (or the platform can take them over at purge), but nobody else
+     * sees them while the account is closed.
+     */
+    public function test_closing_premium_account_keeps_personal_publications_hidden(): void
     {
         $publication = Publication::create([
             'creator_id' => $this->premiumUser->id,
@@ -290,11 +296,31 @@ class PublicationTest extends TestCase
 
         $this->assertDatabaseHas('publications', ['id' => $publication->id, 'deleted_at' => null]);
 
-        // Delete user
         $this->premiumUser->delete();
 
-        // Publication must be deleted
-        $this->assertSoftDeleted('publications', ['id' => $publication->id]);
+        $this->assertDatabaseHas('publications', ['id' => $publication->id, 'deleted_at' => null]);
+        $this->assertFalse(Publication::query()->visibleToMembers()->whereKey($publication->id)->exists());
+    }
+
+    public function test_industry_member_lists_a_personal_publication_handed_to_them(): void
+    {
+        $handedOver = Publication::create([
+            'creator_id' => $this->industryUser->id,
+            'industry_id' => null,
+            'network_type' => 'psychology',
+            'publication_type' => 'freelance',
+            'title' => 'Handed Over Study',
+            'slug' => 'handed-over-study',
+            'abstract' => 'Abstract.',
+            'website_url' => 'https://example.com/handed',
+            'information_confirmed' => true,
+            'status' => 'active',
+        ]);
+
+        $this->actingAs($this->industryUser, 'api')
+            ->getJson('/api/publications/my-listings?per_page=100')
+            ->assertOk()
+            ->assertJsonFragment(['id' => $handedOver->id]);
     }
 
     public function test_deleting_pro_industry_user_preserves_company_publication(): void
@@ -472,7 +498,7 @@ class PublicationTest extends TestCase
         $this->assertEquals(1, $publication->fresh()->unique_views_count);
 
         // After 30s cooldown expires, user A returns -> total views increments, unique views stays 1
-        \Illuminate\Support\Facades\Cache::forget("publication_view_throttle_{$publication->id}_user_{$this->industryUser->id}");
+        Cache::forget("publication_view_throttle_{$publication->id}_user_{$this->industryUser->id}");
         $this->actingAs($this->industryUser, 'api')
             ->getJson("/api/publications/{$publication->id}/details")
             ->assertStatus(200)

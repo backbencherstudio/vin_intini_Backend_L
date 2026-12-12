@@ -182,6 +182,7 @@ class IndustryProductController extends Controller
         // 1. Tab filter / Search (non-overview) / Section show-all / Explicit flat pagination view
         if ($request->filled('section_id') || $request->filled('category_id') || ($request->filled('search') && ! $isOverviewRequest) || $request->boolean('flat') || $request->input('view') === 'all' || $request->filled('cursor')) {
             $query = IndustryProduct::query()
+                ->visibleToMembers()
                 ->where('status', 'active')
                 ->where('network_type', $request->input('network_type'))
                 ->where('industry_type', $request->input('industry_type'))
@@ -340,6 +341,7 @@ class IndustryProductController extends Controller
         if (! empty($sectionIds)) {
             // High-performance aggregate count per section without loading models into memory
             $countQuery = IndustryProduct::query()
+                ->visibleToMembers()
                 ->where('network_type', $networkType)
                 ->where('industry_type', $industryType)
                 ->where('status', 'active')
@@ -370,6 +372,7 @@ class IndustryProductController extends Controller
 
                 foreach ($matchingSectionIds as $sid) {
                     $sectionQuery = IndustryProduct::query()
+                        ->visibleToMembers()
                         ->where('network_type', $networkType)
                         ->where('industry_type', $industryType)
                         ->where('status', 'active')
@@ -413,6 +416,17 @@ class IndustryProductController extends Controller
                           AND section_id IN ({$placeholders})
                           AND (category_id IS NULL OR category_id IN (SELECT id FROM industry_categories WHERE is_active = 1))
                           AND deleted_at IS NULL
+                          AND (
+                              (industry_id IS NOT NULL AND industry_id IN (
+                                  SELECT i.id FROM industries i
+                                  LEFT JOIN users u ON u.id = i.created_by
+                                  WHERE i.deleted_at IS NULL
+                                    AND (i.created_by IS NULL OR (u.is_suspended = 0 AND u.deleted_at IS NULL))
+                              ))
+                              OR (industry_id IS NULL AND creator_id IN (
+                                  SELECT id FROM users WHERE is_suspended = 0 AND deleted_at IS NULL
+                              ))
+                          )
                     ) as ranked
                     WHERE rn <= ?
                 ";
@@ -492,7 +506,10 @@ class IndustryProductController extends Controller
         $isAdmin = $currentUser && method_exists($currentUser, 'hasRole') && ($currentUser->hasRole('admin') || $currentUser->hasRole('super-admin'));
         $isSectionActive = ! $product->section_id || ($product->section && $product->section->is_active);
         $isCategoryActive = ! $product->category_id || ($product->category && $product->category->is_active);
-        if (($product->status !== 'active' || ! $isSectionActive || ! $isCategoryActive) && ! $product->isOwnedBy($currentUser) && ! $isAdmin) {
+        $isOwnerVisible = $product->industry_id !== null
+            ? ($product->industry?->isVisibleToMembers() ?? false)
+            : ($product->creator?->isVisibleToMembers() ?? false);
+        if (($product->status !== 'active' || ! $isSectionActive || ! $isCategoryActive || ! $isOwnerVisible) && ! $product->isOwnedBy($currentUser) && ! $isAdmin) {
             return response()->json([
                 'success' => false,
                 'message' => 'Product not found.',

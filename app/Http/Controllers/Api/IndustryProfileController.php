@@ -402,6 +402,7 @@ class IndustryProfileController extends Controller
         $currentUser = auth('api')->user() ?? auth()->user();
 
         $query = Industry::query()
+            ->visibleToMembers()
             ->where('id', '!=', $industry->id);
 
         if (! empty($industry->industry)) {
@@ -508,14 +509,25 @@ class IndustryProfileController extends Controller
     }
 
     /**
-     * Resolve industry model by ID or slug.
+     * Resolve industry model by ID or slug. Pages of suspended or closed owners
+     * are hidden from other members; admins and the owner still see them.
      */
     private function findIndustry(string|int $identifier): ?Industry
     {
-        if (is_numeric($identifier)) {
-            return Industry::find((int) $identifier);
+        $industry = is_numeric($identifier)
+            ? Industry::find((int) $identifier)
+            : Industry::where('slug', $identifier)->first();
+
+        if (! $industry instanceof Industry) {
+            return null;
         }
 
-        return Industry::where('slug', $identifier)->first();
+        $viewer = auth('api')->user() ?? auth()->user();
+
+        if ($viewer !== null && ($viewer->hasRole('admin') || (int) $industry->created_by === (int) $viewer->id)) {
+            return $industry;
+        }
+
+        return $industry->isVisibleToMembers() ? $industry : null;
     }
 }

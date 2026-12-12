@@ -8,7 +8,6 @@ use App\Enums\PlanType;
 use App\Jobs\CleanupUserFiles;
 use App\Models\Scopes\VisiblePostScope;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
-use Illuminate\Database\Eloquent\Prunable;
 use Illuminate\Database\Eloquent\Relations\BelongsToMany;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Database\Eloquent\Relations\HasOne;
@@ -20,7 +19,7 @@ use Tymon\JWTAuth\Contracts\JWTSubject;
 
 class User extends Authenticatable implements JWTSubject
 {
-    use HasFactory, HasRoles, Notifiable, Prunable, SoftDeletes;
+    use HasFactory, HasRoles, Notifiable, SoftDeletes;
 
     protected $appends = [
         'profile_image_url',
@@ -77,6 +76,7 @@ class User extends Authenticatable implements JWTSubject
             'recovery_email_verified_at' => 'datetime',
             'is_suspended' => 'boolean',
             'suspended_at' => 'datetime',
+            'purged_at' => 'datetime',
         ];
     }
 
@@ -132,11 +132,51 @@ class User extends Authenticatable implements JWTSubject
      */
     public function isShieldedFrom(?User $viewer = null): bool
     {
+        $viewerIsAdmin = $viewer !== null && $viewer->hasRole('admin');
+
         if ($this->hasRole('admin')) {
-            return ! $viewer || ! $viewer->hasRole('admin');
+            return ! $viewerIsAdmin;
+        }
+
+        // Suspended and closed accounts disappear from the network, like a restricted
+        // LinkedIn profile. Admins still see them, and the member still sees their own data.
+        if (! $this->isVisibleToMembers()) {
+            return ! $viewerIsAdmin && $viewer?->id !== $this->id;
         }
 
         return false;
+    }
+
+    /** Suspended and closed accounts, and everything they made, are hidden from other members. */
+    public function isVisibleToMembers(): bool
+    {
+        return ! $this->is_suspended && ! $this->trashed();
+    }
+
+    /**
+     * Members other people may see: not suspended. Closed accounts are already
+     * left out by the soft-delete scope, including inside whereHas('user').
+     *
+     * Use it on every member-facing list and inside author relations, e.g.
+     * Post::whereHas('user', fn ($q) => $q->visibleToMembers()).
+     */
+    public function scopeVisibleToMembers($query)
+    {
+        return $query->where($query->qualifyColumn('is_suspended'), false);
+    }
+
+    /**
+     * Ids of members hidden from the network, for queries that cannot use whereHas
+     * (stored counts, joins). Cheap: suspended accounts are rare.
+     *
+     * @return list<int>
+     */
+    public static function hiddenMemberIds(): array
+    {
+        return static::withTrashed()
+            ->where(fn ($q) => $q->where('is_suspended', true)->orWhereNotNull('deleted_at'))
+            ->pluck('id')
+            ->all();
     }
 
     public function groups()
@@ -366,17 +406,25 @@ class User extends Authenticatable implements JWTSubject
     // }
     // --------------------------------------------------------
 
-    public function prunable()
-    {
-        return static::onlyTrashed()->where('deleted_at', '<=', now()->subDays(30));
-    }
+    // Closed accounts are anonymised by AccountPurgeService (accounts:purge-closed),
+    // never hard-deleted by model:prune: messages, payments and reports must keep their owner.
 
     protected static function booted()
     {
-        static::deleting(function ($user): void {
-            // Delete publications directly owned by this user (Premium user publications)
-            $user->publications()->whereNull('industry_id')->delete();
+        // Closing an account (soft delete) keeps its content: it is hidden while the account
+        // is closed, comes back if the member signs in again, and is handed to the platform
+        // when AccountPurgeService purges the account.
+        static::restoring(function (User $user): void {
+            // Accounts closed before this rule had their personal publications soft deleted with them.
+            if ($user->deleted_at !== null) {
+                $user->publications()->onlyTrashed()
+                    ->whereNull('industry_id')
+                    ->whereBetween('deleted_at', [$user->deleted_at->copy()->subMinute(), $user->deleted_at->copy()->addMinute()])
+                    ->restore();
+            }
+        });
 
+        static::deleting(function ($user): void {
             if ($user->isForceDeleting()) {
                 $user->publications()->whereNull('industry_id')->forceDelete();
                 $filesToDelete = [];

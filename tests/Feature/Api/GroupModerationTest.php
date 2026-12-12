@@ -269,6 +269,16 @@ class GroupModerationTest extends TestCase
             ->assertOk()
             ->assertJsonCount(2, 'data')
             ->assertJsonPath('data.0.is_creator', true);
+
+        $this->actingAs($this->admin, 'api')
+            ->getJson("/api/admin/groups/{$this->group->id}/members?status=active")
+            ->assertOk()
+            ->assertJsonCount(2, 'data');
+
+        $this->actingAs($this->admin, 'api')
+            ->getJson("/api/admin/groups/{$this->group->id}/members?status=banned")
+            ->assertOk()
+            ->assertJsonCount(0, 'data');
     }
 
     public function test_reports_can_be_assigned_and_decided_in_bulk(): void

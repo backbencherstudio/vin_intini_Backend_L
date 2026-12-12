@@ -31,8 +31,8 @@ class ConnectionController extends Controller
         $connections = Connection::query()
             ->accepted()
             ->forUser($currentUser->id)
-            ->whereHas('sender', fn ($q) => $q->whereNull('deleted_at'))
-            ->whereHas('receiver', fn ($q) => $q->whereNull('deleted_at'))
+            ->whereHas('sender', fn ($q) => $q->whereNull('deleted_at')->visibleToMembers())
+            ->whereHas('receiver', fn ($q) => $q->whereNull('deleted_at')->visibleToMembers())
             ->with([
                 'sender:id,username,first_name,last_name,title,profile_image',
                 'sender.profile:user_id,profession',
@@ -181,8 +181,8 @@ class ConnectionController extends Controller
         $requests = Connection::query()
             ->pending()
             ->where('receiver_id', $currentUser->id)
-            ->whereHas('sender', fn ($q) => $q->whereNull('deleted_at'))
-            ->whereHas('receiver', fn ($q) => $q->whereNull('deleted_at'))
+            ->whereHas('sender', fn ($q) => $q->whereNull('deleted_at')->visibleToMembers())
+            ->whereHas('receiver', fn ($q) => $q->whereNull('deleted_at')->visibleToMembers())
             ->with([
                 'sender:id,username,first_name,last_name,title,profile_image',
                 'sender.profile:user_id,profession',
@@ -322,6 +322,7 @@ class ConnectionController extends Controller
             ->where('user_profiles.privacy_profile_visibility', 'everyone')
             ->where('users.id', '!=', $currentUser->id)
             ->whereNull('users.deleted_at')
+            ->where('users.is_suspended', false)
             ->when($excludedUserIds->isNotEmpty(), function ($query) use ($excludedUserIds): void {
                 $query->whereNotIn('users.id', $excludedUserIds->all());
             })
@@ -399,7 +400,7 @@ class ConnectionController extends Controller
             ->where('sender_id', $currentUser->id)
             ->whereHas('receiver', function ($query) use ($search): void {
                 $query->whereHas('profile');
-                $query->whereNull('deleted_at');
+                $query->whereNull('deleted_at')->visibleToMembers();
                 if ($search !== '') {
                     $query->where(function ($q) use ($search): void {
                         $q->where('first_name', 'like', '%'.$search.'%')
@@ -829,8 +830,8 @@ class ConnectionController extends Controller
                 $query->where('sender_id', $currentUserId)
                     ->orWhere('receiver_id', $currentUserId);
             })
-            ->whereHas('sender', fn ($q) => $q->whereNull('deleted_at'))
-            ->whereHas('receiver', fn ($q) => $q->whereNull('deleted_at'))
+            ->whereHas('sender', fn ($q) => $q->whereNull('deleted_at')->visibleToMembers())
+            ->whereHas('receiver', fn ($q) => $q->whereNull('deleted_at')->visibleToMembers())
             ->get(['sender_id', 'receiver_id'])
             ->map(fn (Connection $connectionRequest) => $connectionRequest->sender_id === $currentUserId
                 ? $connectionRequest->receiver_id
@@ -853,8 +854,8 @@ class ConnectionController extends Controller
                         ->whereIn('receiver_id', $currentConnections->all());
                 });
             })
-            ->whereHas('sender', fn ($q) => $q->whereNull('deleted_at'))
-            ->whereHas('receiver', fn ($q) => $q->whereNull('deleted_at'))
+            ->whereHas('sender', fn ($q) => $q->whereNull('deleted_at')->visibleToMembers())
+            ->whereHas('receiver', fn ($q) => $q->whereNull('deleted_at')->visibleToMembers())
             ->get(['sender_id', 'receiver_id']);
 
         $currentSet = array_flip($currentConnections->all());

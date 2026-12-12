@@ -173,7 +173,7 @@ class GroupManagementController extends Controller
 
         $members = $group->members()
             ->withTrashed()
-            ->when($status !== 'all', fn ($q) => $q->wherePivot('status', $status))
+            ->when($status !== 'all', fn ($q) => $q->where('group_users.status', $status))
             ->when($search !== '', function ($q) use ($search): void {
                 $escaped = str_replace(['\\', '%', '_'], ['\\\\', '\\%', '\\_'], $search);
                 $q->where(function ($u) use ($escaped): void {

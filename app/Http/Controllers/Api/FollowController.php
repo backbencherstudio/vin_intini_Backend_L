@@ -19,7 +19,7 @@ class FollowController extends Controller
         $limit = max(1, min((int) ($request->input('limit') ?? $request->input('per_page') ?? 10), 100));
 
         $baseQuery = UserFollow::query()->where('following_id', $currentUser->id)
-            ->whereHas('follower', fn ($q) => $q->whereNull('deleted_at'));
+            ->whereHas('follower', fn ($q) => $q->whereNull('deleted_at')->visibleToMembers());
 
         $totalFollowersCount = (clone $baseQuery)->count();
 
@@ -124,7 +124,7 @@ class FollowController extends Controller
         $limit = max(1, min((int) ($request->input('limit') ?? $request->input('per_page') ?? 10), 100));
 
         $baseQuery = UserFollow::query()->where('follower_id', $currentUser->id)
-            ->whereHas('following', fn ($q) => $q->whereNull('deleted_at'));
+            ->whereHas('following', fn ($q) => $q->whereNull('deleted_at')->visibleToMembers());
 
         $totalFollowingCount = (clone $baseQuery)->count();
 
@@ -317,7 +317,7 @@ class FollowController extends Controller
 
         $currentFollowingIds = UserFollow::query()
             ->where('follower_id', $currentUserId)
-            ->whereHas('following', fn ($q) => $q->whereNull('deleted_at'))
+            ->whereHas('following', fn ($q) => $q->whereNull('deleted_at')->visibleToMembers())
             ->pluck('following_id')
             ->unique()
             ->values();
@@ -329,8 +329,8 @@ class FollowController extends Controller
         $mutualFollowRows = UserFollow::query()
             ->whereIn('follower_id', $counterpartIds->all())
             ->whereIn('following_id', $currentFollowingIds->all())
-            ->whereHas('follower', fn ($q) => $q->whereNull('deleted_at'))
-            ->whereHas('following', fn ($q) => $q->whereNull('deleted_at'))
+            ->whereHas('follower', fn ($q) => $q->whereNull('deleted_at')->visibleToMembers())
+            ->whereHas('following', fn ($q) => $q->whereNull('deleted_at')->visibleToMembers())
             ->get(['follower_id', 'following_id']);
 
         $mutualUserIds = $mutualFollowRows

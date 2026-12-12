@@ -144,7 +144,7 @@ class LikeController extends Controller
         ])
             ->where('post_id', $postId)
             ->whereHas('user', function ($q) use ($search): void {
-                $q->whereNull('deleted_at');
+                $q->whereNull('deleted_at')->visibleToMembers();
                 $this->applyLikedUserSearch($q, $search);
             })
             ->latest();
@@ -283,7 +283,7 @@ class LikeController extends Controller
         ])
             ->where('comment_id', $commentId)
             ->whereHas('user', function ($q) use ($search): void {
-                $q->whereNull('deleted_at');
+                $q->whereNull('deleted_at')->visibleToMembers();
                 $this->applyLikedUserSearch($q, $search);
             })
             ->latest();
@@ -306,7 +306,7 @@ class LikeController extends Controller
         ])
             ->where('reply_id', $replyId)
             ->whereHas('user', function ($q) use ($search): void {
-                $q->whereNull('deleted_at');
+                $q->whereNull('deleted_at')->visibleToMembers();
                 $this->applyLikedUserSearch($q, $search);
             })
             ->latest();

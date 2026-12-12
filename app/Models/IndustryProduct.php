@@ -122,6 +122,22 @@ class IndustryProduct extends Model
         );
     }
 
+    /**
+     * Items other members may see: those on a visible company page, or, without
+     * a page, those whose creator is not suspended or closed.
+     */
+    public function scopeVisibleToMembers(Builder $query): Builder
+    {
+        return $query->where(function (Builder $q): void {
+            $q->where(fn (Builder $onPage) => $onPage
+                ->whereNotNull($onPage->qualifyColumn('industry_id'))
+                ->whereHas('industry', fn (Builder $industryQuery) => $industryQuery->visibleToMembers()))
+                ->orWhere(fn (Builder $withoutPage) => $withoutPage
+                    ->whereNull($withoutPage->qualifyColumn('industry_id'))
+                    ->whereHas('creator', fn (Builder $creatorQuery) => $creatorQuery->visibleToMembers()));
+        });
+    }
+
     public function creator(): BelongsTo
     {
         return $this->belongsTo(User::class, 'creator_id');

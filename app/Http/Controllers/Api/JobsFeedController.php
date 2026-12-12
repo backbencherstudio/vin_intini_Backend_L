@@ -44,6 +44,7 @@ class JobsFeedController extends Controller
 
         // Base Query: Status published and active date check with lightweight column selection
         $query = IndustryJobPost::query()
+            ->visibleToMembers()
             ->select([
                 'id',
                 'job_id',
@@ -243,6 +244,7 @@ class JobsFeedController extends Controller
 
         // Base query: published and active jobs
         $query = IndustryJobPost::query()
+            ->visibleToMembers()
             ->select([
                 'industry_job_posts.id',
                 'industry_job_posts.job_id',
@@ -502,6 +504,7 @@ class JobsFeedController extends Controller
 
         // Base query: published and active jobs
         $query = IndustryJobPost::query()
+            ->visibleToMembers()
             ->select([
                 'industry_job_posts.id',
                 'industry_job_posts.job_id',
@@ -633,6 +636,7 @@ class JobsFeedController extends Controller
         $today = Carbon::today()->toDateString();
 
         $query = IndustryJobPost::query()
+            ->visibleToMembers()
             ->select([
                 'id',
                 'job_id',
@@ -811,6 +815,7 @@ class JobsFeedController extends Controller
 
         // Base query: Published active jobs with assigned state
         $query = IndustryJobPost::query()
+            ->visibleToMembers()
             ->where('status', IndustryJobPostStatus::PUBLISHED)
             ->where(function ($q) use ($today): void {
                 $q->whereNull('announcement_start_date')

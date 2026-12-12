@@ -129,9 +129,13 @@ class IndustryApiController extends Controller
     public function getAllPartners(): JsonResponse
     {
         try {
+            // Public and member listing: pages of suspended or closed owners are hidden; admins see all.
+            $viewerIsAdmin = (bool) auth('api')->user()?->hasRole('admin');
+
             $partners = Industry::where(function ($query): void {
                 $query->where('status', 'active')->orWhereNull('status');
             })
+                ->when(! $viewerIsAdmin, fn ($query) => $query->visibleToMembers())
                 ->whereNotNull('logo')
                 ->where('logo', '!=', '')
                 ->latest('id')
