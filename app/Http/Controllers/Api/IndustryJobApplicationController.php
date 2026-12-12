@@ -10,6 +10,7 @@ use App\Models\IndustryJobApplication;
 use App\Models\IndustryJobPost;
 use App\Notifications\JobApplicationStatusUpdatedNotification;
 use App\Services\Job\JobApplicationService;
+use Carbon\Carbon;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Validation\Rule;
@@ -165,9 +166,8 @@ class IndustryJobApplicationController extends Controller
             ], 401);
         }
 
-        // 1. Premium Plan Check
-        $premiumPlan = PlanType::tryFrom('premium');
-        if (! $user->hasActiveSubscription($premiumPlan)) {
+        // 1. Plan check: applying to jobs is a Premium feature (not Basic, not Industry Pro).
+        if (! $user->hasActiveSubscription(PlanType::PREMIUM)) {
             return response()->json([
                 'success' => false,
                 'message' => 'You must have an active Premium subscription plan to apply for this job.',
@@ -197,7 +197,7 @@ class IndustryJobApplicationController extends Controller
 
         // Must be published to accept applications
         $statusValue = $jobPost->status instanceof \BackedEnum ? $jobPost->status->value : (string) $jobPost->status;
-        $isScheduled = $jobPost->announcement_start_date && \Carbon\Carbon::parse($jobPost->announcement_start_date)->startOfDay()->isFuture();
+        $isScheduled = $jobPost->announcement_start_date && Carbon::parse($jobPost->announcement_start_date)->startOfDay()->isFuture();
 
         if ($statusValue !== IndustryJobPostStatus::PUBLISHED->value || $isScheduled) {
             $message = match ($statusValue) {
@@ -219,6 +219,13 @@ class IndustryJobApplicationController extends Controller
             return response()->json([
                 'success' => false,
                 'message' => 'You cannot apply to your own job post.',
+            ], 422);
+        }
+
+        if ($jobPost->industry_id !== null && (int) $jobPost->industry_id === (int) $user->industry?->id) {
+            return response()->json([
+                'success' => false,
+                'message' => 'You cannot apply to a job posted by your own company.',
             ], 422);
         }
 

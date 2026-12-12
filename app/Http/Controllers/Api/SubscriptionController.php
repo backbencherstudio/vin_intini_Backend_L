@@ -212,7 +212,7 @@ class SubscriptionController extends Controller
             }
         }
 
-        if (! $subscription || ! $subscription->isActive()) {
+        if (! $subscription || ! $subscription->grantsAccess()) {
             return response()->json([
                 'success' => true,
                 'data' => [
@@ -240,10 +240,15 @@ class SubscriptionController extends Controller
                     'billing_rate' => $plan->billing_rate,
                 ] : null,
                 'expiresAt' => $subscription->current_period_end?->toIso8601String(),
-                'willRenew' => ! $subscription->cancel_at_period_end,
+                'willRenew' => ! $subscription->cancel_at_period_end && ! $subscription->isComplimentary(),
                 // Store subscriptions are managed in the App Store / Google Play, not on the web.
                 'platform' => $subscription->platform,
                 'store' => $subscription->store,
+                'status' => $subscription->status,
+                // Given by an admin without payment: nothing to cancel or renew.
+                'isComplimentary' => $subscription->isComplimentary(),
+                // A renewal failed: access lasts until then unless the card is fixed.
+                'accessUntil' => $subscription->graceEndsAt()?->toIso8601String(),
             ],
         ], 200);
     }
@@ -347,6 +352,13 @@ class SubscriptionController extends Controller
                     ],
                 ],
             ], 200);
+        }
+
+        if ($subscription->isComplimentary()) {
+            return response()->json([
+                'success' => false,
+                'message' => 'This plan was given to you by Mind Unite at no charge, so there is nothing to cancel. Contact support if you no longer want it.',
+            ], 422);
         }
 
         if ($subscription->platform !== 'revenuecat') {
@@ -690,9 +702,16 @@ class SubscriptionController extends Controller
         ], 200);
     }
 
+    /**
+     * A paid plan that is still live blocks buying another. A complimentary plan from an admin does
+     * not: the member may start paying, and the paid plan then replaces it.
+     */
     private function hasActiveSubscription(User $user): bool
     {
-        return $user->hasActiveSubscription();
+        return $user->subscriptions()
+            ->grantingAccess()
+            ->where('platform', '!=', Subscription::PLATFORM_COMPLIMENTARY)
+            ->exists();
     }
 
     private function verifyOtp(User $user, string $otp): bool

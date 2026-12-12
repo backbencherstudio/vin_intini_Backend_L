@@ -73,7 +73,7 @@ class MeCompanyPageFlagTest extends TestCase
             ->assertJsonPath('industry.has_company', false);
     }
 
-    public function test_me_reports_can_create_company_page_as_false_when_the_plan_is_inactive(): void
+    public function test_a_plan_switched_off_for_new_buyers_still_lets_its_members_create_a_company_page(): void
     {
         $user = $this->makeUser();
         $subscription = $this->subscribe($user);
@@ -83,8 +83,8 @@ class MeCompanyPageFlagTest extends TestCase
 
         $response
             ->assertOk()
-            ->assertJsonPath('industry.can_create_company_page', false)
-            ->assertJsonPath('industry.has_company', false);
+            ->assertJsonPath('industry.can_create_company_page', true)
+            ->assertJsonPath('subscription.is_subscribed', true);
     }
 
     public function test_me_reports_can_create_company_page_as_false_when_the_user_already_owns_a_page(): void

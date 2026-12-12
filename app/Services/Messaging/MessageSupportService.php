@@ -233,7 +233,7 @@ class MessageSupportService
     public function userHasActiveSubscription(int $userId): bool
     {
         return Subscription::where('user_id', $userId)
-            ->whereIn('status', ['active', 'trialing'])
+            ->grantingAccess()
             ->exists();
     }
 

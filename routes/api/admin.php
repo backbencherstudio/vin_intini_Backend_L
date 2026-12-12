@@ -95,6 +95,8 @@ Route::prefix('admin')->group(function (): void {
     Route::get('/subscriptions/overview', [SubscriptionManagementController::class, 'overview']);
     Route::post('/subscriptions/{subscription}/cancel', [SubscriptionManagementController::class, 'cancel']);
     Route::post('/subscriptions/{subscription}/resume', [SubscriptionManagementController::class, 'resume']);
+    // A plan given without payment; switched off through /subscriptions/{subscription}/cancel.
+    Route::post('/users/{user}/complimentary-plan', [SubscriptionManagementController::class, 'grantComplimentary']);
 
     // User Management
     Route::prefix('user-manage')->group(function (): void {

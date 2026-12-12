@@ -340,6 +340,35 @@ class User extends Authenticatable implements JWTSubject
         return $this->hasOne(Otp::class)->where('type', OtpType::RECOVERY_EMAIL->value);
     }
 
+    /**
+     * Direct messaging (to members you are not connected with) is a paid feature: Premium,
+     * Industry Pro, or a company page owner. Basic members message their connections only.
+     */
+    public function canDirectMessage(): bool
+    {
+        return $this->hasActiveSubscription() || $this->industry()->exists();
+    }
+
+    public function isConnectedWith(User $other): bool
+    {
+        return Connection::query()
+            ->accepted()
+            ->where(function ($query) use ($other): void {
+                $query->where('sender_id', $this->id)->where('receiver_id', $other->id)
+                    ->orWhere('sender_id', $other->id)->where('receiver_id', $this->id);
+            })
+            ->exists();
+    }
+
+    /**
+     * Whether this member may send messages to the other in a conversation: connected, or a
+     * paid member on either side (a Basic member can answer a Premium member who wrote first).
+     */
+    public function canMessage(User $other): bool
+    {
+        return $this->isConnectedWith($other) || $this->canDirectMessage() || $other->canDirectMessage();
+    }
+
     public function hasVerifiedBadge(): bool
     {
         return $this->hasActiveSubscription() || $this->industry()->exists();
@@ -359,9 +388,7 @@ class User extends Authenticatable implements JWTSubject
         }
 
         $subscribedIds = Subscription::whereIn('user_id', $ids)
-            ->whereIn('status', ['active', 'trialing'])
-            ->get()
-            ->filter(fn (Subscription $subscription): bool => $subscription->isActive())
+            ->grantingAccess()
             ->pluck('user_id');
 
         $industryOwnerIds = Industry::whereIn('created_by', $ids)
@@ -375,21 +402,15 @@ class User extends Authenticatable implements JWTSubject
             ->all();
     }
 
-    public function hasActiveSubscription(?PlanType $type = null, int $gracePeriodDays = 0): bool
+    /**
+     * Whether the member's plan (of the given type, or any) unlocks paid features right now.
+     * See Subscription::scopeGrantingAccess for the rule: paid and current, within the grace
+     * period after a failed renewal, or a complimentary plan from an admin.
+     */
+    public function hasActiveSubscription(?PlanType $type = null): bool
     {
-        $now = now();
-        $periodEndThreshold = $gracePeriodDays > 0 ? $now->copy()->subDays($gracePeriodDays) : $now;
-
         return $this->subscriptions()
-            ->whereIn('status', ['active', 'trialing'])
-            ->where(function ($query) use ($now): void {
-                $query->whereNull('ends_at')
-                    ->orWhere('ends_at', '>', $now);
-            })
-            ->where(function ($query) use ($periodEndThreshold): void {
-                $query->whereNull('current_period_end')
-                    ->orWhere('current_period_end', '>', $periodEndThreshold);
-            })
+            ->grantingAccess()
             ->when($type, fn ($query) => $query->whereHas('plan', fn ($query) => $query->where('plan_type', $type->value)))
             ->exists();
     }
@@ -519,11 +540,12 @@ class User extends Authenticatable implements JWTSubject
 
     public function activeSubscription(): ?Subscription
     {
+        // A plan an admin switched off still counts: switching off only hides it from new buyers.
+        // A trial does not count here: company pages and company posts need a paid plan.
         return $this->subscriptions()
-            ->where('status', 'active')
-            ->whereNotNull('current_period_end')
-            ->where('current_period_end', '>', now())
-            ->whereHas('plan', fn ($query) => $query->where('status', 'active'))
+            ->grantingAccess()
+            ->where('status', '!=', 'trialing')
+            ->whereHas('plan')
             ->with('plan')
             ->latest('id')
             ->first();

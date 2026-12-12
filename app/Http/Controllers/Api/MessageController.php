@@ -2,14 +2,12 @@
 
 namespace App\Http\Controllers\Api;
 
-use App\Enums\PlanType;
 use App\Events\ArchivedConversationUpdated;
 use App\Events\ConversationRead;
 use App\Events\ConversationUpdated;
 use App\Events\MessageDeleted;
 use App\Events\MessageReactionChanged;
 use App\Http\Controllers\Controller;
-use App\Models\Connection;
 use App\Models\Conversation;
 use App\Models\Message;
 use App\Models\User;
@@ -81,23 +79,10 @@ class MessageController extends Controller
         $conversation->load(['user1' => fn ($q) => $q->withTrashed(), 'user2' => fn ($q) => $q->withTrashed()]);
         $otherUser = $conversation->getOtherUser($currentUser->id);
 
-        $isConnected = false;
-
-        if ($otherUser instanceof User && ! $otherUser->trashed()) {
-            $isConnected = Connection::query()
-                ->accepted()
-                ->where(function ($query) use ($currentUser, $otherUser): void {
-                    $query->where('sender_id', $currentUser->id)->where('receiver_id', $otherUser->id)
-                        ->orWhere('sender_id', $otherUser->id)->where('receiver_id', $currentUser->id);
-                })
-                ->exists();
-        }
-
         $messageItems = collect($messages->items());
 
-        $effectiveConnected = $isConnected
-            || $this->isProIndustryUser($currentUser)
-            || ($otherUser instanceof User && $this->isProIndustryUser($otherUser));
+        // Connected members, or a paid member on either side (see User::canMessage).
+        $canMessage = $otherUser instanceof User && ! $otherUser->trashed() && $currentUser->canMessage($otherUser);
 
         if ($afterId === null) {
             $messageItems = $messageItems->reverse();
@@ -161,7 +146,9 @@ class MessageController extends Controller
                 'profile_image_url' => $otherUser->profile_image_url,
                 'cover_image_url' => $otherUser->cover_image_url,
                 'has_premium' => $otherUser->hasVerifiedBadge(),
-                'is_connected' => $effectiveConnected,
+                // is_connected has always meant "may message" to the apps; can_message says it plainly.
+                'is_connected' => $canMessage,
+                'can_message' => $canMessage,
                 'is_blocked' => $isBlocked,
                 'blocked_by_me' => $blockedByMe,
                 'other_last_read_message_id' => $otherLastReadMessageId,
@@ -198,18 +185,12 @@ class MessageController extends Controller
             return $error;
         }
 
-        $isConnected = Connection::query()
-            ->accepted()
-            ->where(function ($query) use ($currentUser, $otherUser): void {
-                $query->where('sender_id', $currentUser->id)->where('receiver_id', $otherUser->id)
-                    ->orWhere('sender_id', $otherUser->id)->where('receiver_id', $currentUser->id);
-            })
-            ->exists();
-
-        $canDirectMessage = $this->isProIndustryUser($currentUser) || $this->isProIndustryUser($otherUser);
-
-        if (! $isConnected && ! $canDirectMessage) {
-            return response()->json(['success' => false, 'message' => 'You must be connected to message this user.'], 403);
+        if (! $currentUser->canMessage($otherUser)) {
+            return response()->json([
+                'success' => false,
+                'code' => 'plan_required',
+                'message' => 'Connect with this member to message them, or upgrade to Premium or Industry Pro to message anyone directly.',
+            ], 403);
         }
 
         $validated = $request->validate([
@@ -557,16 +538,5 @@ class MessageController extends Controller
         }
 
         return null;
-    }
-
-    protected function isProIndustryUser($user): bool
-    {
-        if (! $user) {
-            return false;
-        }
-
-        return $user->tier === 'pro_industry'
-            || $user->industry()->exists()
-            || $user->hasActiveSubscription(PlanType::INDUSTRY);
     }
 }

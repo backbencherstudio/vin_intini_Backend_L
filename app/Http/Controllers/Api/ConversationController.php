@@ -2,11 +2,9 @@
 
 namespace App\Http\Controllers\Api;
 
-use App\Enums\PlanType;
 use App\Events\ConversationRead;
 use App\Events\ConversationUpdated;
 use App\Http\Controllers\Controller;
-use App\Models\Connection;
 use App\Models\Conversation;
 use App\Models\Message;
 use App\Models\User;
@@ -235,18 +233,14 @@ class ConversationController extends Controller
             ], 403);
         }
 
-        $connected = Connection::query()
-            ->accepted()
-            ->where(function ($q) use ($currentUser, $user): void {
-                $q->where('sender_id', $currentUser->id)->where('receiver_id', $user->id)
-                    ->orWhere('sender_id', $user->id)->where('receiver_id', $currentUser->id);
-            })
-            ->exists();
-
-        $canDirectMessage = $this->isProIndustryUser($currentUser) || $this->isProIndustryUser($user);
-
-        if (! $connected && ! $canDirectMessage) {
-            return response()->json(['success' => false, 'message' => 'You must be connected to start a conversation.'], 403);
+        // Basic members can start a conversation with their connections only; direct messaging
+        // to anyone else needs a paid plan.
+        if (! $currentUser->canDirectMessage() && ! $currentUser->isConnectedWith($user)) {
+            return response()->json([
+                'success' => false,
+                'code' => 'plan_required',
+                'message' => 'Connect with this member to message them, or upgrade to Premium or Industry Pro to message anyone directly.',
+            ], 403);
         }
 
         $conversation = Conversation::betweenUsers($currentUser->id, $user->id);
@@ -387,13 +381,6 @@ class ConversationController extends Controller
             ->values();
 
         return User::verifiedBadgeUserIds($userIds);
-    }
-
-    protected function isProIndustryUser(User $user): bool
-    {
-        return $user->tier === 'pro_industry'
-            || $user->industry()->exists()
-            || $user->hasActiveSubscription(PlanType::INDUSTRY);
     }
 
     /**

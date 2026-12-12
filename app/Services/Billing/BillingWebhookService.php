@@ -7,6 +7,7 @@ use App\Models\Subscription;
 use App\Models\Transaction;
 use App\Notifications\SubscriptionUpdateNotification as Update;
 use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\Log;
 use Stripe\Exception\ApiErrorException;
 use Stripe\PaymentIntent;
 use Stripe\StripeObject;
@@ -224,8 +225,56 @@ class BillingWebhookService
         ]);
 
         if ($transaction->subscription_id !== null) {
+            if ($refundStatus === 'refunded') {
+                $this->endAccessForFullRefund($transaction);
+            }
+
             $this->notifier->refunded($transaction);
         }
+    }
+
+    /**
+     * A full refund of the payment for the current period ends the paid plan now: the member goes
+     * back to Basic (the account itself stays) and is not charged again. A partial refund, or a refund
+     * of an older period, leaves the plan running.
+     */
+    private function endAccessForFullRefund(Transaction $transaction): void
+    {
+        $subscription = $transaction->subscription;
+
+        if (! $subscription instanceof Subscription
+            || $subscription->platform !== 'stripe'
+            || ! in_array($subscription->status, ['active', 'trialing', 'past_due', 'unpaid'], true)) {
+            return;
+        }
+
+        $coversCurrentPeriod = $transaction->period_end !== null
+            ? $transaction->period_end->isFuture()
+            : ! $subscription->transactions()
+                ->where('id', '>', $transaction->id)
+                ->whereIn('status', ['succeeded', 'partially_refunded'])
+                ->exists();
+
+        if (! $coversCurrentPeriod) {
+            return;
+        }
+
+        if ($subscription->provider_subscription_id) {
+            try {
+                $this->stripe->cancelSubscriptionNow($subscription->provider_subscription_id);
+            } catch (ApiErrorException $e) {
+                // Already canceled in Stripe, most likely; access still ends here.
+                Log::warning('Could not cancel a refunded Stripe subscription.', ['subscription_id' => $subscription->id, 'error' => $e->getMessage()]);
+            }
+        }
+
+        // Marked canceled before Stripe's subscription.deleted arrives, so that one sends no second notice.
+        $subscription->update([
+            'status' => 'canceled',
+            'cancel_at_period_end' => false,
+            'canceled_at' => now(),
+            'ends_at' => now(),
+        ]);
     }
 
     /**
@@ -353,8 +402,12 @@ class BillingWebhookService
             ->whereIn('status', ['succeeded', 'partially_refunded', 'refunded'])
             ->exists();
 
-        if ($isRenewal && ! $alreadyPaid && in_array($subscription->status, ['active', 'trialing'], true)) {
-            $subscription->update(['status' => 'past_due']);
+        // customer.subscription.updated may have marked it past_due already: Stripe sends the two in any order.
+        if ($isRenewal && ! $alreadyPaid && in_array($subscription->status, ['active', 'trialing', 'past_due'], true)) {
+            if ($subscription->status !== 'past_due') {
+                $subscription->update(['status' => 'past_due']);
+            }
+
             $this->notifier->paymentFailed($subscription, (string) $invoice->id);
         }
     }

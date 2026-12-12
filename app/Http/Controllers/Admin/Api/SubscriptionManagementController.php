@@ -2,8 +2,11 @@
 
 namespace App\Http\Controllers\Admin\Api;
 
+use App\Enums\PlanType;
 use App\Http\Controllers\Controller;
+use App\Models\Plan;
 use App\Models\Subscription;
+use App\Models\User;
 use App\Notifications\SubscriptionUpdateNotification;
 use App\Services\Billing\RevenueCatException;
 use App\Services\Billing\RevenueCatService;
@@ -11,8 +14,10 @@ use App\Services\Billing\StripeService;
 use App\Services\Billing\SubscriptionNotifier;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
+use Illuminate\Validation\Rule;
 use Stripe\Exception\ApiErrorException;
 
 class SubscriptionManagementController extends Controller
@@ -40,7 +45,7 @@ class SubscriptionManagementController extends Controller
             'per_page' => ['sometimes', 'nullable', 'integer', 'min:1', 'max:100'],
         ]);
 
-        $query = Subscription::with(['user', 'plan'])->latest();
+        $query = Subscription::with(['user', 'plan', 'grantedBy'])->latest();
 
         // "Active" and "Canceling" are what the admin sees: both are active in Stripe, but a
         // canceling one will not renew.
@@ -48,6 +53,7 @@ class SubscriptionManagementController extends Controller
             null, '' => null,
             'active' => $query->where('status', 'active')->where('cancel_at_period_end', false),
             'canceling' => $query->where('status', 'active')->where('cancel_at_period_end', true),
+            'complimentary' => $query->where('platform', Subscription::PLATFORM_COMPLIMENTARY)->whereIn('status', self::PAYING_STATUSES),
             default => $query->where('status', $validated['status']),
         };
 
@@ -87,6 +93,7 @@ class SubscriptionManagementController extends Controller
                     'image' => $subscription->user?->profile_image_url,
                 ],
                 'platform' => match (true) {
+                    $subscription->isComplimentary() => 'complimentary',
                     $subscription->platform !== 'revenuecat' => 'stripe',
                     in_array(strtoupper((string) $subscription->store), ['APP_STORE', 'MAC_APP_STORE'], true) => 'app_store',
                     strtoupper((string) $subscription->store) === 'PLAY_STORE' => 'play_store',
@@ -94,9 +101,14 @@ class SubscriptionManagementController extends Controller
                 },
                 'plan' => $subscription->plan ? [
                     'name' => $subscription->plan->name,
-                    'amount' => $subscription->plan->billing_rate,
+                    'amount' => $subscription->isComplimentary() ? '0.00' : $subscription->plan->billing_rate,
                     'billing_cycle' => $subscription->plan->billing_cycle,
                 ] : null,
+                'is_complimentary' => $subscription->isComplimentary(),
+                'granted_by' => $subscription->grantedBy ? trim($subscription->grantedBy->first_name.' '.$subscription->grantedBy->last_name) : null,
+                'grant_note' => $subscription->grant_note,
+                // A failed renewal still being retried: access lasts until then.
+                'access_until' => $subscription->graceEndsAt()?->toIso8601String(),
                 'status' => $subscription->status,
                 'billing_cycle' => $subscription->plan?->billing_cycle,
                 'next_billing_date' => $subscription->current_period_end?->toIso8601String(),
@@ -127,9 +139,12 @@ class SubscriptionManagementController extends Controller
     {
         $monthStart = now()->startOfMonth();
 
-        $live = Subscription::query()
+        $liveAll = Subscription::query()
             ->whereIn('subscriptions.status', self::PAYING_STATUSES)
             ->where(fn ($query) => $query->whereNull('subscriptions.ends_at')->orWhere('subscriptions.ends_at', '>', now()));
+
+        // Complimentary plans bring no revenue: counted on their own, never as subscribers or MRR.
+        $live = (clone $liveAll)->where('subscriptions.platform', '!=', Subscription::PLATFORM_COMPLIMENTARY);
 
         // Monthly recurring revenue: what live subscriptions bill, with yearly plans spread over 12 months.
         // Scheduled cancellations no longer recur, so they are left out.
@@ -144,9 +159,12 @@ class SubscriptionManagementController extends Controller
                 'active' => (clone $live)->count(),
                 'canceling' => (clone $live)->where('cancel_at_period_end', true)->count(),
                 'past_due' => Subscription::where('status', 'past_due')->count(),
+                'complimentary' => (clone $liveAll)->where('subscriptions.platform', Subscription::PLATFORM_COMPLIMENTARY)->count(),
                 'new_this_month' => Subscription::whereIn('status', [...self::PAYING_STATUSES, 'past_due', 'canceled', 'expired'])
+                    ->where('platform', '!=', Subscription::PLATFORM_COMPLIMENTARY)
                     ->where('created_at', '>=', $monthStart)->count(),
                 'ended_this_month' => Subscription::whereIn('status', ['canceled', 'expired'])
+                    ->where('platform', '!=', Subscription::PLATFORM_COMPLIMENTARY)
                     ->whereBetween('ends_at', [$monthStart, now()])->count(),
                 'mrr' => round((float) $monthlyRecurringRevenue, 2),
                 'currency' => 'USD',
@@ -161,6 +179,18 @@ class SubscriptionManagementController extends Controller
                 'success' => false,
                 'message' => 'This subscription has already ended.',
             ], 422);
+        }
+
+        // Switching a complimentary plan off: nothing is billed, so it simply ends now.
+        if ($subscription->isComplimentary()) {
+            $subscription->update(['status' => 'canceled', 'cancel_at_period_end' => false, 'canceled_at' => now(), 'ends_at' => now()]);
+            $this->notifier->ended($subscription, SubscriptionUpdateNotification::ENDED_BY_ADMIN);
+
+            return response()->json([
+                'success' => true,
+                'message' => 'Complimentary plan switched off. The member is back on Basic.',
+                'data' => $subscription->fresh(),
+            ], 200);
         }
 
         if ($subscription->platform === 'stripe') {
@@ -297,6 +327,81 @@ class SubscriptionManagementController extends Controller
             'message' => 'Subscription resumed. It will renew as usual.',
             'data' => $subscription->fresh(),
         ], 200);
+    }
+
+    /**
+     * Give a member a plan without payment, for example a guest professor or a reward. It unlocks
+     * everything the plan does, until the date set or until an admin switches it off (cancel above).
+     */
+    public function grantComplimentary(Request $request, User $user): JsonResponse
+    {
+        $validated = $request->validate([
+            'plan_type' => ['required', Rule::in([PlanType::PREMIUM->value, PlanType::INDUSTRY->value])],
+            'ends_at' => ['nullable', 'date', 'after:today', 'before:+5 years'],
+            'note' => ['nullable', 'string', 'max:500'],
+        ]);
+
+        if ($user->trashed() || $user->is_suspended || $user->hasRole('admin')) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Only an active member account can be given a plan.',
+            ], 422);
+        }
+
+        $current = $user->subscriptions()->grantingAccess()->with('plan')->latest('id')->first();
+
+        if ($current instanceof Subscription) {
+            return response()->json([
+                'success' => false,
+                'message' => $current->isComplimentary()
+                    ? 'This member already has a complimentary '.preg_replace('/\s+(monthly|yearly)$/i', '', (string) $current->plan?->name).' plan. Switch it off first to give a different one.'
+                    : 'This member already pays for '.($current->plan?->name ?? 'a plan').'. A complimentary plan can only be given to a Basic member.',
+            ], 422);
+        }
+
+        // Monthly and yearly plans of a type unlock the same features; the monthly one names it best.
+        $plan = Plan::query()
+            ->where('plan_type', $validated['plan_type'])
+            ->orderByRaw("CASE WHEN status = 'active' THEN 0 ELSE 1 END")
+            ->orderByRaw("CASE WHEN billing_cycle = 'monthly' THEN 0 ELSE 1 END")
+            ->orderBy('sort_order')
+            ->first();
+
+        if (! $plan instanceof Plan) {
+            return response()->json(['success' => false, 'message' => 'There is no plan of this type to give.'], 422);
+        }
+
+        // The date is the last day of access as the admin sees it: the end of that day in their time zone.
+        $zone = $request->header('X-Timezone');
+        $zone = is_string($zone) && in_array($zone, \DateTimeZone::listIdentifiers(), true) ? $zone : config('billing.display_timezone');
+        $endsAt = isset($validated['ends_at'])
+            ? Carbon::parse($validated['ends_at'], $zone)->endOfDay()->utc()
+            : null;
+
+        $subscription = Subscription::create([
+            'user_id' => $user->id,
+            'plan_id' => $plan->id,
+            'platform' => Subscription::PLATFORM_COMPLIMENTARY,
+            'status' => 'active',
+            'current_period_start' => now(),
+            'current_period_end' => $endsAt,
+            'cancel_at_period_end' => false,
+            'granted_by' => $request->user()->id,
+            'grant_note' => $validated['note'] ?? null,
+        ]);
+
+        $this->notifier->complimentaryGranted($subscription->load('plan', 'user'));
+
+        return response()->json([
+            'success' => true,
+            'message' => sprintf(
+                '%s now has %s%s, free of charge.',
+                trim($user->first_name.' '.$user->last_name) ?: $user->email,
+                $validated['plan_type'] === PlanType::INDUSTRY->value ? 'Industry Pro' : 'Premium',
+                $endsAt ? ' until '.$endsAt->copy()->setTimezone($zone)->format('j M Y') : '',
+            ),
+            'data' => $subscription->fresh(['plan']),
+        ], 201);
     }
 
     private function daysLeft(Subscription $subscription): ?int

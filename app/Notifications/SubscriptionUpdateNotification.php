@@ -35,6 +35,9 @@ class SubscriptionUpdateNotification extends Notification implements ShouldQueue
 
     public const REFUNDED = 'refunded';
 
+    /** An admin gave the member a plan without payment. */
+    public const COMPLIMENTARY_GRANTED = 'complimentary_granted';
+
     /** Who or what caused the change. */
     public const BY_MEMBER = 'member';
 
@@ -52,6 +55,9 @@ class SubscriptionUpdateNotification extends Notification implements ShouldQueue
     public const ENDED_PAYMENT_FAILED = 'payment_failed';
 
     public const ENDED_REFUNDED = 'refunded';
+
+    /** A complimentary plan reached the end date the admin set. */
+    public const ENDED_COMPLIMENTARY_OVER = 'complimentary_over';
 
     /**
      * @param  array{by?: string, reason?: string}  $context
@@ -91,6 +97,11 @@ class SubscriptionUpdateNotification extends Notification implements ShouldQueue
     public function content(): array
     {
         $plan = $this->subscription->plan?->name ?? 'Mind Unite';
+        $isComplimentary = $this->subscription->isComplimentary();
+        if ($isComplimentary) {
+            // A gift is the plan itself, not a billing cycle: "Premium", not "Premium Monthly".
+            $plan = (string) preg_replace('/\s+(monthly|yearly)$/i', '', $plan);
+        }
         $isStore = $this->subscription->platform === 'revenuecat';
         $storeName = strtoupper((string) $this->subscription->store) === 'PLAY_STORE' ? 'Google Play' : 'the App Store';
         $billingUrl = $this->frontendUrl('/mu/settings/billing-history');
@@ -201,7 +212,7 @@ class SubscriptionUpdateNotification extends Notification implements ShouldQueue
                 'subject' => "Action needed: we couldn't renew your {$plan} subscription",
                 'heading' => "We couldn't process your payment",
                 'paragraphs' => [
-                    "We tried to charge you for your {$plan} renewal, but the payment didn't go through. Your benefits stay on for now while we try again.",
+                    "We tried to charge you for your {$plan} renewal, but the payment didn't go through. Your benefits stay on until {$this->date($this->subscription->graceEndsAt() ?? now()->addDays(Subscription::paymentGraceDays()))} while we try again.",
                     $isStore
                         ? "Please check the payment method in your {$storeName} account so the next attempt succeeds."
                         : 'We will retry automatically over the next few days. Please make sure your card has enough funds and has not expired, or contact your bank if it keeps being declined.',
@@ -215,14 +226,31 @@ class SubscriptionUpdateNotification extends Notification implements ShouldQueue
                 'tone' => 'danger',
                 'buttonLabel' => $isStore ? null : 'Go to billing',
                 'buttonUrl' => $isStore ? null : $billingUrl,
-                'note' => 'If every retry fails, the subscription ends and premium features are turned off. Your profile and content are not affected.',
+                'note' => 'If the payment is still not through by then, premium features pause until it is. Your profile and content are not affected.',
+            ],
+            self::COMPLIMENTARY_GRANTED => [
+                ...$base,
+                'subject' => "You've been given {$plan} on Mind Unite",
+                'heading' => "Enjoy {$plan}, on us",
+                'paragraphs' => [
+                    "Good news: the Mind Unite team has upgraded your account to {$plan} at no charge. All of its features are now unlocked for you.",
+                ],
+                'rows' => [
+                    'Plan' => $plan,
+                    'Price' => 'Free (complimentary)',
+                    'Access until' => $this->date($this->subscription->current_period_end) ?? 'Until our team turns it off',
+                ],
+                'badge' => 'Complimentary',
+                'buttonLabel' => 'View my plan',
+                'buttonUrl' => $billingUrl,
+                'note' => 'No payment details are needed and you will not be charged for this. When it ends, your account simply returns to the free Basic plan, with your profile and content unchanged.',
             ],
             self::ENDED => [
                 ...$base,
-                'subject' => "Your {$plan} subscription has ended",
-                'heading' => 'Your subscription has ended',
+                'subject' => $isComplimentary ? "Your complimentary {$plan} access has ended" : "Your {$plan} subscription has ended",
+                'heading' => $isComplimentary ? "Your complimentary {$plan} has ended" : 'Your subscription has ended',
                 'paragraphs' => [
-                    match ($this->context['reason'] ?? null) {
+                    $isComplimentary ? "The complimentary {$plan} access the Mind Unite team gave you has ended, and your account is back on the free Basic plan. You were not charged for it." : match ($this->context['reason'] ?? null) {
                         self::ENDED_BY_ADMIN => "Our team has ended your {$plan} subscription, effective immediately. You won't be charged again.",
                         self::ENDED_PAYMENT_FAILED => "We couldn't collect payment for your {$plan} subscription after several attempts, so it has ended. You won't be charged again.",
                         self::ENDED_REFUNDED => "Your payment for {$plan} was refunded, so the subscription has ended.",
@@ -244,9 +272,12 @@ class SubscriptionUpdateNotification extends Notification implements ShouldQueue
                 ...$base,
                 'subject' => 'Your refund is on its way',
                 'heading' => 'Your refund is on its way',
-                'paragraphs' => [
+                'paragraphs' => array_values(array_filter([
                     "We've refunded {$this->money($this->transaction?->refunded_amount)} for your {$plan} payment.",
-                ],
+                    $this->transaction?->status === 'refunded' && $this->subscription->status === 'canceled'
+                        ? "As the payment was refunded in full, your {$plan} plan has ended and your account is back on the free Basic plan. You won't be charged again, and you can subscribe again at any time."
+                        : null,
+                ])),
                 'rows' => array_filter([
                     'Amount refunded' => $this->money($this->transaction?->refunded_amount),
                     'Original payment' => $this->money($this->transaction?->amount),
@@ -311,7 +342,7 @@ class SubscriptionUpdateNotification extends Notification implements ShouldQueue
 
     private function date(?Carbon $date): ?string
     {
-        return $date?->format('M j, Y');
+        return $date?->copy()->setTimezone(config('billing.display_timezone', 'America/New_York'))->format('M j, Y');
     }
 
     private function frontendUrl(string $path): string

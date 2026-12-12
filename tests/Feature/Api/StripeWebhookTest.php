@@ -593,6 +593,8 @@ class StripeWebhookTest extends TestCase
         $this->mock(StripeService::class, function (MockInterface $mock) use ($event): void {
             $mock->shouldReceive('periodDatesFromSubscription')->passthru();
             $mock->shouldReceive('constructEvent')->once()->andReturn($event);
+            // A full refund of the current payment ends the plan: Stripe must not bill again.
+            $mock->shouldReceive('cancelSubscriptionNow')->once()->with('sub_1');
         });
 
         $this->postWebhook([])->assertOk();
@@ -602,6 +604,8 @@ class StripeWebhookTest extends TestCase
             'status' => 'refunded',
             'refunded_amount' => 5.00,
         ]);
+        $this->assertSame('canceled', $subscription->fresh()->status);
+        $this->assertFalse($this->user->fresh()->hasActiveSubscription());
     }
 
     public function test_invoice_paid_creates_renewal_transaction(): void

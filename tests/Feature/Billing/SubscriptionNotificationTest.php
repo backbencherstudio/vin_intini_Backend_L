@@ -72,11 +72,14 @@ class SubscriptionNotificationTest extends TestCase
         ], $attributes));
     }
 
-    private function stripeEvent(string $type, array $object): void
+    private function stripeEvent(string $type, array $object, ?callable $expect = null): void
     {
         $event = Event::constructFrom(['id' => 'evt_'.uniqid(), 'type' => $type, 'data' => ['object' => $object]]);
 
-        $this->mock(StripeService::class, function (MockInterface $mock) use ($event): void {
+        $this->mock(StripeService::class, function (MockInterface $mock) use ($event, $expect): void {
+            if ($expect !== null) {
+                $expect($mock);
+            }
             $mock->shouldReceive('constructEvent')->andReturn($event);
             $mock->shouldReceive('periodDatesFromSubscription')->passthru();
             $mock->shouldReceive('retrievePaymentIntent')->andReturnUsing(fn (string $id): PaymentIntent => PaymentIntent::constructFrom([
@@ -216,10 +219,53 @@ class SubscriptionNotificationTest extends TestCase
             'subscription_id' => $subscription->id, 'amount' => 9.99, 'currency' => 'usd', 'status' => 'succeeded', 'paid_at' => now(),
         ]);
 
-        $this->stripeEvent('charge.refunded', ['payment_intent' => 'pi_paid', 'amount' => 999, 'amount_refunded' => 999, 'currency' => 'usd']);
+        $this->stripeEvent(
+            'charge.refunded',
+            ['payment_intent' => 'pi_paid', 'amount' => 999, 'amount_refunded' => 999, 'currency' => 'usd'],
+            fn (MockInterface $mock) => $mock->shouldReceive('cancelSubscriptionNow')->once()->with('sub_1'),
+        );
 
-        $this->assertMemberGot(SubscriptionUpdateNotification::REFUNDED);
+        // A full refund ends the paid plan now; the account stays, on Basic.
+        $this->assertSame('canceled', $subscription->fresh()->status);
+        $this->assertFalse($this->member->fresh()->hasActiveSubscription());
+        $this->assertMemberGot(SubscriptionUpdateNotification::REFUNDED, fn (SubscriptionUpdateNotification $n): bool => str_contains(implode(' ', $n->content()['paragraphs']), 'back on the free Basic plan'));
         $this->assertAdminsGot('payment_refunded');
+    }
+
+    public function test_a_partial_refund_keeps_the_plan(): void
+    {
+        $subscription = $this->subscription();
+        Transaction::create([
+            'provider_transaction_id' => 'pi_paid', 'user_id' => $this->member->id, 'plan_id' => $this->plan->id,
+            'subscription_id' => $subscription->id, 'amount' => 9.99, 'currency' => 'usd', 'status' => 'succeeded', 'paid_at' => now(),
+        ]);
+
+        $this->stripeEvent(
+            'charge.refunded',
+            ['payment_intent' => 'pi_paid', 'amount' => 999, 'amount_refunded' => 300, 'currency' => 'usd'],
+            fn (MockInterface $mock) => $mock->shouldNotReceive('cancelSubscriptionNow'),
+        );
+
+        $this->assertSame('active', $subscription->fresh()->status);
+        $this->assertTrue($this->member->fresh()->hasActiveSubscription());
+    }
+
+    public function test_refunding_an_older_period_keeps_the_current_one(): void
+    {
+        $subscription = $this->subscription();
+        Transaction::create([
+            'provider_transaction_id' => 'pi_old', 'user_id' => $this->member->id, 'plan_id' => $this->plan->id,
+            'subscription_id' => $subscription->id, 'amount' => 9.99, 'currency' => 'usd', 'status' => 'succeeded',
+            'paid_at' => now()->subMonth(), 'period_start' => now()->subMonth(), 'period_end' => now()->subDay(),
+        ]);
+
+        $this->stripeEvent(
+            'charge.refunded',
+            ['payment_intent' => 'pi_old', 'amount' => 999, 'amount_refunded' => 999, 'currency' => 'usd'],
+            fn (MockInterface $mock) => $mock->shouldNotReceive('cancelSubscriptionNow'),
+        );
+
+        $this->assertSame('active', $subscription->fresh()->status);
     }
 
     public function test_recording_an_old_invoice_after_the_fact_notifies_no_one(): void

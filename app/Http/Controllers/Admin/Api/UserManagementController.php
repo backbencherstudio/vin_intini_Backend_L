@@ -270,7 +270,9 @@ class UserManagementController extends Controller
 
         $activeSub = $user->activeSubscription() ?? $user->subscriptions->sortByDesc('id')->first();
         $subData = $activeSub ? [
-            'is_subscribed' => $activeSub->isActive(),
+            'is_subscribed' => $activeSub->grantsAccess(),
+            'is_complimentary' => $activeSub->isComplimentary(),
+            'grant_note' => $activeSub->grant_note,
             'id' => $activeSub->id,
             'plan_id' => $activeSub->plan_id,
             'plan_name' => $activeSub->plan?->name,
@@ -1186,11 +1188,13 @@ class UserManagementController extends Controller
             'id' => $activeSub->plan->id,
             'name' => $activeSub->plan->name,
             'plan_type' => $activeSub->plan->plan_type instanceof PlanType ? $activeSub->plan->plan_type->value : $activeSub->plan->plan_type,
-            'billing_rate' => $activeSub->plan->billing_rate,
+            'billing_rate' => $activeSub->isComplimentary() ? '0.00' : $activeSub->plan->billing_rate,
             'billing_cycle' => $activeSub->plan->billing_cycle,
             'status' => $activeSub->status,
             'current_period_end' => $activeSub->current_period_end?->toIso8601String(),
             'cancel_at_period_end' => (bool) $activeSub->cancel_at_period_end,
+            'subscription_id' => $activeSub->id,
+            'is_complimentary' => $activeSub->isComplimentary(),
         ] : null;
 
         $companyData = $user->industry ? [
@@ -1247,8 +1251,7 @@ class UserManagementController extends Controller
      */
     private function liveSubscriptions(Collection $subscriptions): Collection
     {
-        return $subscriptions->filter(fn (Subscription $sub): bool => in_array($sub->status, ['active', 'trialing'], true)
-            && ($sub->current_period_end === null || $sub->current_period_end->isFuture()));
+        return $subscriptions->filter(fn (Subscription $sub): bool => $sub->grantsAccess());
     }
 
     /**

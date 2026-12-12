@@ -363,7 +363,8 @@ class TransactionController extends Controller
 
         $subTxnCount = Transaction::whereNull('ad_campaign_id')->whereIn('status', Transaction::SUCCESSFUL_STATUSES)->count();
         $boostTxnCount = Transaction::whereNotNull('ad_campaign_id')->whereIn('status', Transaction::SUCCESSFUL_STATUSES)->count();
-        $activeSubscribers = Subscription::whereIn('status', ['active', 'trialing'])->count();
+        $activeSubscribers = Subscription::whereIn('status', ['active', 'trialing'])
+            ->where('platform', '!=', Subscription::PLATFORM_COMPLIMENTARY)->count();
         $activeCampaigns = AdCampaign::where('status', 'active')->count();
 
         $makeCard = function (

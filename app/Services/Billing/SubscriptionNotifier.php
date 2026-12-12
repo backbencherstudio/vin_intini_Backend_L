@@ -128,6 +128,7 @@ class SubscriptionNotifier
                 $why = match ($reason) {
                     Update::ENDED_PAYMENT_FAILED => 'payment could not be collected',
                     Update::ENDED_REFUNDED => 'payment was refunded',
+                    Update::ENDED_COMPLIMENTARY_OVER => 'the complimentary period is over',
                     default => 'it was not renewed',
                 };
 
@@ -140,6 +141,14 @@ class SubscriptionNotifier
                 );
             }
         });
+    }
+
+    /**
+     * An admin gave the member a plan without payment. The admins already know: no bell.
+     */
+    public function complimentaryGranted(Subscription $subscription): void
+    {
+        $this->send("gift:{$subscription->id}", fn () => $this->toMember($subscription, new Update(Update::COMPLIMENTARY_GRANTED, $subscription)));
     }
 
     public function refunded(Transaction $payment): void
@@ -157,7 +166,8 @@ class SubscriptionNotifier
             $this->toAdmins(
                 'payment_refunded',
                 'Payment refunded',
-                '$'.number_format((float) $payment->refunded_amount, 2)." refunded to {$this->who($subscription)} for {$this->plan($subscription)}.",
+                '$'.number_format((float) $payment->refunded_amount, 2)." refunded to {$this->who($subscription)} for {$this->plan($subscription)}."
+                    .($subscription->status === 'canceled' && $payment->status === 'refunded' ? ' The plan has ended; the member is back on Basic.' : ''),
                 '/dashboard/transactions',
                 $subscription,
                 ['transaction_id' => $payment->id],

@@ -421,9 +421,11 @@ class Phase2PaymentLifecycleTest extends TestCase
         $this->assertFalse($sub->isActive());
         $this->assertFalse($user->hasActiveSubscription(PlanType::PREMIUM));
 
-        // With 3-day grace period -> active
-        $this->assertTrue($sub->isActive(3));
-        $this->assertTrue($user->hasActiveSubscription(PlanType::PREMIUM, 3));
+        // A failed renewal (past_due) keeps access for the 3-day grace period, whatever the period says.
+        $sub->update(['status' => 'past_due']);
+        $this->assertTrue($sub->fresh()->grantsAccess());
+        $this->assertTrue($user->hasActiveSubscription(PlanType::PREMIUM));
+        $sub->update(['status' => 'active']);
 
         // 3. Status is active, but ends_at is in past -> inactive
         $sub->update([

@@ -59,6 +59,21 @@ class ReconcileSubscriptions extends Command
 
         $expiredOrphans = $orphans->update(['status' => 'expired', 'ends_at' => DB::raw('current_period_end')]);
 
+        // A complimentary plan an admin gave until a date: close it once the date passes and tell the member.
+        $expiredGifts = 0;
+        Subscription::query()
+            ->where('platform', Subscription::PLATFORM_COMPLIMENTARY)
+            ->whereIn('status', ['active', 'trialing'])
+            ->whereNotNull('current_period_end')
+            ->where('current_period_end', '<', now())
+            ->with(['plan', 'user'])
+            ->lazyById(100)
+            ->each(function (Subscription $gift) use ($notifier, &$expiredGifts): void {
+                $gift->update(['status' => 'expired', 'ends_at' => $gift->current_period_end]);
+                $notifier->ended($gift, Update::ENDED_COMPLIMENTARY_OVER);
+                $expiredGifts++;
+            });
+
         $updated = 0;
         $failed = 0;
 
@@ -103,7 +118,7 @@ class ReconcileSubscriptions extends Command
             }
         });
 
-        $this->info("Reconciled {$updated} subscription(s), expired {$expiredOrphans} without a Stripe subscription; {$failed} failed and will be retried next run.");
+        $this->info("Reconciled {$updated} subscription(s), expired {$expiredOrphans} without a Stripe subscription and {$expiredGifts} complimentary plan(s); {$failed} failed and will be retried next run.");
 
         if ($this->option('invoices')) {
             $failed += $this->recordMissedInvoices($stripe, $billing, max((int) $this->option('days'), 1));

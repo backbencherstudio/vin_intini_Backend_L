@@ -403,8 +403,9 @@ class PublicationController extends Controller
 
         $query = Publication::query()->with(['creator', 'industry', 'activeCampaign'])->latest('id');
 
-        // If user belongs to an Industry, load industry publications
-        if ($user->industry && $user->hasActiveSubscription(PlanType::INDUSTRY)) {
+        // If user belongs to an Industry, load industry publications. Also after the plan ends:
+        // the owner can then still see and delete them, just not edit them.
+        if ($user->industry) {
             // Their own personal publications too, such as one an admin handed over to them.
             $industryId = $user->industry->id;
             $query->where(fn ($owned) => $owned
@@ -504,6 +505,10 @@ class PublicationController extends Controller
             ], 403);
         }
 
+        if (($planError = $this->planEndedResponse($user)) instanceof JsonResponse) {
+            return $planError;
+        }
+
         $validated = $request->validated();
 
         // Handle replacement of attachment file
@@ -582,6 +587,12 @@ class PublicationController extends Controller
             ], 403);
         }
 
+        // Taking a publication down is always allowed; putting it (back) live needs a plan.
+        if (in_array($request->input('status'), Publication::LIVE_STATUSES, true)
+            && ($planError = $this->planEndedResponse($user)) instanceof JsonResponse) {
+            return $planError;
+        }
+
         $publication->status = $request->input('status');
         $publication->save();
 
@@ -650,6 +661,23 @@ class PublicationController extends Controller
      * 2. Creator can perform action if matching.
      * 3. For company publications, member of the industry can perform action.
      */
+    /**
+     * After a Premium or Industry Pro plan ends, existing publications stay on the site and can be
+     * deleted (or taken down), but not edited or re-published until the member subscribes again.
+     */
+    private function planEndedResponse(User $user): ?JsonResponse
+    {
+        if ($user->hasRole('admin') || $user->hasRole('super-admin') || $user->hasActiveSubscription()) {
+            return null;
+        }
+
+        return response()->json([
+            'success' => false,
+            'code' => 'plan_required',
+            'message' => 'Your plan has ended. Your publications stay on Mind Unite, and you can still delete them, but editing or re-publishing them needs a Premium or Industry Pro plan.',
+        ], 403);
+    }
+
     private function authorizePublicationAction(User $user, Publication $publication): bool
     {
         if (method_exists($user, 'hasRole') && ($user->hasRole('admin') || $user->hasRole('super-admin'))) {
@@ -702,8 +730,11 @@ class PublicationController extends Controller
         $endOfLastMonth = $startOfLastMonth->copy()->endOfMonth();
 
         $publicationScope = Publication::query();
-        if ($user->industry && $user->hasActiveSubscription(PlanType::INDUSTRY)) {
-            $publicationScope->where('industry_id', $user->industry->id);
+        if ($user->industry) {
+            $industryId = $user->industry->id;
+            $publicationScope->where(fn ($owned) => $owned
+                ->where('industry_id', $industryId)
+                ->orWhere(fn ($personal) => $personal->where('creator_id', $user->id)->whereNull('industry_id')));
         } else {
             $publicationScope->where('creator_id', $user->id)->whereNull('industry_id');
         }

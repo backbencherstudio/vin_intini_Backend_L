@@ -3,12 +3,17 @@
 namespace App\Models;
 
 use App\Enums\PlanFeature;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
+use Illuminate\Support\Carbon;
 
 class Subscription extends Model
 {
+    /** A plan an admin gave without payment; no store bills it. */
+    public const PLATFORM_COMPLIMENTARY = 'complimentary';
+
     protected $fillable = [
         'user_id',
         'plan_id',
@@ -24,6 +29,9 @@ class Subscription extends Model
         'canceled_at',
         'ends_at',
         'store',
+        'payment_failed_at',
+        'granted_by',
+        'grant_note',
     ];
 
     protected $casts = [
@@ -32,7 +40,105 @@ class Subscription extends Model
         'cancel_at_period_end' => 'boolean',
         'canceled_at' => 'datetime',
         'ends_at' => 'datetime',
+        'payment_failed_at' => 'datetime',
     ];
+
+    protected static function booted(): void
+    {
+        // Start the payment grace clock when a renewal first fails, stop it when the card is paid.
+        static::saving(function (Subscription $subscription): void {
+            if (! $subscription->isDirty('status')) {
+                return;
+            }
+
+            if ($subscription->status === 'past_due') {
+                $subscription->payment_failed_at ??= now();
+            } elseif (in_array($subscription->status, ['active', 'trialing'], true)) {
+                $subscription->payment_failed_at = null;
+            }
+        });
+
+        // Once the member pays for a plan, a complimentary plan from an admin is no longer needed.
+        static::saved(function (Subscription $subscription): void {
+            if ($subscription->isComplimentary()
+                || ! ($subscription->wasRecentlyCreated || $subscription->wasChanged('status'))
+                || ! in_array($subscription->status, ['active', 'trialing'], true)) {
+                return;
+            }
+
+            static::query()
+                ->where('user_id', $subscription->user_id)
+                ->where('platform', self::PLATFORM_COMPLIMENTARY)
+                ->grantingAccess()
+                ->get()
+                ->each(fn (Subscription $gift) => $gift->update([
+                    'status' => 'canceled',
+                    'canceled_at' => now(),
+                    'ends_at' => now(),
+                ]));
+        });
+    }
+
+    public static function paymentGraceDays(): int
+    {
+        return max(0, (int) config('billing.payment_grace_days', 3));
+    }
+
+    /**
+     * Subscriptions that unlock their plan right now: paid and current, or a renewal that failed
+     * less than the grace period ago (the card is still being retried). The plan being switched
+     * off for new buyers does not matter: existing members keep it.
+     */
+    public function scopeGrantingAccess(Builder $query): Builder
+    {
+        $now = now();
+
+        return $query
+            ->where(fn (Builder $q) => $q->whereNull('ends_at')->orWhere('ends_at', '>', $now))
+            ->where(function (Builder $q) use ($now): void {
+                $q->where(function (Builder $paid) use ($now): void {
+                    $paid->whereIn('status', ['active', 'trialing'])
+                        ->where(fn (Builder $p) => $p->whereNull('current_period_end')->orWhere('current_period_end', '>', $now));
+                })->orWhere(function (Builder $grace) use ($now): void {
+                    $grace->where('status', 'past_due')
+                        ->whereNotNull('payment_failed_at')
+                        ->where('payment_failed_at', '>', $now->copy()->subDays(self::paymentGraceDays()));
+                });
+            });
+    }
+
+    /** The same rule as scopeGrantingAccess, for a loaded model. */
+    public function grantsAccess(): bool
+    {
+        if ($this->ends_at !== null && $this->ends_at->isPast()) {
+            return false;
+        }
+
+        if ($this->status === 'past_due') {
+            return $this->payment_failed_at !== null
+                && $this->payment_failed_at->gt(now()->subDays(self::paymentGraceDays()));
+        }
+
+        return $this->isActive();
+    }
+
+    /** When access ends if the failed payment is not fixed, or null when nothing has failed. */
+    public function graceEndsAt(): ?Carbon
+    {
+        return $this->status === 'past_due' && $this->payment_failed_at !== null
+            ? $this->payment_failed_at->copy()->addDays(self::paymentGraceDays())
+            : null;
+    }
+
+    public function isComplimentary(): bool
+    {
+        return $this->platform === self::PLATFORM_COMPLIMENTARY;
+    }
+
+    public function grantedBy(): BelongsTo
+    {
+        return $this->belongsTo(User::class, 'granted_by');
+    }
 
     public function user(): BelongsTo
     {

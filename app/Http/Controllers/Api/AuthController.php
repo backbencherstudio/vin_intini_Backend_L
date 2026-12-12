@@ -240,11 +240,13 @@ class AuthController extends Controller
 
         $subscription = $user->activeSubscription()
             ?? $user->subscriptions()->with('plan')->latest()->first();
-        $isSubscribed = (bool) $subscription?->isActive();
+        $isSubscribed = (bool) $subscription?->grantsAccess();
 
         return response()->json([
             'success' => true,
             'is_onboarding' => (bool) $user->profile,
+            // Lets a member whose plan ended still find their publications to delete them.
+            'my_publications_count' => $user->publications()->whereNull('industry_id')->count(),
             'setup_checklist' => $this->setupChecklistService->resolveForUser($user),
             'user' => [
                 'id' => $user->id,
@@ -311,7 +313,10 @@ class AuthController extends Controller
                 'status' => $isSubscribed ? $subscription->status : null,
                 'features' => $isSubscribed ? ($subscription->plan?->features ?? []) : [],
                 'expires_at' => $isSubscribed ? $subscription->current_period_end?->toIso8601String() : null,
-                'will_renew' => $isSubscribed ? ! $subscription->cancel_at_period_end : null,
+                'will_renew' => $isSubscribed ? (! $subscription->cancel_at_period_end && ! $subscription->isComplimentary()) : null,
+                'is_complimentary' => $isSubscribed && $subscription->isComplimentary(),
+                // Set while a failed renewal is retried: access ends then unless the card is fixed.
+                'access_until' => $isSubscribed ? $subscription->graceEndsAt()?->toIso8601String() : null,
             ],
             'industry' => [
                 'can_create_company_page' => $user->canCreateCompanyPage(),
