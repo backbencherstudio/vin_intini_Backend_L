@@ -14,6 +14,7 @@ use App\Notifications\CampaignActivatedNotification;
 use App\Services\Advertising\BoostSettingService;
 use App\Services\Advertising\ProductBoostProjection;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
 use Stripe\Exception\ApiErrorException;
 
@@ -72,6 +73,7 @@ class ProductBoostPaymentService
                 'duration_days' => (string) $durationDays,
             ],
             'confirm' => true,
+            'description' => $this->paymentDescription($product, $package, $durationDays),
         ];
 
         if ($idempotencyKey !== null) {
@@ -596,6 +598,20 @@ class ProductBoostPaymentService
     /**
      * Safely reload relations without querying undefined product-only relations on publications.
      */
+    /**
+     * What the payment is for, as it reads in the Stripe dashboard,
+     * e.g. "Product boost: Starter Boost, 7 days (Acme Scanner)".
+     */
+    protected function paymentDescription(IndustryProduct|Publication $product, ?BoostPackage $package, int $durationDays): string
+    {
+        $kind = $product instanceof Publication ? 'Publication boost' : 'Product boost';
+        $name = $product instanceof Publication ? $product->title : $product->product_name;
+        $days = $durationDays.' '.Str::plural('day', $durationDays);
+        $plan = $package ? "{$package->name}, {$days}" : "Custom, {$days}";
+
+        return Str::limit(filled($name) ? "{$kind}: {$plan} ({$name})" : "{$kind}: {$plan}", 500);
+    }
+
     protected function reloadProduct(IndustryProduct|Publication $product): IndustryProduct|Publication
     {
         if ($product instanceof Publication) {

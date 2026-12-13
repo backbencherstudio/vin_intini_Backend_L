@@ -375,13 +375,14 @@ class StripeService
         array $metadata = [],
         bool $confirm = true,
         ?string $idempotencyKey = null,
+        ?string $description = null,
     ): PaymentIntent {
         $options = [];
         if ($idempotencyKey) {
             $options['idempotency_key'] = $idempotencyKey;
         }
 
-        return $this->client()->paymentIntents->create([
+        return $this->client()->paymentIntents->create(array_filter([
             'amount' => $amountInCents,
             'currency' => strtolower($currency),
             'customer' => $customerId,
@@ -392,8 +393,10 @@ class StripeService
                 'allow_redirects' => 'never',
             ],
             'metadata' => $metadata,
+            // Shown in the Stripe dashboard's payment list and on the receipt.
+            'description' => $description,
             'expand' => ['payment_method'],
-        ], $options);
+        ], fn ($value): bool => $value !== null), $options);
     }
 
     public function retrievePaymentIntent(string $paymentIntentId): PaymentIntent

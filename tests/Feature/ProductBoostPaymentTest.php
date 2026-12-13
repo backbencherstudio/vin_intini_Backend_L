@@ -11,6 +11,7 @@ use App\Models\IndustryProduct;
 use App\Models\IndustrySections;
 use App\Models\Otp;
 use App\Models\Plan;
+use App\Models\Publication;
 use App\Models\Subscription;
 use App\Models\Transaction;
 use App\Models\User;
@@ -285,7 +286,9 @@ test('advertiser can purchase boost with direct stripe elements card payment and
                 'cus_mock_adv',
                 'pm_card_visa',
                 Mockery::type('array'),
-                true
+                true,
+                null,
+                Mockery::pattern('/^Product boost: .+, \d+ days \(.+\)$/'),
             )
             ->andReturn(PaymentIntent::constructFrom([
                 'id' => 'pi_mock_boost_123',
@@ -486,7 +489,9 @@ test('advertiser can purchase custom duration slider boost plan with otp', funct
                 'cus_mock_slider',
                 'pm_custom_slider',
                 Mockery::type('array'),
-                true
+                true,
+                null,
+                Mockery::pattern('/^Product boost: Custom, 5 days/'),
             )
             ->andReturn(PaymentIntent::constructFrom([
                 'id' => 'pi_slider_5d',
@@ -1153,7 +1158,7 @@ test('boost-campaigns filters by ad_type and network_type', function (): void {
         'status' => AdCampaignStatus::ACTIVE,
     ]);
 
-    $neuroPublication = \App\Models\Publication::create([
+    $neuroPublication = Publication::create([
         'creator_id' => $this->user->id,
         'industry_id' => $this->industry->id,
         'network_type' => 'neuroscience',
@@ -1169,7 +1174,7 @@ test('boost-campaigns filters by ad_type and network_type', function (): void {
     ]);
 
     $publicationNeuroCampaign = AdCampaign::create([
-        'boostable_type' => \App\Models\Publication::class,
+        'boostable_type' => Publication::class,
         'boostable_id' => $neuroPublication->id,
         'user_id' => $this->user->id,
         'industry_id' => $this->industry->id,
