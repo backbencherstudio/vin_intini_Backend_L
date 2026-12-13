@@ -2,7 +2,6 @@
 
 namespace App\Http\Controllers\Api;
 
-use App\Enums\AdCampaignStatus;
 use App\Enums\OtpType;
 use App\Http\Controllers\Controller;
 use App\Http\Resources\AdCampaignResource;
@@ -16,7 +15,6 @@ use App\Services\Advertising\BoostSettingService;
 use App\Services\Billing\ProductBoostPaymentService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
-use Illuminate\Support\Facades\Mail;
 use Stripe\Exception\ApiErrorException;
 
 class PublicationBoostController extends Controller
@@ -59,7 +57,7 @@ class PublicationBoostController extends Controller
                     ? (int) ceil(now()->diffInSeconds($publication->boost_expires_at) / 86400)
                     : 0,
                 'boost_remaining_text' => $publication->boost_expires_at && $publication->boost_expires_at->isFuture()
-                    ? (int) ceil(now()->diffInSeconds($publication->boost_expires_at) / 86400) . ' days left'
+                    ? (int) ceil(now()->diffInSeconds($publication->boost_expires_at) / 86400).' days left'
                     : null,
             ],
         ], 200);
@@ -75,6 +73,10 @@ class PublicationBoostController extends Controller
 
         if (($authError = $this->authorizePublicationAction($user, $publication)) instanceof JsonResponse) {
             return $authError;
+        }
+
+        if (($planError = $this->ensureBoostPlan($user)) instanceof JsonResponse) {
+            return $planError;
         }
 
         $validated = $request->validate([
@@ -135,6 +137,10 @@ class PublicationBoostController extends Controller
             return $authError;
         }
 
+        if (($planError = $this->ensureBoostPlan($user)) instanceof JsonResponse) {
+            return $planError;
+        }
+
         $orderSummary = null;
         if (! empty($validated['boost_package_id']) || ! empty($validated['custom_days'])) {
             [$package, $durationDays, $amount] = $this->boostPaymentService->resolvePricingAndDuration($validated);
@@ -179,6 +185,10 @@ class PublicationBoostController extends Controller
             return $authError;
         }
 
+        if (($planError = $this->ensureBoostPlan($user)) instanceof JsonResponse) {
+            return $planError;
+        }
+
         // Verify OTP
         if (! $this->verifyOtp($user, (string) $validated['otp'])) {
             return $this->invalidOtpResponse($user);
@@ -220,7 +230,7 @@ class PublicationBoostController extends Controller
         } catch (ApiErrorException $e) {
             return response()->json([
                 'success' => false,
-                'message' => 'Payment processing failed: ' . $e->getMessage(),
+                'message' => 'Payment processing failed: '.$e->getMessage(),
             ], 422);
         }
     }
@@ -297,6 +307,23 @@ class PublicationBoostController extends Controller
                 }
             })
             ->firstOrFail();
+    }
+
+    /**
+     * Boosting a publication needs Premium or Industry Pro (client rule, Dec 2026): the publication
+     * stays live after the plan ends, but promoting it needs a plan. A boost already paid for runs its course.
+     */
+    private function ensureBoostPlan(User $user): ?JsonResponse
+    {
+        if ($user->hasRole('admin') || $user->hasRole('super-admin') || $user->hasActiveSubscription()) {
+            return null;
+        }
+
+        return response()->json([
+            'success' => false,
+            'code' => 'plan_required',
+            'message' => 'Boosting a publication needs an active Premium or Industry Pro plan.',
+        ], 403);
     }
 
     private function authorizePublicationAction(User $user, Publication $publication): ?JsonResponse

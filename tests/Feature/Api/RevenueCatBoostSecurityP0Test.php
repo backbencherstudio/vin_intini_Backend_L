@@ -2,12 +2,15 @@
 
 namespace Tests\Feature\Api;
 
+use App\Enums\PlanType;
 use App\Models\AdCampaign;
 use App\Models\BoostPackage;
 use App\Models\Industry;
 use App\Models\IndustryCategory;
 use App\Models\IndustryProduct;
 use App\Models\IndustrySections;
+use App\Models\Plan;
+use App\Models\Subscription;
 use App\Models\User;
 use App\Models\UserProfile;
 use Illuminate\Foundation\Testing\RefreshDatabase;
@@ -60,6 +63,18 @@ class RevenueCatBoostSecurityP0Test extends TestCase
             'slug' => 'attacker-labs',
             'industry' => 'biotechnology',
         ]);
+
+        // Boosting needs an active Industry Pro plan: both accounts have one, so these tests reach the receipt checks.
+        $industryPlan = Plan::create([
+            'name' => 'Industry Pro Monthly', 'plan_type' => PlanType::INDUSTRY->value, 'billing_rate' => 19.99,
+            'billing_cycle' => 'monthly', 'features' => ['product_advertisement'], 'status' => 'active',
+        ]);
+        foreach ([$this->user, $this->attacker] as $member) {
+            Subscription::create([
+                'user_id' => $member->id, 'plan_id' => $industryPlan->id, 'status' => 'active',
+                'current_period_start' => now()->subDay(), 'current_period_end' => now()->addMonth(),
+            ]);
+        }
 
         $section = IndustrySections::create([
             'name' => 'Therapeutics',

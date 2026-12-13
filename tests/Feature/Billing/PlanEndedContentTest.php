@@ -143,6 +143,35 @@ class PlanEndedContentTest extends TestCase
             ->assertForbidden();
     }
 
+    public function test_a_lapsed_owner_cannot_boost_a_product_or_a_publication(): void
+    {
+        $product = $this->product();
+        $publication = Publication::factory()->peerReviewed($this->owner)->create(['network_type' => 'psychology']);
+
+        foreach (['order-summary' => 'getJson', 'send-otp' => 'postJson', 'purchase' => 'postJson'] as $step => $method) {
+            $this->actingAs($this->owner, 'api')->{$method}("/api/industry/products/{$product->id}/boost/{$step}", ['otp' => '1234', 'payment_method' => 'pm_x'])
+                ->assertForbidden()->assertJsonPath('code', 'plan_required');
+            $this->actingAs($this->owner, 'api')->{$method}("/api/publications/{$publication->id}/boost/{$step}", ['otp' => '1234', 'payment_method' => 'pm_x'])
+                ->assertForbidden()->assertJsonPath('code', 'plan_required');
+        }
+    }
+
+    public function test_a_premium_member_can_still_boost_their_publication(): void
+    {
+        $premium = Plan::create([
+            'name' => 'Premium Monthly', 'plan_type' => PlanType::PREMIUM->value, 'billing_rate' => 4.99,
+            'billing_cycle' => 'monthly', 'features' => ['job_applications'], 'status' => 'active',
+        ]);
+        Subscription::create([
+            'user_id' => $this->viewer->id, 'plan_id' => $premium->id, 'platform' => 'stripe', 'status' => 'active',
+            'current_period_start' => now()->subDay(), 'current_period_end' => now()->addMonth(),
+        ]);
+        $publication = Publication::factory()->peerReviewed($this->viewer)->create(['network_type' => 'psychology']);
+
+        $this->actingAs($this->viewer, 'api')->getJson("/api/publications/{$publication->id}/boost/order-summary")
+            ->assertJsonMissingPath('code');
+    }
+
     private function member(): User
     {
         $user = User::factory()->create();

@@ -50,6 +50,18 @@ beforeEach(function (): void {
         'industry' => 'biotechnology',
     ]);
 
+    // Boosting needs an active Industry Pro plan.
+    Subscription::create([
+        'user_id' => $this->user->id,
+        'plan_id' => Plan::create([
+            'name' => 'Industry Pro Monthly', 'plan_type' => PlanType::INDUSTRY->value, 'billing_rate' => 19.99,
+            'billing_cycle' => 'monthly', 'features' => ['product_advertisement'], 'status' => 'active',
+        ])->id,
+        'status' => 'active',
+        'current_period_start' => now()->subDay(),
+        'current_period_end' => now()->addMonth(),
+    ]);
+
     $this->section = IndustrySections::create([
         'name' => 'Therapeutics',
         'industry_type' => 'biotechnology',

@@ -5,6 +5,7 @@ namespace App\Http\Controllers\Api;
 use App\Enums\AdCampaignStatus;
 use App\Enums\BoostTargetEntity;
 use App\Enums\OtpType;
+use App\Enums\PlanType;
 use App\Http\Controllers\Controller;
 use App\Http\Resources\AdCampaignResource;
 use App\Http\Resources\BoostPackageResource;
@@ -77,6 +78,10 @@ class ProductBoostController extends Controller
             return $rejectedError;
         }
 
+        if (($planError = $this->ensureBoostPlan($user)) instanceof JsonResponse) {
+            return $planError;
+        }
+
         $validated = $request->validate([
             'boost_package_id' => ['nullable', 'integer', 'exists:boost_packages,id'],
             'custom_days' => ['nullable', 'integer', 'min:1', 'max:365'],
@@ -147,6 +152,10 @@ class ProductBoostController extends Controller
             return $rejectedError;
         }
 
+        if (($planError = $this->ensureBoostPlan($user)) instanceof JsonResponse) {
+            return $planError;
+        }
+
         $orderSummary = null;
         if (! empty($validated['boost_package_id']) || ! empty($validated['custom_days'])) {
             try {
@@ -202,6 +211,10 @@ class ProductBoostController extends Controller
 
         if (($rejectedError = $this->ensureProductNotRejected($product)) instanceof JsonResponse) {
             return $rejectedError;
+        }
+
+        if (($planError = $this->ensureBoostPlan($user)) instanceof JsonResponse) {
+            return $planError;
         }
 
         try {
@@ -735,6 +748,23 @@ class ProductBoostController extends Controller
         return response()->json([
             'success' => false,
             'message' => 'You are not authorized to boost this product.',
+        ], 403);
+    }
+
+    /**
+     * Boosting a product is an Industry Pro feature (client rule, Dec 2026): the product stays live
+     * after the plan ends, but promoting it needs the plan. A boost already paid for runs its course.
+     */
+    private function ensureBoostPlan(User $user): ?JsonResponse
+    {
+        if ($user->hasRole('admin') || $user->hasRole('super-admin') || $user->hasActiveSubscription(PlanType::INDUSTRY)) {
+            return null;
+        }
+
+        return response()->json([
+            'success' => false,
+            'code' => 'plan_required',
+            'message' => 'Boosting a product needs an active Industry Pro plan.',
         ], 403);
     }
 
