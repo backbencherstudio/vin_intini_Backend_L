@@ -273,4 +273,18 @@ class IntegrationSettingTest extends TestCase
         $this->assertEquals('mindunite_reverb_key', config('reverb.apps.apps.0.key'));
         $this->assertEquals('vini.softvenceomegaforce.cloud', config('reverb.servers.reverb.hostname'));
     }
+
+    public function test_settings_missed_at_boot_are_loaded_on_the_next_request(): void
+    {
+        IntegrationSetting::create(['key' => 'stripe_secret_key', 'value' => 'sk_test_from_settings', 'section' => 'stripe']);
+        Cache::flush();
+
+        // The worker booted while the database was down: nothing was loaded.
+        config()->set('services.stripe.secret', null);
+        (fn () => self::$overridesApplied = false)->call(app(IntegrationSettingsService::class));
+
+        app(IntegrationSettingsService::class)->applyOverridesIfMissing(false);
+
+        $this->assertSame('sk_test_from_settings', config('services.stripe.secret'));
+    }
 }

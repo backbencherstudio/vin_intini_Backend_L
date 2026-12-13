@@ -31,6 +31,11 @@ class SubscriptionController extends Controller
 {
     private const MAX_OTP_ATTEMPTS = 5;
 
+    /** Long enough for a slow inbox; wrong guesses are capped by MAX_OTP_ATTEMPTS. */
+    private const OTP_VALID_MINUTES = 10;
+
+    private const OTP_RESEND_SECONDS = 60;
+
     public function __construct(
         private readonly StripeService $stripe,
         private readonly RevenueCatService $revenueCat,
@@ -100,6 +105,8 @@ class SubscriptionController extends Controller
         $validated = $request->validate([
             'plan_id' => ['required', 'integer', 'exists:plans,id'],
             'checkout_type' => ['required', 'string', 'in:stripe,revenuecat'],
+            // The member asked for a new code; otherwise a code that is still valid is reused.
+            'resend' => ['sometimes', 'boolean'],
         ]);
 
         $plan = Plan::findOrFail($validated['plan_id']);
@@ -127,7 +134,7 @@ class SubscriptionController extends Controller
             ], 422);
         }
 
-        return $this->sendOtpToUser($user);
+        return $this->sendOtpToUser($user, (bool) ($validated['resend'] ?? false));
     }
 
     public function create(Request $request): JsonResponse
@@ -660,18 +667,36 @@ class SubscriptionController extends Controller
         return $list;
     }
 
-    private function sendOtpToUser(User $user): JsonResponse
+    /**
+     * A member who goes back to try another card keeps the code already in their inbox, so they
+     * are never stuck waiting; a new code is sent on request, at most once a minute.
+     */
+    private function sendOtpToUser(User $user, bool $resend = false): JsonResponse
     {
         $otpRecord = Otp::where('user_id', $user->id)
             ->where('type', OtpType::SUBSCRIPTION->value)
             ->first();
 
-        if ($otpRecord && $otpRecord->expires_at->greaterThan(now())) {
-            $remainingSeconds = (int) ceil(now()->diffInSeconds($otpRecord->expires_at, false));
+        $isStillValid = $otpRecord && $otpRecord->expires_at->greaterThan(now());
 
+        if ($isStillValid && ! $resend) {
+            return response()->json([
+                'success' => true,
+                'message' => 'Use the code we already sent to your email.',
+                'data' => [
+                    'email' => $user->email,
+                    'requires_verification' => true,
+                    'already_sent' => true,
+                    'resend_available_in' => $this->secondsUntilResend($otpRecord),
+                ],
+            ], 200);
+        }
+
+        if ($isStillValid && ($wait = $this->secondsUntilResend($otpRecord)) > 0) {
             return response()->json([
                 'success' => false,
-                'message' => "Please wait {$remainingSeconds} seconds before requesting a new OTP.",
+                'message' => "Please wait {$wait} seconds before requesting a new code.",
+                'data' => ['resend_available_in' => $wait],
             ], 429);
         }
 
@@ -681,7 +706,7 @@ class SubscriptionController extends Controller
 
         Otp::updateOrCreate(
             ['user_id' => $user->id, 'type' => OtpType::SUBSCRIPTION->value],
-            ['otp' => $otp, 'expires_at' => now()->addMinutes(3), 'verified_at' => null],
+            ['otp' => $otp, 'expires_at' => now()->addMinutes(self::OTP_VALID_MINUTES), 'verified_at' => null],
         );
 
         $user->notify(new SubscriptionOtpNotification($otp));
@@ -689,6 +714,8 @@ class SubscriptionController extends Controller
         $data = [
             'email' => $user->email,
             'requires_verification' => true,
+            'already_sent' => false,
+            'resend_available_in' => self::OTP_RESEND_SECONDS,
         ];
 
         if (app()->environment('local')) {
@@ -725,6 +752,15 @@ class SubscriptionController extends Controller
         }
 
         return $otpRecord->expires_at && ! now()->greaterThan($otpRecord->expires_at);
+    }
+
+    private function secondsUntilResend(Otp $otpRecord): int
+    {
+        $issuedAt = $otpRecord->updated_at ?? $otpRecord->created_at;
+
+        return $issuedAt
+            ? max(0, self::OTP_RESEND_SECONDS - (int) $issuedAt->diffInSeconds(now()))
+            : 0;
     }
 
     private function otpAttemptsKey(User $user): string
@@ -812,6 +848,21 @@ class SubscriptionController extends Controller
             }
 
             if (! in_array($stripeSubscription->status, ['active', 'trialing'])) {
+                $declineReason = data_get($paymentIntent, 'last_payment_error.message');
+
+                // A declined card leaves an unpaid subscription behind in Stripe: end it now.
+                DB::rollBack();
+                $this->discardIncompleteSubscription($stripeSubscription->id);
+
+                if ($declineReason) {
+                    return response()->json([
+                        'success' => false,
+                        'message' => $declineReason,
+                        'errors' => ['error' => $declineReason],
+                        'data' => ['reason' => 'card_declined'],
+                    ], 422);
+                }
+
                 throw new InvalidRequestException("Subscription could not be activated (status: {$stripeSubscription->status}).");
             }
 
@@ -846,11 +897,15 @@ class SubscriptionController extends Controller
         } catch (CardException $exception) {
             $this->rollBackOpenTransaction();
 
-            // Card errors are written for the cardholder ("Your card was declined."), so they are safe to show.
+            // Card errors are written for the cardholder ("Your card was declined."), so they are safe to
+            // show. The code stays valid: the member can go back and pay with another card.
+            $reason = $exception->getMessage() ?: 'Your card was declined.';
+
             return response()->json([
                 'success' => false,
-                'message' => 'Subscription payment failed. Please try again.',
-                'errors' => ['error' => $exception->getMessage()],
+                'message' => $reason,
+                'errors' => ['error' => $reason],
+                'data' => ['reason' => 'card_declined'],
             ], 422);
         } catch (ApiErrorException $exception) {
             $this->rollBackOpenTransaction();
@@ -858,8 +913,9 @@ class SubscriptionController extends Controller
 
             return response()->json([
                 'success' => false,
-                'message' => 'Subscription payment failed. Please try again.',
+                'message' => 'We could not complete the payment with this card. Please try a different card.',
                 'errors' => ['error' => 'We could not complete the payment with this card. Please try another card.'],
+                'data' => ['reason' => 'card_declined'],
             ], 422);
         } catch (\Throwable $exception) {
             $this->rollBackOpenTransaction();
@@ -869,6 +925,16 @@ class SubscriptionController extends Controller
                 'success' => false,
                 'message' => 'Subscription failed. Please try again.',
             ], 500);
+        }
+    }
+
+    private function discardIncompleteSubscription(string $stripeSubscriptionId): void
+    {
+        try {
+            $this->stripe->cancelSubscriptionNow($stripeSubscriptionId);
+        } catch (ApiErrorException $e) {
+            // Stripe expires an unpaid first invoice after a day anyway.
+            Log::info('Could not cancel an incomplete Stripe subscription.', ['subscription' => $stripeSubscriptionId, 'error' => $e->getMessage()]);
         }
     }
 

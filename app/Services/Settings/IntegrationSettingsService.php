@@ -84,6 +84,23 @@ class IntegrationSettingsService
 
     private const CACHE_KEY = 'integration_settings';
 
+    /**
+     * Whether this process has loaded the stored settings. Octane and queue workers boot once and
+     * then run for days: if the database was down at that moment, the Stripe and mail keys would
+     * stay empty until a restart. Process-wide on purpose: the settings are the same for everyone.
+     */
+    private static bool $overridesApplied = false;
+
+    /**
+     * Load the stored settings if the boot-time attempt failed. Cheap once they are loaded.
+     */
+    public function applyOverridesIfMissing(bool $overrideBroadcastDriver = true): void
+    {
+        if (! self::$overridesApplied) {
+            $this->applyOverrides($overrideBroadcastDriver);
+        }
+    }
+
     public function all(): array
     {
         if (! $this->isMigrated()) {
@@ -145,6 +162,8 @@ class IntegrationSettingsService
             // Database is unavailable: keep the config-file / .env defaults.
             return;
         }
+
+        self::$overridesApplied = true;
 
         foreach ($settings as $key => $value) {
             if ($value === null || $value === '' || ! isset(self::CONFIG_MAP[$key])) {

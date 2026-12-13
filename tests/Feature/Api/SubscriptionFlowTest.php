@@ -243,7 +243,8 @@ class SubscriptionFlowTest extends TestCase
                 ['key' => 'Direct Messaging', 'value' => true],
                 ['key' => 'Posts, Articles, Photos, Videos', 'value' => false],
                 ['key' => 'Profile Views & Insights', 'value' => false],
-                ['key' => 'Job Applications (Submit CV/Résumé)', 'value' => false],
+                ['key' => 'Job Applications (Submit CV/Resume)', 'value' => false],
+                ['key' => 'Job Applications (Receive CV/Resume)', 'value' => false],
                 ['key' => 'Connect with Organizations', 'value' => false],
                 ['key' => 'Product Advertisement', 'value' => false],
             ]);
@@ -355,18 +356,81 @@ class SubscriptionFlowTest extends TestCase
         $this->assertDatabaseMissing('subscriptions', ['user_id' => $this->user->id]);
     }
 
-    public function test_send_otp_returns_429_while_otp_is_still_valid(): void
+    public function test_going_back_to_checkout_reuses_the_code_already_sent(): void
     {
+        Notification::fake();
         $plan = $this->makePlan();
+        $this->seedSubscriptionOtp('4321');
 
-        $this->seedSubscriptionOtp();
-
-        $response = $this->actingAs($this->user, 'api')->postJson('/api/subscriptions/send-otp', [
+        $this->actingAs($this->user, 'api')->postJson('/api/subscriptions/send-otp', [
             'plan_id' => $plan->id,
             'checkout_type' => 'stripe',
-        ]);
+        ])
+            ->assertOk()
+            ->assertJsonPath('data.already_sent', true);
 
-        $response->assertStatus(429)->assertJsonPath('success', false);
+        Notification::assertNothingSent();
+        $this->assertSame('4321', (string) Otp::where('user_id', $this->user->id)->value('otp'));
+    }
+
+    public function test_a_new_code_can_be_requested_once_a_minute(): void
+    {
+        Notification::fake();
+        $plan = $this->makePlan();
+        $this->seedSubscriptionOtp('4321');
+        $request = ['plan_id' => $plan->id, 'checkout_type' => 'stripe', 'resend' => true];
+
+        $this->actingAs($this->user, 'api')->postJson('/api/subscriptions/send-otp', $request)
+            ->assertStatus(429)
+            ->assertJsonPath('success', false);
+        Notification::assertNothingSent();
+
+        $this->travel(61)->seconds();
+
+        $this->actingAs($this->user, 'api')->postJson('/api/subscriptions/send-otp', $request)
+            ->assertOk()
+            ->assertJsonPath('data.already_sent', false);
+        Notification::assertSentTo($this->user, SubscriptionOtpNotification::class);
+        $this->assertNotSame('4321', (string) Otp::where('user_id', $this->user->id)->value('otp'));
+    }
+
+    public function test_a_declined_card_shows_the_bank_reason_and_keeps_the_code(): void
+    {
+        $plan = $this->makePlan();
+        $this->seedSubscriptionOtp();
+
+        $this->mock(StripeService::class, function (MockInterface $mock): void {
+            $mock->shouldReceive('getOrCreateCustomer')->once()->andReturn(Customer::constructFrom(['id' => 'cus_mock']));
+            $mock->shouldReceive('liveSubscriptionIds')->once()->andReturn([]);
+            $mock->shouldReceive('attachPaymentMethod')->once()->andReturn(PaymentMethod::constructFrom(['id' => 'pm_mock']));
+            $mock->shouldReceive('createSubscription')->once()->andReturn($this->fakeStripeSubscription([
+                'status' => 'incomplete',
+                'latest_invoice' => [
+                    'payment_intent' => [
+                        'id' => 'pi_declined',
+                        'status' => 'requires_payment_method',
+                        'amount' => 999,
+                        'currency' => 'usd',
+                        'last_payment_error' => ['message' => 'Your card has insufficient funds.'],
+                    ],
+                ],
+            ]));
+            // The unpaid subscription Stripe created is ended, not left to linger.
+            $mock->shouldReceive('cancelSubscriptionNow')->once()->with('sub_mock');
+        });
+
+        $this->actingAs($this->user, 'api')->postJson('/api/subscriptions/create', [
+            'plan_id' => $plan->id,
+            'otp' => '1234',
+            'payment_method' => 'pm_mock',
+            'checkout_type' => 'stripe',
+        ])
+            ->assertStatus(422)
+            ->assertJsonPath('data.reason', 'card_declined')
+            ->assertJsonPath('message', 'Your card has insufficient funds.');
+
+        $this->assertDatabaseMissing('subscriptions', ['user_id' => $this->user->id]);
+        $this->assertDatabaseHas('otps', ['user_id' => $this->user->id, 'type' => OtpType::SUBSCRIPTION->value]);
     }
 
     public function test_create_without_otp_returns_validation_error(): void
@@ -690,7 +754,7 @@ class SubscriptionFlowTest extends TestCase
         $response
             ->assertStatus(422)
             ->assertJsonPath('success', false)
-            ->assertJsonPath('message', 'Subscription payment failed. Please try again.');
+            ->assertJsonPath('message', 'We could not complete the payment with this card. Please try a different card.');
 
         $this->assertDatabaseMissing('subscriptions', ['user_id' => $this->user->id]);
         $this->assertDatabaseMissing('transactions', ['user_id' => $this->user->id]);

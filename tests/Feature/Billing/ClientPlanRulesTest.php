@@ -348,7 +348,8 @@ class ClientPlanRulesTest extends TestCase
 
         $this->assertTrue($user->hasActiveSubscription(PlanType::INDUSTRY));
 
-        $this->travel(3)->days();
+        // The gift runs to the end of that day in New York, a few hours past midnight UTC.
+        $this->travel(4)->days();
         $this->artisan('subscriptions:reconcile')->assertSuccessful();
 
         $gift = Subscription::where('user_id', $user->id)->sole();
