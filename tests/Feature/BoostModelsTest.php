@@ -25,7 +25,7 @@ test('boost packages can be seeded and queried correctly', function (): void {
     $starter = BoostPackage::where('name', 'Starter Boost')->first();
     expect($starter)->not->toBeNull()
         ->and($starter->duration_days)->toBe(7)
-        ->and((float) $starter->price)->toBe(19.99)
+        ->and((float) $starter->price)->toBe(2.99)
         ->and($starter->target_entity)->toBe(BoostTargetEntity::PRODUCT)
         ->and($starter->isActive())->toBeTrue()
         ->and($starter->features)->toBeArray();

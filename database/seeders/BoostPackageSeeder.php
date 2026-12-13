@@ -9,13 +9,14 @@ use Illuminate\Database\Seeder;
 class BoostPackageSeeder extends Seeder
 {
     /**
-     * Run the database seeds.
+     * The three product boost packages with the prices the client approved. Matched by id, so
+     * running it again updates them in place; campaigns already bought keep the price they paid.
      */
     public function run(): void
     {
         $defaultPlacements = BoostPackage::DEFAULT_PLACEMENTS;
         $defaultFeatures = [
-            'Dual Placement: Marketplace Feed + Main Newsfeed',
+            'Dual Placement: Product Feed + Main Newsfeed',
             'Featured "Sponsored" Badge Ribbon',
             'Fair-Play Exposure Rotation (Never Buried)',
             'Real-Time Verified Views & Click Analytics',
@@ -28,8 +29,8 @@ class BoostPackageSeeder extends Seeder
                 'target_entity' => BoostTargetEntity::PRODUCT->value,
                 'placements' => $defaultPlacements,
                 'duration_days' => 7,
-                'price' => 19.99,
-                'estimated_impressions' => '5,000 – 10,000 Impressions',
+                'price' => 2.99,
+                'estimated_impressions' => null,
                 'badge' => 'Starter Tier',
                 'promotion_highlight' => '7 Days Active Promotion',
                 'description' => 'Essential front-row visibility to jumpstart product discovery.',
@@ -47,8 +48,8 @@ class BoostPackageSeeder extends Seeder
                 'target_entity' => BoostTargetEntity::PRODUCT->value,
                 'placements' => $defaultPlacements,
                 'duration_days' => 14,
-                'price' => 34.99,
-                'estimated_impressions' => '15,000 – 25,000 Impressions',
+                'price' => 4.99,
+                'estimated_impressions' => null,
                 'badge' => 'Most Popular Plan (Save 12.48%)',
                 'promotion_highlight' => '14 Days Extended Multi-Channel Reach',
                 'description' => 'Multi-channel promotion across marketplace & main newsfeed.',
@@ -66,8 +67,8 @@ class BoostPackageSeeder extends Seeder
                 'target_entity' => BoostTargetEntity::PRODUCT->value,
                 'placements' => $defaultPlacements,
                 'duration_days' => 30,
-                'price' => 69.99,
-                'estimated_impressions' => '40,000 – 60,000+ Impressions',
+                'price' => 5.99,
+                'estimated_impressions' => null,
                 'badge' => 'Best Value (Save 18%)',
                 'promotion_highlight' => '30 Days Full-Month Non-Stop',
                 'description' => 'Full-month omnipresent promotion for top vendors & brands.',
