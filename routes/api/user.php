@@ -31,6 +31,7 @@ use App\Http\Controllers\Api\PublicationController;
 use App\Http\Controllers\Api\ReportController;
 use App\Http\Controllers\Api\SecuritySettingsController;
 use App\Http\Controllers\Api\SubscriptionController;
+use App\Http\Controllers\Api\SubscriptionPaymentMethodController;
 use App\Http\Controllers\Api\TimelineController;
 use App\Http\Controllers\Api\UserEducationController;
 use App\Http\Controllers\Api\UserExperienceController;
@@ -354,6 +355,10 @@ Route::middleware('profile_completed')->group(function (): void {
     Route::get('/subscriptions/status', [SubscriptionController::class, 'status']);
     Route::post('/subscriptions/{subscription}/cancel', [SubscriptionController::class, 'cancel']);
     Route::post('/subscriptions/{subscription}/resume', [SubscriptionController::class, 'resume']);
+    Route::get('/subscriptions/{subscription}/payment-method', [SubscriptionPaymentMethodController::class, 'show']);
+    // Throttled: a card form is what card-testing bots look for.
+    Route::post('/subscriptions/{subscription}/payment-method/setup', [SubscriptionPaymentMethodController::class, 'setup'])->middleware('throttle:10,1');
+    Route::post('/subscriptions/{subscription}/payment-method', [SubscriptionPaymentMethodController::class, 'update'])->middleware('throttle:10,1');
     Route::get('/billing-history', [SubscriptionController::class, 'billingHistory']);
     Route::get('/billing-history/{transaction}/receipt', [SubscriptionController::class, 'receipt'])->middleware('throttle:30,1');
 

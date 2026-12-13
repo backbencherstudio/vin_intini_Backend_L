@@ -13,10 +13,12 @@ use Stripe\Event;
 use Stripe\Exception\ApiErrorException;
 use Stripe\Exception\InvalidRequestException;
 use Stripe\Exception\SignatureVerificationException;
+use Stripe\Invoice;
 use Stripe\PaymentIntent;
 use Stripe\PaymentMethod;
 use Stripe\Price;
 use Stripe\Product;
+use Stripe\SetupIntent;
 use Stripe\Stripe;
 use Stripe\StripeClient;
 use Stripe\StripeObject;
@@ -248,6 +250,107 @@ class StripeService
             ->map(fn ($subscription): string => (string) $subscription->id)
             ->values()
             ->all();
+    }
+
+    /**
+     * End this customer's subscriptions whose renewal is unpaid, so a fresh checkout cannot leave
+     * an old one retrying the old card. Returns the ids it ended.
+     *
+     * @return list<string>
+     */
+    public function endUnpaidSubscriptions(string $customerId): array
+    {
+        $subscriptions = StripeSubscription::all(['customer' => $customerId, 'status' => 'all', 'limit' => 20]);
+        $ended = [];
+
+        foreach ($subscriptions->data as $subscription) {
+            if (in_array($subscription->status, ['past_due', 'unpaid'], true)) {
+                $this->endUnpaidSubscription((string) $subscription->id);
+                $ended[] = (string) $subscription->id;
+            }
+        }
+
+        return $ended;
+    }
+
+    /**
+     * End a subscription now and void its unpaid invoice: Stripe stops retrying, and the amount
+     * for a period the member never had can no longer be collected.
+     */
+    public function endUnpaidSubscription(string $subscriptionId): void
+    {
+        $subscription = $this->client()->subscriptions->retrieve($subscriptionId, ['expand' => ['latest_invoice']]);
+
+        if (! in_array($subscription->status, ['canceled', 'incomplete_expired'], true)) {
+            $this->client()->subscriptions->cancel($subscriptionId);
+        }
+
+        $invoiceId = data_get($subscription, 'latest_invoice.id');
+
+        if ($invoiceId && data_get($subscription, 'latest_invoice.status') === 'open') {
+            try {
+                $this->client()->invoices->voidInvoice((string) $invoiceId);
+            } catch (InvalidRequestException) {
+                // It was paid or voided a moment ago: nothing is left to collect either way.
+            }
+        }
+    }
+
+    /** A SetupIntent that saves a new card for future renewals (with 3D Secure if the bank asks). */
+    public function createCardSetupIntent(string $customerId): SetupIntent
+    {
+        return $this->client()->setupIntents->create([
+            'customer' => $customerId,
+            'payment_method_types' => ['card'],
+            'usage' => 'off_session',
+            'metadata' => ['purpose' => 'subscription_card_update'],
+        ]);
+    }
+
+    public function retrievePaymentMethod(string $paymentMethodId): PaymentMethod
+    {
+        return $this->client()->paymentMethods->retrieve($paymentMethodId);
+    }
+
+    /** Charge future renewals (and the customer's other invoices) to this card. */
+    public function useCardForSubscription(string $customerId, string $subscriptionId, string $paymentMethodId): void
+    {
+        $this->client()->customers->update($customerId, [
+            'invoice_settings' => ['default_payment_method' => $paymentMethodId],
+        ]);
+        $this->client()->subscriptions->update($subscriptionId, [
+            'default_payment_method' => $paymentMethodId,
+        ]);
+    }
+
+    /** The subscription with its latest invoice and the card it bills, for the billing page. */
+    public function retrieveSubscriptionForBilling(string $subscriptionId): StripeSubscription
+    {
+        return $this->client()->subscriptions->retrieve($subscriptionId, [
+            'expand' => ['latest_invoice', 'default_payment_method', 'customer.invoice_settings.default_payment_method'],
+        ]);
+    }
+
+    /** Pay an open invoice now with the given card. Throws CardException when the bank declines or asks for 3D Secure. */
+    public function payInvoice(string $invoiceId, string $paymentMethodId): Invoice
+    {
+        return $this->client()->invoices->pay($invoiceId, [
+            'payment_method' => $paymentMethodId,
+            'expand' => ['payments'],
+        ]);
+    }
+
+    /** The client secret the browser needs to finish 3D Secure for an invoice's payment. */
+    public function invoiceConfirmationSecret(string $invoiceId): ?string
+    {
+        $invoice = $this->client()->invoices->retrieve($invoiceId, ['expand' => ['confirmation_secret']]);
+
+        return data_get($invoice, 'confirmation_secret.client_secret');
+    }
+
+    public function retrieveInvoice(string $invoiceId): Invoice
+    {
+        return $this->client()->invoices->retrieve($invoiceId, ['expand' => ['payments']]);
     }
 
     public function retrieveSession(string $sessionId): Session

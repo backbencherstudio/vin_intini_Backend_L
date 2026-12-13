@@ -56,6 +56,9 @@ class SubscriptionUpdateNotification extends Notification implements ShouldQueue
 
     public const ENDED_REFUNDED = 'refunded';
 
+    /** The member canceled while a renewal was unpaid, so it ended at once with nothing charged. */
+    public const ENDED_BY_MEMBER_UNPAID = 'member_unpaid';
+
     /** A complimentary plan reached the end date the admin set. */
     public const ENDED_COMPLIMENTARY_OVER = 'complimentary_over';
 
@@ -215,7 +218,7 @@ class SubscriptionUpdateNotification extends Notification implements ShouldQueue
                     "We tried to charge you for your {$plan} renewal, but the payment didn't go through. Your benefits stay on until {$this->date($this->subscription->graceEndsAt() ?? now()->addDays(Subscription::paymentGraceDays()))} while we try again.",
                     $isStore
                         ? "Please check the payment method in your {$storeName} account so the next attempt succeeds."
-                        : 'We will retry automatically over the next few days. Please make sure your card has enough funds and has not expired, or contact your bank if it keeps being declined.',
+                        : 'You can add a different card on your Billing page and we will charge it right away. Otherwise we will retry the same card over the next few days, so please make sure it has enough funds and has not expired.',
                 ],
                 'rows' => array_filter([
                     'Plan' => $plan,
@@ -254,6 +257,7 @@ class SubscriptionUpdateNotification extends Notification implements ShouldQueue
                         self::ENDED_BY_ADMIN => "Our team has ended your {$plan} subscription, effective immediately. You won't be charged again.",
                         self::ENDED_PAYMENT_FAILED => "We couldn't collect payment for your {$plan} subscription after several attempts, so it has ended. You won't be charged again.",
                         self::ENDED_REFUNDED => "Your payment for {$plan} was refunded, so the subscription has ended.",
+                        self::ENDED_BY_MEMBER_UNPAID => "You canceled your {$plan} subscription. Your last renewal payment hadn't gone through, so it ended right away and the unpaid amount was dropped. You won't be charged.",
                         default => "Your {$plan} subscription reached the end of its paid period and was not renewed.",
                     },
                 ],

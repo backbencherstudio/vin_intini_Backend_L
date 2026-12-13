@@ -129,6 +129,7 @@ class SubscriptionNotifier
                     Update::ENDED_PAYMENT_FAILED => 'payment could not be collected',
                     Update::ENDED_REFUNDED => 'payment was refunded',
                     Update::ENDED_COMPLIMENTARY_OVER => 'the complimentary period is over',
+                    Update::ENDED_BY_MEMBER_UNPAID => 'the member canceled while a renewal was unpaid',
                     default => 'it was not renewed',
                 };
 

@@ -128,10 +128,7 @@ class SubscriptionController extends Controller
         $user = $request->user();
 
         if ($this->hasActiveSubscription($user)) {
-            return response()->json([
-                'success' => false,
-                'message' => 'You already have an active subscription.',
-            ], 422);
+            return $this->alreadySubscribedResponse($user);
         }
 
         return $this->sendOtpToUser($user, (bool) ($validated['resend'] ?? false));
@@ -183,10 +180,7 @@ class SubscriptionController extends Controller
 
         try {
             if ($this->hasActiveSubscription($user)) {
-                return response()->json([
-                    'success' => false,
-                    'message' => 'You already have an active subscription.',
-                ], 422);
+                return $this->alreadySubscribedResponse($user);
             }
 
             if (! $this->verifyOtp($user, $validated['otp'])) {
@@ -220,6 +214,12 @@ class SubscriptionController extends Controller
         }
 
         if (! $subscription || ! $subscription->grantsAccess()) {
+            // The grace days of a failed renewal are over: the plan is paused, and a new card brings it back.
+            $isPausedForPayment = $subscription instanceof Subscription
+                && $subscription->platform === 'stripe'
+                && $subscription->provider_subscription_id
+                && in_array($subscription->status, ['past_due', 'unpaid'], true);
+
             return response()->json([
                 'success' => true,
                 'data' => [
@@ -227,6 +227,11 @@ class SubscriptionController extends Controller
                     'plan' => null,
                     'expiresAt' => null,
                     'willRenew' => false,
+                    'paymentIssue' => $isPausedForPayment ? [
+                        'subscription_id' => $subscription->id,
+                        'plan' => $subscription->plan?->name,
+                        'amount' => $subscription->plan?->billing_rate,
+                    ] : null,
                 ],
             ], 200);
         }
@@ -327,6 +332,12 @@ class SubscriptionController extends Controller
                     'success' => false,
                     'message' => 'This subscription cannot be canceled from here.',
                 ], 422);
+            }
+
+            // A renewal is unpaid: "cancel at period end" would keep retrying the card for a period the
+            // member no longer has. End it now and drop the unpaid invoice instead.
+            if (in_array($subscription->status, ['past_due', 'unpaid'], true)) {
+                return $this->cancelUnpaidSubscription($subscription);
             }
 
             try {
@@ -733,6 +744,23 @@ class SubscriptionController extends Controller
      * A paid plan that is still live blocks buying another. A complimentary plan from an admin does
      * not: the member may start paying, and the paid plan then replaces it.
      */
+    /** A member on a failed renewal is told to fix the card instead of buying a second plan. */
+    private function alreadySubscribedResponse(User $user): JsonResponse
+    {
+        $isRetrying = $user->subscriptions()
+            ->grantingAccess()
+            ->whereIn('status', ['past_due', 'unpaid'])
+            ->exists();
+
+        return response()->json([
+            'success' => false,
+            'message' => $isRetrying
+                ? "Your last renewal payment didn't go through. Update your card on the Billing page to keep your plan."
+                : 'You already have an active subscription.',
+            'data' => ['reason' => $isRetrying ? 'payment_failed' : 'already_subscribed'],
+        ], 422);
+    }
+
     private function hasActiveSubscription(User $user): bool
     {
         return $user->subscriptions()
@@ -805,6 +833,16 @@ class SubscriptionController extends Controller
             // Outside the DB transaction: the Stripe customer exists even if a later step fails,
             // so keeping its id on the user stops every failed attempt from creating a new customer.
             $customer = $this->stripe->getOrCreateCustomer($user);
+
+            // A renewal that failed and its grace days ran out (so the member has no access, and got
+            // this far): end it, or it would keep retrying the old card next to the new plan.
+            $endedIds = $this->stripe->endUnpaidSubscriptions($customer->id);
+
+            if ($endedIds !== []) {
+                Subscription::where('platform', 'stripe')
+                    ->whereIn('provider_subscription_id', $endedIds)
+                    ->update(['status' => 'canceled', 'cancel_at_period_end' => false, 'canceled_at' => now(), 'ends_at' => now()]);
+            }
 
             // Our records can lag behind Stripe (a missed webhook). Stripe is the source of truth.
             if ($this->stripe->liveSubscriptionIds($customer->id) !== []) {
@@ -926,6 +964,40 @@ class SubscriptionController extends Controller
                 'message' => 'Subscription failed. Please try again.',
             ], 500);
         }
+    }
+
+    private function cancelUnpaidSubscription(Subscription $subscription): JsonResponse
+    {
+        $previous = $subscription->only(['status', 'cancel_at_period_end', 'canceled_at', 'ends_at']);
+
+        // Ended in our records first, so the customer.subscription.deleted webhook has nothing new to announce.
+        $subscription->update(['status' => 'canceled', 'cancel_at_period_end' => false, 'canceled_at' => now(), 'ends_at' => now()]);
+
+        try {
+            $this->stripe->endUnpaidSubscription((string) $subscription->provider_subscription_id);
+        } catch (ApiErrorException $e) {
+            $subscription->update($previous);
+            Log::warning('Stripe unpaid subscription cancel failed.', ['subscription_id' => $subscription->id, 'error' => $e->getMessage()]);
+
+            return response()->json([
+                'success' => false,
+                'message' => 'We could not cancel your subscription right now. Please try again in a few minutes.',
+            ], 422);
+        }
+
+        $this->notifier->ended($subscription, SubscriptionUpdateNotification::ENDED_BY_MEMBER_UNPAID);
+
+        return response()->json([
+            'success' => true,
+            'message' => "Your subscription has been canceled. Your last payment didn't go through, so it ended now and you won't be charged.",
+            'data' => [
+                'subscription' => [
+                    'id' => $subscription->id,
+                    'status' => 'canceled',
+                    'cancel_at_period_end' => false,
+                ],
+            ],
+        ], 200);
     }
 
     private function discardIncompleteSubscription(string $stripeSubscriptionId): void

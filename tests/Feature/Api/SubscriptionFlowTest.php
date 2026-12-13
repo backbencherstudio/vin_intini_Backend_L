@@ -401,6 +401,7 @@ class SubscriptionFlowTest extends TestCase
 
         $this->mock(StripeService::class, function (MockInterface $mock): void {
             $mock->shouldReceive('getOrCreateCustomer')->once()->andReturn(Customer::constructFrom(['id' => 'cus_mock']));
+            $mock->shouldReceive('endUnpaidSubscriptions')->once()->andReturn([]);
             $mock->shouldReceive('liveSubscriptionIds')->once()->andReturn([]);
             $mock->shouldReceive('attachPaymentMethod')->once()->andReturn(PaymentMethod::constructFrom(['id' => 'pm_mock']));
             $mock->shouldReceive('createSubscription')->once()->andReturn($this->fakeStripeSubscription([
@@ -490,6 +491,7 @@ class SubscriptionFlowTest extends TestCase
             $mock->shouldReceive('getOrCreateCustomer')->once()->andReturn(
                 Customer::constructFrom(['id' => 'cus_mock']),
             );
+            $mock->shouldReceive('endUnpaidSubscriptions')->once()->andReturn([]);
             $mock->shouldReceive('liveSubscriptionIds')->once()->with('cus_mock')->andReturn([]);
             $mock->shouldReceive('attachPaymentMethod')->once()
                 ->with('pm_mock', 'cus_mock')
@@ -547,6 +549,7 @@ class SubscriptionFlowTest extends TestCase
             $mock->shouldReceive('getOrCreateCustomer')->once()->andReturn(
                 Customer::constructFrom(['id' => 'cus_mock']),
             );
+            $mock->shouldReceive('endUnpaidSubscriptions')->once()->andReturn([]);
             $mock->shouldReceive('liveSubscriptionIds')->once()->with('cus_mock')->andReturn([]);
             $mock->shouldReceive('attachPaymentMethod')->once()
                 ->with('pm_mock', 'cus_mock')
@@ -598,6 +601,7 @@ class SubscriptionFlowTest extends TestCase
 
         $this->mock(StripeService::class, function (MockInterface $mock): void {
             $mock->shouldReceive('getOrCreateCustomer')->once()->andReturn(Customer::constructFrom(['id' => 'cus_mock']));
+            $mock->shouldReceive('endUnpaidSubscriptions')->once()->andReturn([]);
             $mock->shouldReceive('liveSubscriptionIds')->once()->andReturn([]);
             $mock->shouldReceive('attachPaymentMethod')->once()->andReturn(PaymentMethod::constructFrom(['id' => 'pm_mock']));
             $mock->shouldReceive('createSubscription')->once()->andReturn($this->fakeStripeSubscription([
@@ -637,6 +641,7 @@ class SubscriptionFlowTest extends TestCase
 
         $this->mock(StripeService::class, function (MockInterface $mock): void {
             $mock->shouldReceive('getOrCreateCustomer')->once()->andReturn(Customer::constructFrom(['id' => 'cus_mock']));
+            $mock->shouldReceive('endUnpaidSubscriptions')->once()->andReturn([]);
             $mock->shouldReceive('liveSubscriptionIds')->once()->andReturn(['sub_existing']);
             $mock->shouldReceive('createSubscription')->never();
         });
