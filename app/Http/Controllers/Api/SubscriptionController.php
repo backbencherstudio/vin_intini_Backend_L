@@ -779,6 +779,8 @@ class SubscriptionController extends Controller
     {
         $store = (string) $storeSubscription->storeName();
         $storeTitle = ucfirst($store);
+        // "App Store" / "Google Play", for "your App Store subscription settings".
+        $storeAccount = $storeSubscription->isPlayStore() ? 'Google Play' : 'App Store';
         $plan = $storeSubscription->plan?->name ?? 'your plan';
         $endsOn = ($storeSubscription->ends_at ?? $storeSubscription->current_period_end)?->copy()
             ->setTimezone(config('billing.display_timezone', 'America/New_York'))
@@ -794,7 +796,7 @@ class SubscriptionController extends Controller
                 'store_subscription_ending',
             ],
             default => [
-                "You already have {$plan} through {$store}. {$storeTitle} bills it, so you can manage or change it in your {$store} subscription settings.",
+                "You already have {$plan} through {$store}. {$storeTitle} bills it, so you can manage or change it in your {$storeAccount} subscription settings.",
                 'store_subscription',
             ],
         };

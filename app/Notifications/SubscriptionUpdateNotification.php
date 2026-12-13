@@ -113,6 +113,8 @@ class SubscriptionUpdateNotification extends Notification implements ShouldQueue
         }
         $isStore = $this->subscription->platform === 'revenuecat';
         $storeName = strtoupper((string) $this->subscription->store) === 'PLAY_STORE' ? 'Google Play' : 'the App Store';
+        // For "your App Store subscription settings" (not "your the App Store").
+        $storeAccount = strtoupper((string) $this->subscription->store) === 'PLAY_STORE' ? 'Google Play' : 'App Store';
         $billingUrl = $this->frontendUrl('/mu/settings/billing-history');
         $plansUrl = $this->frontendUrl('/mu/subscription');
         $renewsOn = $this->date($this->subscription->current_period_end);
@@ -121,7 +123,7 @@ class SubscriptionUpdateNotification extends Notification implements ShouldQueue
         $isStoreSwitch = $by === self::BY_STORE_SWITCH;
         $newStore = $this->context['store'] ?? 'the app';
         $manageNote = $isStore
-            ? "You can manage or cancel this subscription anytime in your {$storeName} subscription settings."
+            ? "You can manage or cancel this subscription anytime in your {$storeAccount} subscription settings."
             : 'You can cancel anytime from Settings → Billing History. You keep your benefits until the end of the period you paid for.';
 
         $base = [
@@ -203,7 +205,7 @@ class SubscriptionUpdateNotification extends Notification implements ShouldQueue
                     $by === self::BY_ADMIN => 'If you think this is a mistake, reply to this email or contact us and we will look into it.',
                     $isStoreSwitch => "Your plan now continues through {$newStore}, where you can manage or cancel it.",
                     default => ($isStore
-                        ? "Changed your mind? Turn auto-renew back on in your {$storeName} subscription settings before {$endsOn}."
+                        ? "Changed your mind? Turn auto-renew back on in your {$storeAccount} subscription settings before {$endsOn}."
                         : "Changed your mind? Choose \"Keep Subscription\" in Settings → Billing History before {$endsOn}."),
                 },
             ],
@@ -231,7 +233,7 @@ class SubscriptionUpdateNotification extends Notification implements ShouldQueue
                 'paragraphs' => [
                     "We tried to charge you for your {$plan} renewal, but the payment didn't go through. Your benefits stay on until {$this->date($this->subscription->graceEndsAt() ?? now()->addDays(Subscription::paymentGraceDays()))} while we try again.",
                     $isStore
-                        ? "Please check the payment method in your {$storeName} account so the next attempt succeeds."
+                        ? "Please check the payment method in your {$storeAccount} account so the next attempt succeeds."
                         : 'You can add a different card on your Billing page and we will charge it right away. Otherwise we will retry the same card over the next few days, so please make sure it has enough funds and has not expired.',
                 ],
                 'rows' => array_filter([
