@@ -11,6 +11,7 @@ use Stripe\Coupon;
 use Stripe\Customer;
 use Stripe\Event;
 use Stripe\Exception\ApiErrorException;
+use Stripe\Exception\InvalidRequestException;
 use Stripe\Exception\SignatureVerificationException;
 use Stripe\PaymentIntent;
 use Stripe\PaymentMethod;
@@ -20,7 +21,9 @@ use Stripe\Stripe;
 use Stripe\StripeClient;
 use Stripe\StripeObject;
 use Stripe\Subscription as StripeSubscription;
+use Stripe\Util\ApiVersion;
 use Stripe\Webhook;
+use Stripe\WebhookEndpoint;
 
 class StripeService
 {
@@ -65,10 +68,60 @@ class StripeService
         return Price::update($priceId, ['active' => false]);
     }
 
+    public function retrievePrice(string $priceId): Price
+    {
+        return $this->client()->prices->retrieve($priceId);
+    }
+
+    /**
+     * @return list<WebhookEndpoint>
+     */
+    public function webhookEndpoints(): array
+    {
+        return array_values($this->client()->webhookEndpoints->all(['limit' => 100])->data);
+    }
+
+    /**
+     * @param  list<string>  $events
+     */
+    public function createWebhookEndpoint(string $url, array $events): WebhookEndpoint
+    {
+        return $this->client()->webhookEndpoints->create([
+            'url' => $url,
+            'enabled_events' => $events,
+            // The payload shape the installed SDK (and our handlers) are written for.
+            'api_version' => ApiVersion::CURRENT,
+            'description' => 'Mind Unite subscriptions and boosts',
+        ]);
+    }
+
+    /**
+     * @param  list<string>  $events
+     */
+    public function updateWebhookEndpoint(string $endpointId, array $events): WebhookEndpoint
+    {
+        return $this->client()->webhookEndpoints->update($endpointId, [
+            'enabled_events' => $events,
+            'disabled' => false,
+        ]);
+    }
+
     public function getOrCreateCustomer(User $user): Customer
     {
         if ($user->stripe_customer_id) {
-            return Customer::retrieve($user->stripe_customer_id);
+            try {
+                $customer = Customer::retrieve($user->stripe_customer_id);
+
+                if (! ($customer->deleted ?? false)) {
+                    return $customer;
+                }
+            } catch (InvalidRequestException $e) {
+                // Made in another Stripe account (test mode, before the live keys) or deleted there:
+                // start a fresh customer in the account we charge with now.
+                if ($e->getHttpStatus() !== 404) {
+                    throw $e;
+                }
+            }
         }
 
         $customer = Customer::create([

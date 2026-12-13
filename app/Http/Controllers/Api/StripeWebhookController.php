@@ -14,6 +14,18 @@ use Stripe\Exception\SignatureVerificationException;
 
 class StripeWebhookController extends Controller
 {
+    /** The events handled below: the Stripe webhook endpoint must send all of them. */
+    public const EVENTS = [
+        'checkout.session.completed',
+        'customer.subscription.updated',
+        'customer.subscription.deleted',
+        'payment_intent.succeeded',
+        'payment_intent.payment_failed',
+        'charge.refunded',
+        'invoice.paid',
+        'invoice.payment_failed',
+    ];
+
     public function __construct(
         private readonly StripeService $stripe,
         private readonly BillingWebhookService $billing,

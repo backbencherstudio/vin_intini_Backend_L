@@ -2,9 +2,11 @@
 
 namespace App\Services\Settings;
 
+use App\Jobs\PrepareStripeAccount;
 use App\Models\IntegrationSetting;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Schema;
+use Illuminate\Support\Str;
 
 class IntegrationSettingsService
 {
@@ -84,20 +86,53 @@ class IntegrationSettingsService
 
     private const CACHE_KEY = 'integration_settings';
 
+    /** Changes on every save, so every running process can tell its copy of the settings is old. */
+    private const VERSION_CACHE_KEY = 'integration_settings_version';
+
+    /** How often a long-running process looks for a newer version of the settings. */
+    private const STALE_CHECK_SECONDS = 5;
+
     /**
-     * Whether this process has loaded the stored settings. Octane and queue workers boot once and
-     * then run for days: if the database was down at that moment, the Stripe and mail keys would
-     * stay empty until a restart. Process-wide on purpose: the settings are the same for everyone.
+     * Octane and queue workers boot once and then run for days, each with its own copy of the
+     * config. These track what this process loaded, so that a key an admin saves (or a database
+     * that was down at boot) reaches every worker without a restart. Process-wide on purpose:
+     * the settings are the same for every request.
      */
     private static bool $overridesApplied = false;
 
+    private static ?string $appliedVersion = null;
+
+    private static float $lastStaleCheckAt = 0.0;
+
     /**
-     * Load the stored settings if the boot-time attempt failed. Cheap once they are loaded.
+     * Load the stored settings again when they were never loaded in this process, or an admin
+     * has saved new ones since. Costs one cache read every few seconds at most.
      */
-    public function applyOverridesIfMissing(bool $overrideBroadcastDriver = true): void
+    public function refreshIfStale(bool $overrideBroadcastDriver = true): void
     {
         if (! self::$overridesApplied) {
             $this->applyOverrides($overrideBroadcastDriver);
+
+            return;
+        }
+
+        if (microtime(true) - self::$lastStaleCheckAt < self::STALE_CHECK_SECONDS) {
+            return;
+        }
+
+        self::$lastStaleCheckAt = microtime(true);
+
+        if ($this->storedVersion() !== self::$appliedVersion) {
+            $this->applyOverrides($overrideBroadcastDriver);
+        }
+    }
+
+    private function storedVersion(): ?string
+    {
+        try {
+            return Cache::get(self::VERSION_CACHE_KEY);
+        } catch (\Throwable) {
+            return self::$appliedVersion;
         }
     }
 
@@ -133,14 +168,27 @@ class IntegrationSettingsService
 
     public function set(string $key, string $value, string $section): void
     {
+        $previous = IntegrationSetting::where('key', $key)->value('value');
+
         IntegrationSetting::updateOrCreate(
             ['key' => $key],
             ['value' => $this->normalizeSecretValue($key, $value), 'section' => $section]
         );
 
         Cache::forget(self::CACHE_KEY);
+        Cache::forever(self::VERSION_CACHE_KEY, (string) Str::uuid());
         $this->applyOverrides();
+        // Under Octane the line above only changed this request's copy of the config: make this
+        // worker load the new settings for good on its next request, like every other worker.
+        self::$appliedVersion = null;
+        self::$lastStaleCheckAt = 0.0;
         $this->syncToEnv($key, $value);
+
+        // A new Stripe account (going live): set up its plans and webhook without anything else to do.
+        // Delayed a little so the other keys saved in the same form are stored first.
+        if ($key === 'stripe_secret_key' && $value !== '' && $this->normalizeSecretValue($key, $value) !== $previous) {
+            PrepareStripeAccount::dispatch()->delay(now()->addSeconds(10));
+        }
     }
 
     /**
@@ -157,6 +205,8 @@ class IntegrationSettingsService
         }
 
         try {
+            // Read first: a save during the load then shows up as a newer version next time.
+            $version = $this->storedVersion();
             $settings = $this->all();
         } catch (\Throwable) {
             // Database is unavailable: keep the config-file / .env defaults.
@@ -164,6 +214,7 @@ class IntegrationSettingsService
         }
 
         self::$overridesApplied = true;
+        self::$appliedVersion = $version;
 
         foreach ($settings as $key => $value) {
             if ($value === null || $value === '' || ! isset(self::CONFIG_MAP[$key])) {

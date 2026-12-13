@@ -283,8 +283,28 @@ class IntegrationSettingTest extends TestCase
         config()->set('services.stripe.secret', null);
         (fn () => self::$overridesApplied = false)->call(app(IntegrationSettingsService::class));
 
-        app(IntegrationSettingsService::class)->applyOverridesIfMissing(false);
+        app(IntegrationSettingsService::class)->refreshIfStale(false);
 
         $this->assertSame('sk_test_from_settings', config('services.stripe.secret'));
+    }
+
+    public function test_keys_saved_in_another_worker_reach_this_one(): void
+    {
+        $settings = app(IntegrationSettingsService::class);
+        IntegrationSetting::create(['key' => 'stripe_secret_key', 'value' => 'sk_test_old', 'section' => 'stripe']);
+        Cache::flush();
+        $settings->applyOverrides(false);
+        $this->assertSame('sk_test_old', config('services.stripe.secret'));
+
+        // Another worker saves a new key; this worker's config still has the old one.
+        IntegrationSetting::where('key', 'stripe_secret_key')->update(['value' => 'sk_live_new']);
+        Cache::forget('integration_settings');
+        Cache::forever('integration_settings_version', 'saved-elsewhere');
+
+        $this->travel(10)->seconds();
+        (fn () => self::$lastStaleCheckAt = 0.0)->call($settings);
+        $settings->refreshIfStale(false);
+
+        $this->assertSame('sk_live_new', config('services.stripe.secret'));
     }
 }

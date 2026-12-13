@@ -37,7 +37,7 @@ class AppServiceProvider extends ServiceProvider
 
         // A queue worker boots once too: if the database was down then, load the keys before the next job.
         Queue::before(fn () => $this->app->make(IntegrationSettingsService::class)
-            ->applyOverridesIfMissing(! $this->app->environment('testing')));
+            ->refreshIfStale(! $this->app->environment('testing')));
 
         Event::listen(SocialiteWasCalled::class, fn (SocialiteWasCalled $event) => $event->extendSocialite('apple', AppleProvider::class));
 
