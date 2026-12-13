@@ -441,7 +441,7 @@ class SubscriptionManagementTest extends TestCase
         $response->assertStatus(422)->assertJsonPath('success', false);
     }
 
-    public function test_admin_can_revoke_revenuecat_subscription(): void
+    public function test_admin_cannot_end_a_store_subscription_that_the_store_keeps_billing(): void
     {
         $plan = Plan::create([
             'name' => 'Pro', 'billing_rate' => 9.99, 'billing_cycle' => 'monthly',
@@ -462,23 +462,22 @@ class SubscriptionManagementTest extends TestCase
             'status' => 'active',
         ]);
 
+        // RevenueCat cannot cancel or revoke a purchase made in the App Store or Google Play.
         $this->mock(RevenueCatService::class, function (MockInterface $mock): void {
-            $mock->shouldReceive('appUserIdFor')->andReturn('1');
-            $mock->shouldReceive('revokeEntitlements')
-                ->once()
-                ->with(\Mockery::any(), ['premium'])
-                ->andReturn([]);
+            $mock->shouldNotReceive('revokeEntitlements');
         });
 
         $response = $this->actingAs($this->admin, 'api')
             ->postJson("/api/admin/subscriptions/{$subscription->id}/cancel");
 
-        $response->assertOk()->assertJsonPath('success', true);
+        $response->assertUnprocessable()
+            ->assertJsonPath('success', false)
+            ->assertJsonPath('data.reason', 'store_managed');
 
+        // Ending access here would leave the member paying the store for nothing.
         $this->assertDatabaseHas('subscriptions', [
             'id' => $subscription->id,
-            'status' => 'canceled',
-            'cancel_at_period_end' => false,
+            'status' => 'active',
         ]);
     }
 }

@@ -6,8 +6,12 @@ use App\Models\Plan;
 use App\Models\Subscription;
 use App\Models\Transaction;
 use App\Models\User;
+use App\Notifications\SubscriptionUpdateNotification;
+use App\Services\Billing\StripeService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\Notification;
 use Illuminate\Testing\TestResponse;
+use Mockery\MockInterface;
 use Tests\TestCase;
 
 class RevenueCatWebhookTest extends TestCase
@@ -280,8 +284,9 @@ class RevenueCatWebhookTest extends TestCase
         $this->assertDatabaseCount('subscriptions', 0);
     }
 
-    public function test_a_store_purchase_leaves_a_stripe_subscription_alone(): void
+    public function test_a_store_purchase_stops_a_paid_web_subscription_from_renewing(): void
     {
+        Notification::fake();
         $user = User::factory()->create();
         $plan = $this->makePlan();
 
@@ -293,6 +298,13 @@ class RevenueCatWebhookTest extends TestCase
             'status' => 'active',
             'current_period_end' => now()->addDays(20),
         ]);
+
+        // We cannot stop the store from billing, so the web subscription gives way: it stops
+        // renewing in Stripe, and the member keeps the time already paid for.
+        $this->mock(StripeService::class, function (MockInterface $mock): void {
+            $mock->shouldReceive('cancelSubscription')->once()->with('sub_web', true);
+            $mock->shouldNotReceive('endUnpaidSubscription');
+        });
 
         $this->postWebhook([
             'event' => [
@@ -310,8 +322,16 @@ class RevenueCatWebhookTest extends TestCase
             ],
         ])->assertOk();
 
-        // The web subscription is billed by Stripe; marking it canceled locally would hide a live charge.
-        $this->assertSame('active', $stripeSubscription->fresh()->status);
+        $stripeSubscription->refresh();
+        $this->assertSame('active', $stripeSubscription->status);
+        $this->assertTrue($stripeSubscription->cancel_at_period_end);
+        $this->assertTrue($stripeSubscription->ends_at->equalTo($stripeSubscription->current_period_end));
+
+        Notification::assertSentTo($user, SubscriptionUpdateNotification::class, function (SubscriptionUpdateNotification $notification) use ($stripeSubscription): bool {
+            return $notification->subscription->is($stripeSubscription)
+                && $notification->event === SubscriptionUpdateNotification::CANCELLATION_SCHEDULED
+                && ($notification->context['by'] ?? null) === SubscriptionUpdateNotification::BY_STORE_SWITCH;
+        });
     }
 
     public function test_new_purchase_cancels_previous_active_subscription(): void

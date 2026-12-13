@@ -30,6 +30,7 @@ class Subscription extends Model
         'ends_at',
         'store',
         'payment_failed_at',
+        'store_grace_ends_at',
         'granted_by',
         'grant_note',
     ];
@@ -41,6 +42,7 @@ class Subscription extends Model
         'canceled_at' => 'datetime',
         'ends_at' => 'datetime',
         'payment_failed_at' => 'datetime',
+        'store_grace_ends_at' => 'datetime',
     ];
 
     protected static function booted(): void
@@ -53,7 +55,14 @@ class Subscription extends Model
 
             if ($subscription->status === 'past_due') {
                 $subscription->payment_failed_at ??= now();
-            } elseif (in_array($subscription->status, ['active', 'trialing'], true)) {
+
+                return;
+            }
+
+            // The store's grace belongs to that one failed renewal.
+            $subscription->store_grace_ends_at = null;
+
+            if (in_array($subscription->status, ['active', 'trialing'], true)) {
                 $subscription->payment_failed_at = null;
             }
         });
@@ -101,8 +110,12 @@ class Subscription extends Model
                         ->where(fn (Builder $p) => $p->whereNull('current_period_end')->orWhere('current_period_end', '>', $now));
                 })->orWhere(function (Builder $grace) use ($now): void {
                     $grace->where('status', 'past_due')
-                        ->whereNotNull('payment_failed_at')
-                        ->where('payment_failed_at', '>', $now->copy()->subDays(self::paymentGraceDays()));
+                        ->where(function (Builder $window) use ($now): void {
+                            $window->where(function (Builder $ours) use ($now): void {
+                                $ours->whereNotNull('payment_failed_at')
+                                    ->where('payment_failed_at', '>', $now->copy()->subDays(self::paymentGraceDays()));
+                            })->orWhere('store_grace_ends_at', '>', $now);
+                        });
                 });
             });
     }
@@ -115,24 +128,68 @@ class Subscription extends Model
         }
 
         if ($this->status === 'past_due') {
-            return $this->payment_failed_at !== null
-                && $this->payment_failed_at->gt(now()->subDays(self::paymentGraceDays()));
+            return $this->graceEndsAt()?->isFuture() ?? false;
         }
 
         return $this->isActive();
     }
 
-    /** When access ends if the failed payment is not fixed, or null when nothing has failed. */
+    /**
+     * When access ends if the failed payment is not fixed, or null when nothing has failed: our
+     * grace days, or the App Store / Google Play grace period when that is longer.
+     */
     public function graceEndsAt(): ?Carbon
     {
-        return $this->status === 'past_due' && $this->payment_failed_at !== null
-            ? $this->payment_failed_at->copy()->addDays(self::paymentGraceDays())
-            : null;
+        if ($this->status !== 'past_due') {
+            return null;
+        }
+
+        $ours = $this->payment_failed_at?->copy()->addDays(self::paymentGraceDays());
+        $store = $this->store_grace_ends_at?->copy();
+
+        if ($ours === null || $store === null) {
+            return $ours ?? $store;
+        }
+
+        return $store->gt($ours) ? $store : $ours;
     }
 
     public function isComplimentary(): bool
     {
         return $this->platform === self::PLATFORM_COMPLIMENTARY;
+    }
+
+    /** Billed by the App Store or Google Play (through RevenueCat). */
+    public function isStoreBilled(): bool
+    {
+        return $this->platform === 'revenuecat';
+    }
+
+    public function isPlayStore(): bool
+    {
+        return strtoupper((string) $this->store) === 'PLAY_STORE';
+    }
+
+    /** The store's name as members know it, or null when the web bills it. */
+    public function storeName(): ?string
+    {
+        if (! $this->isStoreBilled()) {
+            return null;
+        }
+
+        return $this->isPlayStore() ? 'Google Play' : 'the App Store';
+    }
+
+    /** Where the member manages a store subscription: their payment method, auto-renew, cancel. */
+    public function storeManagementUrl(): ?string
+    {
+        if (! $this->isStoreBilled()) {
+            return null;
+        }
+
+        return $this->isPlayStore()
+            ? 'https://play.google.com/store/account/subscriptions'
+            : 'https://apps.apple.com/account/subscriptions';
     }
 
     public function grantedBy(): BelongsTo

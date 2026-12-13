@@ -47,6 +47,9 @@ class SubscriptionUpdateNotification extends Notification implements ShouldQueue
 
     public const BY_SYSTEM = 'system';
 
+    /** The member subscribed in the App Store or Google Play, so the web subscription stops renewing. */
+    public const BY_STORE_SWITCH = 'store_switch';
+
     /** Why a subscription ended. */
     public const ENDED_PERIOD_OVER = 'period_over';
 
@@ -59,11 +62,14 @@ class SubscriptionUpdateNotification extends Notification implements ShouldQueue
     /** The member canceled while a renewal was unpaid, so it ended at once with nothing charged. */
     public const ENDED_BY_MEMBER_UNPAID = 'member_unpaid';
 
+    /** The member subscribed in the App Store or Google Play while a web renewal was unpaid. */
+    public const ENDED_REPLACED_BY_STORE = 'replaced_by_store';
+
     /** A complimentary plan reached the end date the admin set. */
     public const ENDED_COMPLIMENTARY_OVER = 'complimentary_over';
 
     /**
-     * @param  array{by?: string, reason?: string}  $context
+     * @param  array{by?: string, reason?: string, store?: string}  $context
      */
     public function __construct(
         public string $event,
@@ -111,6 +117,9 @@ class SubscriptionUpdateNotification extends Notification implements ShouldQueue
         $plansUrl = $this->frontendUrl('/mu/subscription');
         $renewsOn = $this->date($this->subscription->current_period_end);
         $endsOn = $this->date($this->subscription->ends_at ?? $this->subscription->current_period_end);
+        $by = $this->context['by'] ?? null;
+        $isStoreSwitch = $by === self::BY_STORE_SWITCH;
+        $newStore = $this->context['store'] ?? 'the app';
         $manageNote = $isStore
             ? "You can manage or cancel this subscription anytime in your {$storeName} subscription settings."
             : 'You can cancel anytime from Settings → Billing History. You keep your benefits until the end of the period you paid for.';
@@ -168,12 +177,15 @@ class SubscriptionUpdateNotification extends Notification implements ShouldQueue
             self::CANCELLATION_SCHEDULED => [
                 ...$base,
                 'subject' => "Your {$plan} subscription will end on {$endsOn}",
-                'heading' => ($this->context['by'] ?? null) === self::BY_ADMIN
-                    ? 'Your subscription has been canceled'
-                    : 'Your cancellation is confirmed',
+                'heading' => match ($by) {
+                    self::BY_ADMIN => 'Your subscription has been canceled',
+                    self::BY_STORE_SWITCH => "Your web subscription won't renew",
+                    default => 'Your cancellation is confirmed',
+                },
                 'paragraphs' => [
-                    match ($this->context['by'] ?? null) {
+                    match ($by) {
                         self::BY_ADMIN => "Our team has canceled your {$plan} subscription. You won't be charged again, and you keep your benefits until {$endsOn}.",
+                        self::BY_STORE_SWITCH => "You subscribed to Mind Unite in {$newStore}, so we turned off renewal of your {$plan} subscription on the website so that you are not billed twice. You won't be charged for it again, and you keep its benefits until {$endsOn}.",
                         self::BY_STORE => "You turned off auto-renew in {$storeName}. You won't be charged again, and you keep your benefits until {$endsOn}.",
                         default => "Your {$plan} subscription won't renew. You won't be charged again, and you keep your benefits until {$endsOn}.",
                     },
@@ -185,13 +197,15 @@ class SubscriptionUpdateNotification extends Notification implements ShouldQueue
                 ],
                 'badge' => "Won't renew",
                 'tone' => 'warning',
-                'buttonLabel' => $isStore ? null : 'Keep my subscription',
-                'buttonUrl' => $isStore ? null : $billingUrl,
-                'note' => ($this->context['by'] ?? null) === self::BY_ADMIN
-                    ? 'If you think this is a mistake, reply to this email or contact us and we will look into it.'
-                    : ($isStore
+                'buttonLabel' => $isStore || $isStoreSwitch ? null : 'Keep my subscription',
+                'buttonUrl' => $isStore || $isStoreSwitch ? null : $billingUrl,
+                'note' => match (true) {
+                    $by === self::BY_ADMIN => 'If you think this is a mistake, reply to this email or contact us and we will look into it.',
+                    $isStoreSwitch => "Your plan now continues through {$newStore}, where you can manage or cancel it.",
+                    default => ($isStore
                         ? "Changed your mind? Turn auto-renew back on in your {$storeName} subscription settings before {$endsOn}."
                         : "Changed your mind? Choose \"Keep Subscription\" in Settings → Billing History before {$endsOn}."),
+                },
             ],
             self::RESUMED => [
                 ...$base,
@@ -258,6 +272,7 @@ class SubscriptionUpdateNotification extends Notification implements ShouldQueue
                         self::ENDED_PAYMENT_FAILED => "We couldn't collect payment for your {$plan} subscription after several attempts, so it has ended. You won't be charged again.",
                         self::ENDED_REFUNDED => "Your payment for {$plan} was refunded, so the subscription has ended.",
                         self::ENDED_BY_MEMBER_UNPAID => "You canceled your {$plan} subscription. Your last renewal payment hadn't gone through, so it ended right away and the unpaid amount was dropped. You won't be charged.",
+                        self::ENDED_REPLACED_BY_STORE => "You subscribed to Mind Unite in {$newStore}, so we ended your {$plan} subscription on the website. Its last renewal payment hadn't gone through, and that unpaid amount was dropped, so you won't be charged for it.",
                         default => "Your {$plan} subscription reached the end of its paid period and was not renewed.",
                     },
                 ],

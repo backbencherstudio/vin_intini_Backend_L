@@ -8,8 +8,6 @@ use App\Models\Plan;
 use App\Models\Subscription;
 use App\Models\User;
 use App\Notifications\SubscriptionUpdateNotification;
-use App\Services\Billing\RevenueCatException;
-use App\Services\Billing\RevenueCatService;
 use App\Services\Billing\StripeService;
 use App\Services\Billing\SubscriptionNotifier;
 use Illuminate\Http\JsonResponse;
@@ -30,7 +28,6 @@ class SubscriptionManagementController extends Controller
 
     public function __construct(
         private readonly StripeService $stripe,
-        private readonly RevenueCatService $revenueCat,
         private readonly SubscriptionNotifier $notifier,
     ) {}
 
@@ -236,50 +233,17 @@ class SubscriptionManagementController extends Controller
         }
 
         if ($subscription->platform === 'revenuecat') {
-            $entitlementId = $subscription->plan?->revenuecat_entitlement_identifier;
-
-            if (! $entitlementId) {
-                return response()->json([
-                    'success' => false,
-                    'message' => 'This subscription is not linked to a RevenueCat entitlement.',
-                ], 422);
-            }
-
-            $appUserId = $subscription->provider_customer_id
-                ?? ($subscription->user ? $this->revenueCat->appUserIdFor($subscription->user) : null);
-
-            if (! $appUserId) {
-                return response()->json([
-                    'success' => false,
-                    'message' => 'This subscription has no RevenueCat customer reference.',
-                ], 422);
-            }
-
-            try {
-                $this->revenueCat->revokeEntitlements($appUserId, [$entitlementId]);
-            } catch (RevenueCatException $e) {
-                Log::warning('Admin could not revoke a RevenueCat entitlement.', ['subscription_id' => $subscription->id, 'error' => $e->getMessage()]);
-
-                return response()->json([
-                    'success' => false,
-                    'message' => 'RevenueCat could not revoke this subscription right now. Please try again in a few minutes.',
-                ], 422);
-            }
-
-            $subscription->update([
-                'status' => 'canceled',
-                'cancel_at_period_end' => false,
-                'canceled_at' => now(),
-                'ends_at' => now(),
-            ]);
-
-            $this->notifier->ended($subscription, SubscriptionUpdateNotification::ENDED_BY_ADMIN);
+            // Apple and Google bill store subscriptions, and neither lets us stop one: ending access
+            // here would leave the member paying for nothing, and the next renewal would bring it back.
+            $isPlayStore = strtoupper((string) $subscription->store) === 'PLAY_STORE';
 
             return response()->json([
-                'success' => true,
-                'message' => 'Subscription access has been revoked immediately.',
-                'data' => $subscription,
-            ], 200);
+                'success' => false,
+                'message' => $isPlayStore
+                    ? 'This subscription is billed by Google Play, so it cannot be canceled here. The member can cancel it in their Google Play subscriptions. To refund or revoke it, use the order in the Google Play Console.'
+                    : 'This subscription is billed by the App Store, so it cannot be canceled here. The member can cancel it in their App Store subscriptions, and refunds are requested from Apple at reportaproblem.apple.com.',
+                'data' => ['reason' => 'store_managed'],
+            ], 422);
         }
 
         return response()->json([
@@ -304,6 +268,15 @@ class SubscriptionManagementController extends Controller
             return response()->json([
                 'success' => false,
                 'message' => 'App store subscriptions can only be resumed by the member in their store account.',
+            ], 422);
+        }
+
+        $storeSubscription = $subscription->user?->billingStoreSubscription();
+
+        if ($storeSubscription instanceof Subscription) {
+            return response()->json([
+                'success' => false,
+                'message' => "This member now subscribes through {$storeSubscription->storeName()}. Resuming the web subscription would bill them twice.",
             ], 422);
         }
 

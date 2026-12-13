@@ -4,6 +4,7 @@ namespace App\Services\Billing;
 
 use App\Models\User;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Log;
 
 class RevenueCatService
 {
@@ -48,25 +49,30 @@ class RevenueCatService
 
     public function getCustomer(string $appUserId): array
     {
-        return $this->get("/v2/projects/{$this->getProjectId()}/customers/{$appUserId}");
+        return $this->get("/v2/projects/{$this->getProjectId()}/customers/".rawurlencode($appUserId));
     }
 
     public function getCustomerSubscriptions(string $appUserId): array
     {
-        return $this->get("/v2/projects/{$this->getProjectId()}/customers/{$appUserId}/subscriptions");
+        return $this->get("/v2/projects/{$this->getProjectId()}/customers/".rawurlencode($appUserId).'/subscriptions');
     }
 
     /**
-     * Immediately revoke the given entitlements for a customer. This ends
-     * access right away (used by admin/user cancellation flows).
+     * Revoke entitlements that were granted through RevenueCat (promotional grants). An
+     * entitlement bought in the App Store or Google Play cannot be revoked this way: only the
+     * member can cancel it in the store, and only the store can refund it.
      *
      * @param  array<int, string>  $entitlementIds
+     * @return list<array<string, mixed>>
      */
     public function revokeEntitlements(string $appUserId, array $entitlementIds): array
     {
-        return $this->post(
-            "/v2/projects/{$this->getProjectId()}/customers/{$appUserId}/revoke_entitlements",
-            ['entitlements' => array_values($entitlementIds)],
+        return array_map(
+            fn (string $entitlementId): array => $this->post(
+                "/v2/projects/{$this->getProjectId()}/customers/".rawurlencode($appUserId).'/actions/revoke_granted_entitlement',
+                ['entitlement_id' => $entitlementId],
+            ),
+            array_values($entitlementIds),
         );
     }
 
@@ -253,8 +259,8 @@ class RevenueCatService
         $next = $uri;
 
         do {
-            if (str_starts_with($next, $this->baseUrl)) {
-                $next = substr($next, strlen($this->baseUrl));
+            if (str_starts_with($next, $this->getBaseUrl())) {
+                $next = substr($next, strlen($this->getBaseUrl()));
             }
 
             $data = $this->get($next);
@@ -305,95 +311,126 @@ class RevenueCatService
     }
 
     /**
-     * Verify a RevenueCat in-app purchase transaction against customer / store records.
+     * Verify an in-app purchase the app reports (a boost, bought as a one-time purchase) against
+     * the member's RevenueCat purchases: it must exist for this member, not be refunded, be a real
+     * (not sandbox) purchase in production, and be one of the expected store products.
      *
-     * @return array{
-     *     valid: bool,
-     *     app_user_id: string|null,
-     *     product_id: string|null,
-     *     environment: string|null,
-     *     is_refunded: bool,
-     *     error?: string
-     * }
+     * @param  string|list<string>|null  $expectedStoreProducts  store product identifiers that are accepted
+     * @return array{valid: bool, app_user_id: string|null, product_id: string|null, environment: string|null, is_refunded: bool, error?: string}
      */
-    public function verifyTransaction(string $appUserId, string $transactionId, ?string $expectedStoreProduct = null): array
+    public function verifyTransaction(string $appUserId, string $transactionId, string|array|null $expectedStoreProducts = null): array
     {
-        if ($this->getApiKey() && $this->getProjectId() && (! app()->environment('testing') || config('revenuecat.force_live_verification'))) {
-            try {
-                $customer = $this->getCustomer($appUserId);
-                $items = array_merge(
-                    $customer['items'] ?? [],
-                    $customer['non_subscriptions'] ?? [],
-                    $customer['subscriptions'] ?? []
-                );
+        $expected = array_values(array_filter((array) $expectedStoreProducts));
 
-                $matched = null;
-                foreach ($items as $item) {
-                    if (($item['transaction_id'] ?? $item['id'] ?? null) === $transactionId ||
-                        ($item['original_transaction_id'] ?? null) === $transactionId) {
-                        $matched = $item;
-                        break;
-                    }
-                }
-
-                if (! $matched) {
-                    return ['valid' => false, 'app_user_id' => $appUserId, 'product_id' => null, 'environment' => null, 'is_refunded' => false, 'error' => 'Transaction not found in RevenueCat customer records.'];
-                }
-
-                if (! empty($matched['is_refunded']) || ! empty($matched['refunded_at'])) {
-                    return ['valid' => false, 'app_user_id' => $appUserId, 'product_id' => $matched['product_id'] ?? null, 'environment' => $matched['environment'] ?? null, 'is_refunded' => true, 'error' => 'This transaction was refunded or revoked.'];
-                }
-
-                if (app()->environment('production') && ($matched['environment'] ?? '') === 'sandbox') {
-                    return ['valid' => false, 'app_user_id' => $appUserId, 'product_id' => $matched['product_id'] ?? null, 'environment' => 'sandbox', 'is_refunded' => false, 'error' => 'Sandbox transactions cannot be used in production.'];
-                }
-
-                if ($expectedStoreProduct && isset($matched['product_id']) && $matched['product_id'] !== $expectedStoreProduct) {
-                    return ['valid' => false, 'app_user_id' => $appUserId, 'product_id' => $matched['product_id'] ?? null, 'environment' => $matched['environment'] ?? null, 'is_refunded' => false, 'error' => 'Transaction product does not match the selected boost package.'];
-                }
-
-                return [
-                    'valid' => true,
-                    'app_user_id' => $appUserId,
-                    'product_id' => $matched['product_id'] ?? $expectedStoreProduct,
-                    'environment' => $matched['environment'] ?? 'production',
-                    'is_refunded' => false,
-                ];
-            } catch (\Throwable $e) {
-                return ['valid' => false, 'app_user_id' => $appUserId, 'product_id' => null, 'environment' => null, 'is_refunded' => false, 'error' => 'RevenueCat verification failed: '.$e->getMessage()];
+        if (! $this->isConfigured()) {
+            // A store purchase that cannot be checked is never accepted on a real server.
+            if (! app()->environment(['local', 'testing'])) {
+                return $this->verification(false, $appUserId, null, null, 'In-app purchases are not available right now. Please try again later.');
             }
+
+            return $this->offlineVerification($appUserId, $transactionId, $expected[0] ?? null);
         }
 
-        // Offline / testing fallback patterns when RevenueCat API keys are not configured
-        if (str_contains($transactionId, 'invalid') || str_contains($transactionId, 'invented')) {
-            return ['valid' => false, 'app_user_id' => $appUserId, 'product_id' => null, 'environment' => null, 'is_refunded' => false, 'error' => 'Transaction not found in store records.'];
+        try {
+            $purchase = $this->findCustomerPurchase($appUserId, $transactionId);
+            $storeProduct = $purchase !== null ? $this->storeIdentifierFor((string) ($purchase['product_id'] ?? '')) : null;
+        } catch (\Throwable $e) {
+            Log::warning('RevenueCat purchase verification failed.', ['error' => $e->getMessage()]);
+
+            return $this->verification(false, $appUserId, null, null, 'We could not verify this purchase with the app store right now. Please try again in a few minutes.');
         }
 
-        if (str_contains($transactionId, 'refunded')) {
-            return ['valid' => false, 'app_user_id' => $appUserId, 'product_id' => $expectedStoreProduct, 'environment' => 'sandbox', 'is_refunded' => true, 'error' => 'This transaction was refunded.'];
+        if ($purchase === null) {
+            return $this->verification(false, $appUserId, null, null, 'This purchase was not found for your account.');
         }
 
-        if (str_contains($transactionId, 'wrong_user')) {
-            return ['valid' => false, 'app_user_id' => 'different_user', 'product_id' => $expectedStoreProduct, 'environment' => 'sandbox', 'is_refunded' => false, 'error' => 'This transaction belongs to another user.'];
+        $environment = strtolower((string) ($purchase['environment'] ?? 'production'));
+
+        if (($purchase['status'] ?? null) === 'refunded') {
+            return $this->verification(false, $appUserId, $storeProduct, $environment, 'This purchase was refunded.', true);
         }
 
-        if (str_contains($transactionId, 'wrong_product')) {
-            return ['valid' => false, 'app_user_id' => $appUserId, 'product_id' => 'wrong_prod_id', 'environment' => 'sandbox', 'is_refunded' => false, 'error' => 'Transaction does not match the chosen package.'];
+        if ($environment === 'sandbox' && app()->isProduction() && ! config('revenuecat.accept_sandbox')) {
+            return $this->verification(false, $appUserId, $storeProduct, $environment, 'Test purchases cannot be used here.');
         }
 
-        if (app()->environment('production') || str_contains($transactionId, 'sandbox_in_prod')) {
-            if (str_contains($transactionId, 'sandbox')) {
-                return ['valid' => false, 'app_user_id' => $appUserId, 'product_id' => $expectedStoreProduct, 'environment' => 'sandbox', 'is_refunded' => false, 'error' => 'Sandbox transactions cannot be used in production.'];
-            }
+        if ($expected !== [] && ! in_array($storeProduct, $expected, true)) {
+            return $this->verification(false, $appUserId, $storeProduct, $environment, 'This purchase is for a different boost package.');
         }
 
-        return [
-            'valid' => true,
+        return $this->verification(true, $appUserId, $storeProduct, $environment);
+    }
+
+    /** Both the secret API key and the project are needed to call RevenueCat. */
+    public function isConfigured(): bool
+    {
+        return $this->getApiKey() !== '' && $this->getProjectId() !== '';
+    }
+
+    /**
+     * @return array{valid: bool, app_user_id: string|null, product_id: string|null, environment: string|null, is_refunded: bool, error?: string}
+     */
+    private function verification(bool $valid, ?string $appUserId, ?string $productId, ?string $environment, ?string $error = null, bool $isRefunded = false): array
+    {
+        $result = [
+            'valid' => $valid,
             'app_user_id' => $appUserId,
-            'product_id' => $expectedStoreProduct,
-            'environment' => 'sandbox',
-            'is_refunded' => false,
+            'product_id' => $productId,
+            'environment' => $environment,
+            'is_refunded' => $isRefunded,
         ];
+
+        if ($error !== null) {
+            $result['error'] = $error;
+        }
+
+        return $result;
+    }
+
+    /**
+     * The member's one-time purchase whose store id (Apple transaction id, Google order id) or
+     * RevenueCat id is the one given. Listing the member's own purchases also proves ownership.
+     *
+     * @return array<string, mixed>|null
+     */
+    private function findCustomerPurchase(string $appUserId, string $transactionId): ?array
+    {
+        $purchases = $this->listAll("/v2/projects/{$this->getProjectId()}/customers/".rawurlencode($appUserId).'/purchases?limit=100');
+
+        foreach ($purchases as $purchase) {
+            if (($purchase['store_purchase_identifier'] ?? null) === $transactionId || ($purchase['id'] ?? null) === $transactionId) {
+                return $purchase;
+            }
+        }
+
+        return null;
+    }
+
+    /** The App Store / Google Play identifier of a RevenueCat product (prod...). */
+    private function storeIdentifierFor(string $productId): ?string
+    {
+        if ($productId === '') {
+            return null;
+        }
+
+        return $this->getProduct($productId)['store_identifier'] ?? null;
+    }
+
+    /**
+     * Local development and tests, where RevenueCat is not set up: the transaction id decides the outcome.
+     *
+     * @return array{valid: bool, app_user_id: string|null, product_id: string|null, environment: string|null, is_refunded: bool, error?: string}
+     */
+    private function offlineVerification(string $appUserId, string $transactionId, ?string $expectedStoreProduct): array
+    {
+        return match (true) {
+            str_contains($transactionId, 'invalid'), str_contains($transactionId, 'invented') => $this->verification(false, $appUserId, null, null, 'Transaction not found in store records.'),
+            str_contains($transactionId, 'refunded') => $this->verification(false, $appUserId, $expectedStoreProduct, 'sandbox', 'This transaction was refunded.', true),
+            str_contains($transactionId, 'wrong_user') => $this->verification(false, 'different_user', $expectedStoreProduct, 'sandbox', 'This transaction belongs to another user.'),
+            str_contains($transactionId, 'wrong_product') => $this->verification(false, $appUserId, 'wrong_prod_id', 'sandbox', 'Transaction does not match the chosen package.'),
+            str_contains($transactionId, 'sandbox_in_prod') => $this->verification(false, $appUserId, $expectedStoreProduct, 'sandbox', 'Sandbox transactions cannot be used in production.'),
+            default => $this->verification(true, $appUserId, $expectedStoreProduct, 'sandbox'),
+        };
     }
 
     private function get(string $uri): array

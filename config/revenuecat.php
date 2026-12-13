@@ -25,6 +25,19 @@ return [
 
     /*
     |--------------------------------------------------------------------------
+    | Sandbox Purchases
+    |--------------------------------------------------------------------------
+    |
+    | TestFlight and App Review purchases are free sandbox purchases. In
+    | production they never unlock a plan or a boost. A staging server that
+    | runs with APP_ENV=production may turn this on to test the app.
+    |
+    */
+
+    'accept_sandbox' => (bool) env('REVENUECAT_ACCEPT_SANDBOX', false),
+
+    /*
+    |--------------------------------------------------------------------------
     | App User ID
     |--------------------------------------------------------------------------
     |

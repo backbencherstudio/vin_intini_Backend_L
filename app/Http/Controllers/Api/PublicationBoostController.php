@@ -130,6 +130,14 @@ class PublicationBoostController extends Controller
             'custom_days' => ['nullable', 'integer', 'min:1', 'max:365'],
         ]);
 
+        // An app purchase is paid in the store: there is no email code to send.
+        if (($validated['checkout_type'] ?? 'stripe') === 'revenuecat') {
+            return response()->json([
+                'success' => false,
+                'message' => 'This boost package is purchased in the app store. Complete the purchase in the app and your boost will activate automatically.',
+            ], 422);
+        }
+
         $publication = $this->findPublication($id);
         $user = $request->user();
 
@@ -169,13 +177,17 @@ class PublicationBoostController extends Controller
 
         $validated = $request->validate([
             'checkout_type' => ['required', 'string', 'in:stripe,revenuecat'],
-            'boost_package_id' => ['nullable', 'integer', 'exists:boost_packages,id'],
-            'custom_days' => ['nullable', 'integer', 'min:1', 'max:365'],
+            'boost_package_id' => ['required_if:checkout_type,revenuecat', 'nullable', 'integer', 'exists:boost_packages,id'],
+            'custom_days' => ['prohibited_if:checkout_type,revenuecat', 'nullable', 'integer', 'min:1', 'max:365'],
             'otp' => ['required_if:checkout_type,stripe', 'nullable', 'digits:4'],
             'payment_method' => ['required_if:checkout_type,stripe', 'string'],
+            'revenuecat_transaction_id' => ['required_if:checkout_type,revenuecat', 'string', 'max:255'],
             'network_type' => ['nullable', 'string', 'in:psychology,neuroscience'],
             'placements' => ['nullable', 'array'],
             'placements.*' => ['string'],
+        ], [
+            'custom_days.prohibited_if' => 'Custom duration boosting is only available for web checkout via Stripe. Mobile app purchases must select a preset boost package.',
+            'boost_package_id.required_if' => 'Please select a preset boost package for mobile app purchases.',
         ]);
 
         $publication = $this->findPublication($id);
@@ -187,6 +199,26 @@ class PublicationBoostController extends Controller
 
         if (($planError = $this->ensureBoostPlan($user)) instanceof JsonResponse) {
             return $planError;
+        }
+
+        // Mobile app: paid in the App Store / Google Play, verified with RevenueCat.
+        if ($validated['checkout_type'] === 'revenuecat') {
+            $result = $this->boostPaymentService->activateRevenueCatBoost($user, $publication, $validated);
+            $publication->refresh();
+
+            return response()->json([
+                'success' => true,
+                'message' => $result['message'],
+                'data' => [
+                    'campaign' => new AdCampaignResource($result['campaign']),
+                    'publication' => [
+                        'id' => $publication->id,
+                        'title' => $publication->title,
+                        'is_boosted' => (bool) $publication->is_boosted,
+                        'boost_expires_at' => $publication->boost_expires_at?->toIso8601String(),
+                    ],
+                ],
+            ], 201);
         }
 
         // Verify OTP

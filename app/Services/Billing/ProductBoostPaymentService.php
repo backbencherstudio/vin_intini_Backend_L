@@ -13,6 +13,7 @@ use App\Models\User;
 use App\Notifications\CampaignActivatedNotification;
 use App\Services\Advertising\BoostSettingService;
 use App\Services\Advertising\ProductBoostProjection;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
@@ -340,7 +341,9 @@ class ProductBoostPaymentService
     }
 
     /**
-     * Activate a boost campaign purchased via RevenueCat in-app purchase (iOS/Android).
+     * Activate a boost bought as an in-app purchase (App Store / Google Play, through RevenueCat),
+     * for a product or a publication. The purchase is checked with RevenueCat first, and one store
+     * purchase activates one boost only.
      *
      * @param  array{
      *     boost_package_id: int,
@@ -352,15 +355,15 @@ class ProductBoostPaymentService
      *     success: bool,
      *     message: string,
      *     campaign: AdCampaign,
-     *     product: IndustryProduct
+     *     product: IndustryProduct|Publication
      * }
      *
      * @throws ValidationException
      */
-    public function activateRevenueCatBoost(User $user, IndustryProduct $product, array $params): array
+    public function activateRevenueCatBoost(User $user, IndustryProduct|Publication $product, array $params): array
     {
         $packageId = $params['boost_package_id'] ?? null;
-        $transactionId = $params['revenuecat_transaction_id'] ?? null;
+        $transactionId = trim((string) ($params['revenuecat_transaction_id'] ?? ''));
 
         if (! empty($params['custom_days'])) {
             throw ValidationException::withMessages([
@@ -368,25 +371,62 @@ class ProductBoostPaymentService
             ]);
         }
 
-        if (! $packageId || ! $transactionId) {
+        if (! $packageId || $transactionId === '') {
             throw ValidationException::withMessages([
                 'package' => ['Boost package and RevenueCat transaction ID are required.'],
             ]);
         }
 
+        // The same packages as on the website: publications are boosted with the product packages too.
+        $eligibleTargets = $product instanceof Publication
+            ? [BoostTargetEntity::PUBLICATION->value, BoostTargetEntity::PRODUCT->value, BoostTargetEntity::ALL->value]
+            : [BoostTargetEntity::PRODUCT->value, BoostTargetEntity::ALL->value];
         $package = BoostPackage::where('status', 'active')
-            ->whereIn('target_entity', [BoostTargetEntity::PRODUCT->value, BoostTargetEntity::ALL->value])
+            ->whereIn('target_entity', $eligibleTargets)
             ->find($packageId);
         if (! $package) {
             throw ValidationException::withMessages([
-                'boost_package_id' => ['The selected boost package is invalid, inactive, or not eligible for products.'],
+                'boost_package_id' => ['The selected boost package is invalid, inactive, or not eligible for this boost.'],
             ]);
         }
 
+        // Without its store product ids, any cheaper purchase could be passed off as this package.
+        if (! $package->revenuecat_store_identifier_ios && ! $package->revenuecat_store_identifier_android) {
+            throw ValidationException::withMessages([
+                'boost_package_id' => ['This boost package is not available in the app yet.'],
+            ]);
+        }
+
+        // Two quick requests with the same purchase must not activate two boosts.
+        $lock = Cache::lock('revenuecat-boost:'.sha1($transactionId), 30);
+
+        if (! $lock->get()) {
+            throw ValidationException::withMessages([
+                'revenuecat_transaction_id' => ['This purchase is already being activated. Please wait a moment.'],
+            ]);
+        }
+
+        try {
+            return $this->activateVerifiedRevenueCatBoost($user, $product, $package, $transactionId, $params);
+        } finally {
+            $lock->release();
+        }
+    }
+
+    /**
+     * @param  array<string, mixed>  $params
+     * @return array{success: bool, message: string, campaign: AdCampaign, product: IndustryProduct|Publication}
+     *
+     * @throws ValidationException
+     */
+    private function activateVerifiedRevenueCatBoost(User $user, IndustryProduct|Publication $product, BoostPackage $package, string $transactionId, array $params): array
+    {
         // Prevent duplicate crediting of the same store transaction
         $existing = AdCampaign::where('revenuecat_transaction_id', $transactionId)->first();
         if ($existing) {
-            if ((int) $existing->user_id !== (int) $user->id || (int) $existing->boostable_id !== (int) $product->id) {
+            if ((int) $existing->user_id !== (int) $user->id
+                || (int) $existing->boostable_id !== (int) $product->id
+                || $existing->boostable_type !== $product::class) {
                 throw ValidationException::withMessages([
                     'revenuecat_transaction_id' => ['This transaction ID is already associated with another account or target.'],
                 ]);
@@ -400,13 +440,12 @@ class ProductBoostPaymentService
             ];
         }
 
-        // Server-side verify transaction with RevenueCat
-        $appUserId = $this->revenueCat->appUserIdFor($user);
-        $expectedProduct = ($params['platform'] ?? null) === 'android'
-            ? ($package->revenuecat_store_identifier_android ?? $package->revenuecat_store_identifier_ios)
-            : ($package->revenuecat_store_identifier_ios ?? $package->revenuecat_store_identifier_android);
-
-        $verification = $this->revenueCat->verifyTransaction($appUserId, $transactionId, $expectedProduct);
+        // Server-side verify transaction with RevenueCat: either store's product of this package is accepted.
+        $verification = $this->revenueCat->verifyTransaction(
+            $this->revenueCat->appUserIdFor($user),
+            $transactionId,
+            array_values(array_filter([$package->revenuecat_store_identifier_ios, $package->revenuecat_store_identifier_android])),
+        );
         if (! ($verification['valid'] ?? false)) {
             throw ValidationException::withMessages([
                 'revenuecat_transaction_id' => [$verification['error'] ?? 'The provided transaction could not be verified with the app store.'],
@@ -423,29 +462,30 @@ class ProductBoostPaymentService
                 ? $product->boost_expires_at
                 : now();
 
-            $startsAt = now();
-            $endsAt = $baseDate->copy()->addDays($durationDays);
-
             $campaign = AdCampaign::create([
-                'boostable_type' => IndustryProduct::class,
+                'boostable_type' => $product::class,
                 'boostable_id' => $product->id,
                 'user_id' => $user->id,
-                'industry_id' => $product->industry_id,
+                'industry_id' => $product->industry_id ?? $user->industry?->id,
                 'boost_package_id' => $package->id,
-                'ad_type' => 'product',
+                'ad_type' => $product instanceof Publication ? 'publication' : 'product',
                 'network_type' => $networkType,
                 'placements' => $placements,
                 'amount_paid' => $amount,
                 'currency' => 'USD',
                 'duration_days' => $durationDays,
-                'starts_at' => $startsAt,
-                'ends_at' => $endsAt,
+                'starts_at' => now(),
+                'ends_at' => $baseDate->copy()->addDays($durationDays),
                 'status' => AdCampaignStatus::ACTIVE,
                 'revenuecat_transaction_id' => $transactionId,
                 'payment_platform' => 'revenuecat',
             ]);
 
-            ProductBoostProjection::projectFor($product);
+            if ($product instanceof Publication) {
+                ProductBoostProjection::projectForPublication($product);
+            } else {
+                ProductBoostProjection::projectFor($product);
+            }
 
             Transaction::create([
                 'provider_transaction_id' => $transactionId,

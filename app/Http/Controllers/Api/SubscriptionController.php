@@ -127,8 +127,8 @@ class SubscriptionController extends Controller
 
         $user = $request->user();
 
-        if ($this->hasActiveSubscription($user)) {
-            return $this->alreadySubscribedResponse($user);
+        if (($blocked = $this->checkoutBlockedResponse($user)) instanceof JsonResponse) {
+            return $blocked;
         }
 
         return $this->sendOtpToUser($user, (bool) ($validated['resend'] ?? false));
@@ -179,8 +179,8 @@ class SubscriptionController extends Controller
         }
 
         try {
-            if ($this->hasActiveSubscription($user)) {
-                return $this->alreadySubscribedResponse($user);
+            if (($blocked = $this->checkoutBlockedResponse($user)) instanceof JsonResponse) {
+                return $blocked;
             }
 
             if (! $this->verifyOtp($user, $validated['otp'])) {
@@ -214,11 +214,11 @@ class SubscriptionController extends Controller
         }
 
         if (! $subscription || ! $subscription->grantsAccess()) {
-            // The grace days of a failed renewal are over: the plan is paused, and a new card brings it back.
+            // The grace days of a failed renewal are over: the plan is paused, and a new card (or, for
+            // a store subscription, a fixed payment method in the store) brings it back.
             $isPausedForPayment = $subscription instanceof Subscription
-                && $subscription->platform === 'stripe'
-                && $subscription->provider_subscription_id
-                && in_array($subscription->status, ['past_due', 'unpaid'], true);
+                && (($subscription->platform === 'stripe' && $subscription->provider_subscription_id && in_array($subscription->status, ['past_due', 'unpaid'], true))
+                    || ($subscription->isStoreBilled() && $subscription->status === 'past_due' && ! $subscription->cancel_at_period_end));
 
             return response()->json([
                 'success' => true,
@@ -231,6 +231,9 @@ class SubscriptionController extends Controller
                         'subscription_id' => $subscription->id,
                         'plan' => $subscription->plan?->name,
                         'amount' => $subscription->plan?->billing_rate,
+                        'platform' => $subscription->platform,
+                        'store' => $subscription->store,
+                        'manageUrl' => $subscription->storeManagementUrl(),
                     ] : null,
                 ],
             ], 200);
@@ -256,6 +259,8 @@ class SubscriptionController extends Controller
                 // Store subscriptions are managed in the App Store / Google Play, not on the web.
                 'platform' => $subscription->platform,
                 'store' => $subscription->store,
+                // The App Store / Google Play page where a store subscription is managed.
+                'manageUrl' => $subscription->storeManagementUrl(),
                 'status' => $subscription->status,
                 // Given by an admin without payment: nothing to cancel or renew.
                 'isComplimentary' => $subscription->isComplimentary(),
@@ -283,6 +288,16 @@ class SubscriptionController extends Controller
             return response()->json([
                 'success' => false,
                 'message' => 'Turn auto-renew back on from the App Store or Google Play subscription settings.',
+            ], 422);
+        }
+
+        $storeSubscription = $request->user()->billingStoreSubscription();
+
+        if ($storeSubscription instanceof Subscription) {
+            return response()->json([
+                'success' => false,
+                'message' => "Your plan now continues through {$storeSubscription->storeName()}. Turning this subscription back on would bill you twice.",
+                'data' => ['reason' => 'store_subscription', 'manageUrl' => $storeSubscription->storeManagementUrl()],
             ], 422);
         }
 
@@ -744,6 +759,57 @@ class SubscriptionController extends Controller
      * A paid plan that is still live blocks buying another. A complimentary plan from an admin does
      * not: the member may start paying, and the paid plan then replaces it.
      */
+    /**
+     * Why the member cannot start a web subscription now, or null when they can. An App Store or
+     * Google Play subscription that still bills them comes first: we cannot stop it, so a web
+     * plan next to it would charge them twice.
+     */
+    private function checkoutBlockedResponse(User $user): ?JsonResponse
+    {
+        $storeSubscription = $user->billingStoreSubscription();
+
+        if ($storeSubscription instanceof Subscription) {
+            return $this->storeSubscriptionResponse($storeSubscription);
+        }
+
+        return $this->hasActiveSubscription($user) ? $this->alreadySubscribedResponse($user) : null;
+    }
+
+    private function storeSubscriptionResponse(Subscription $storeSubscription): JsonResponse
+    {
+        $store = (string) $storeSubscription->storeName();
+        $storeTitle = ucfirst($store);
+        $plan = $storeSubscription->plan?->name ?? 'your plan';
+        $endsOn = ($storeSubscription->ends_at ?? $storeSubscription->current_period_end)?->copy()
+            ->setTimezone(config('billing.display_timezone', 'America/New_York'))
+            ->format('M j, Y');
+
+        [$message, $reason] = match (true) {
+            $storeSubscription->status === 'past_due' => [
+                "Your last {$plan} renewal in {$store} didn't go through, and {$store} is still trying to collect it. Update your payment method in {$store} to keep your plan. To pay on the website instead, cancel the subscription in {$store} first so you are not charged twice.",
+                'store_payment_failed',
+            ],
+            $storeSubscription->cancel_at_period_end => [
+                "Your {$plan} plan from {$store} is active until ".($endsOn ?? 'the end of its period')." and won't renew. You can subscribe here once it ends.",
+                'store_subscription_ending',
+            ],
+            default => [
+                "You already have {$plan} through {$store}. {$storeTitle} bills it, so you can manage or change it in your {$store} subscription settings.",
+                'store_subscription',
+            ],
+        };
+
+        return response()->json([
+            'success' => false,
+            'message' => $message,
+            'data' => [
+                'reason' => $reason,
+                'store' => $storeSubscription->store,
+                'manageUrl' => $storeSubscription->storeManagementUrl(),
+            ],
+        ], 422);
+    }
+
     /** A member on a failed renewal is told to fix the card instead of buying a second plan. */
     private function alreadySubscribedResponse(User $user): JsonResponse
     {

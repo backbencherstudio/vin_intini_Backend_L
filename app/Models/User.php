@@ -538,6 +538,24 @@ class User extends Authenticatable implements JWTSubject
         return $this->hasMany(Publication::class, 'creator_id');
     }
 
+    /**
+     * The member's App Store / Google Play subscription that still bills them: one that grants the
+     * plan, or one whose renewal failed and that the store is still trying to collect. We cannot
+     * stop a store subscription, so while there is one, the website must not bill the member too.
+     */
+    public function billingStoreSubscription(): ?Subscription
+    {
+        return $this->subscriptions()
+            ->where('platform', 'revenuecat')
+            ->where(function ($query): void {
+                $query->grantingAccess()
+                    ->orWhere(fn ($retrying) => $retrying->where('status', 'past_due')->where('cancel_at_period_end', false));
+            })
+            ->with('plan')
+            ->latest('id')
+            ->first();
+    }
+
     public function activeSubscription(): ?Subscription
     {
         // A plan an admin switched off still counts: switching off only hides it from new buyers.

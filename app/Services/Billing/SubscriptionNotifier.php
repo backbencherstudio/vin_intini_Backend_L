@@ -38,7 +38,7 @@ class SubscriptionNotifier
             return;
         }
 
-        $this->send("started:{$subscription->id}", function () use ($subscription, $payment): void {
+        $this->send("started:{$subscription->id}{$this->term($subscription)}", function () use ($subscription, $payment): void {
             $this->toMember($subscription, new Update(Update::STARTED, $subscription, $payment));
             $this->toAdmins(
                 'subscription_started',
@@ -60,19 +60,26 @@ class SubscriptionNotifier
         $this->send("renewed:{$payment->id}", fn () => $this->toMember($subscription, new Update(Update::RENEWED, $subscription, $payment)));
     }
 
-    public function cancellationScheduled(Subscription $subscription, string $by): void
+    /**
+     * @param  array{store?: string}  $context
+     */
+    public function cancellationScheduled(Subscription $subscription, string $by, array $context = []): void
     {
         $endsAt = $subscription->ends_at ?? $subscription->current_period_end;
 
-        $this->send("cancel:{$subscription->id}:".($endsAt?->timestamp ?? 0), function () use ($subscription, $by, $endsAt): void {
-            $this->toMember($subscription, new Update(Update::CANCELLATION_SCHEDULED, $subscription, null, ['by' => $by]));
+        $this->send("cancel:{$subscription->id}:".($endsAt?->timestamp ?? 0), function () use ($subscription, $by, $endsAt, $context): void {
+            $this->toMember($subscription, new Update(Update::CANCELLATION_SCHEDULED, $subscription, null, [...$context, 'by' => $by]));
 
             // An admin who canceled it already knows.
             if ($by !== Update::BY_ADMIN) {
+                $accessEnds = 'Access ends '.($endsAt?->format('M j, Y') ?? 'at the end of the period').'.';
+
                 $this->toAdmins(
                     'subscription_canceled',
                     'Subscription canceled',
-                    "{$this->who($subscription)} canceled {$this->plan($subscription)}. Access ends ".($endsAt?->format('M j, Y') ?? 'at the end of the period').'.',
+                    $by === Update::BY_STORE_SWITCH
+                        ? "{$this->who($subscription)} subscribed in ".($context['store'] ?? 'the app').", so their web {$this->plan($subscription)} subscription will not renew. {$accessEnds}"
+                        : "{$this->who($subscription)} canceled {$this->plan($subscription)}. {$accessEnds}",
                     $this->overviewUrl($subscription, 'canceling'),
                     $subscription,
                 );
@@ -115,14 +122,17 @@ class SubscriptionNotifier
         });
     }
 
-    public function ended(Subscription $subscription, string $reason): void
+    /**
+     * @param  array{store?: string}  $context
+     */
+    public function ended(Subscription $subscription, string $reason, array $context = []): void
     {
         if ($this->isStale($subscription->ends_at ?? now())) {
             return;
         }
 
-        $this->send("ended:{$subscription->id}", function () use ($subscription, $reason): void {
-            $this->toMember($subscription, new Update(Update::ENDED, $subscription, null, ['reason' => $reason]));
+        $this->send("ended:{$subscription->id}{$this->term($subscription)}", function () use ($subscription, $reason, $context): void {
+            $this->toMember($subscription, new Update(Update::ENDED, $subscription, null, [...$context, 'reason' => $reason]));
 
             if ($reason !== Update::ENDED_BY_ADMIN) {
                 $why = match ($reason) {
@@ -130,6 +140,7 @@ class SubscriptionNotifier
                     Update::ENDED_REFUNDED => 'payment was refunded',
                     Update::ENDED_COMPLIMENTARY_OVER => 'the complimentary period is over',
                     Update::ENDED_BY_MEMBER_UNPAID => 'the member canceled while a renewal was unpaid',
+                    Update::ENDED_REPLACED_BY_STORE => 'the member subscribed in '.($context['store'] ?? 'the app').' while this renewal was unpaid',
                     default => 'it was not renewed',
                 };
 
@@ -271,6 +282,17 @@ class SubscriptionNotifier
         $query = array_filter(['search' => $subscription->user?->email, 'status' => $status]);
 
         return '/dashboard/subscription/overview'.($query ? '?'.http_build_query($query) : '');
+    }
+
+    /**
+     * A store subscription keeps its row when the member subscribes again after it ended (the
+     * store reuses the original transaction id), so each paid term gets its own notices.
+     */
+    private function term(Subscription $subscription): string
+    {
+        return $subscription->platform === 'revenuecat'
+            ? ':'.($subscription->current_period_start?->timestamp ?? 0)
+            : '';
     }
 
     private function key(string $key): string

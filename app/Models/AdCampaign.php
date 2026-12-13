@@ -187,10 +187,34 @@ class AdCampaign extends Model
 
         if ($this->boostable instanceof IndustryProduct) {
             ProductBoostProjection::projectFor($this->boostable);
-        } elseif ($this->boostable instanceof \App\Models\Publication) {
+        } elseif ($this->boostable instanceof Publication) {
             ProductBoostProjection::projectForPublication($this->boostable);
         } elseif ($this->boostable && method_exists($this->boostable, 'update')) {
             $this->boostable->update(['is_boosted' => false]);
+        }
+
+        return true;
+    }
+
+    /**
+     * The payment was refunded (by the App Store or Google Play): the boost stops showing now.
+     */
+    public function cancelForRefund(): bool
+    {
+        if (in_array($this->status, [AdCampaignStatus::CANCELLED, AdCampaignStatus::COMPLETED], true)) {
+            return false;
+        }
+
+        $this->update([
+            'status' => AdCampaignStatus::CANCELLED,
+            'ends_at' => now(),
+            'paused_at' => null,
+        ]);
+
+        if ($this->boostable instanceof IndustryProduct) {
+            ProductBoostProjection::projectFor($this->boostable);
+        } elseif ($this->boostable instanceof Publication) {
+            ProductBoostProjection::projectForPublication($this->boostable);
         }
 
         return true;
@@ -217,7 +241,7 @@ class AdCampaign extends Model
 
         if ($this->boostable instanceof IndustryProduct) {
             ProductBoostProjection::projectFor($this->boostable);
-        } elseif ($this->boostable instanceof \App\Models\Publication) {
+        } elseif ($this->boostable instanceof Publication) {
             ProductBoostProjection::projectForPublication($this->boostable);
         } elseif ($this->boostable && method_exists($this->boostable, 'update')) {
             $this->boostable->update([
