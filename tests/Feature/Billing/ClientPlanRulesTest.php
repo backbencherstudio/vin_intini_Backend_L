@@ -292,6 +292,13 @@ class ClientPlanRulesTest extends TestCase
             ->assertOk()->assertJsonFragment(['id' => $publication->id]);
         $this->actingAs($user, 'api')->deleteJson("/api/publications/{$publication->id}/delete")
             ->assertOk();
+
+        // And no new ones: the API checks the plan, not only the hidden web button.
+        $this->actingAs($user, 'api')->postJson('/api/publications/create', [
+            'network_type' => 'psychology', 'publication_type' => 'freelance', 'title' => 'New Study',
+            'abstract' => 'Abstract.', 'information_confirmed' => true,
+        ])->assertUnprocessable()->assertJsonValidationErrors('subscription');
+        $this->assertDatabaseMissing('publications', ['title' => 'New Study']);
     }
 
     // ---------------------------------------------------------------- complimentary plans

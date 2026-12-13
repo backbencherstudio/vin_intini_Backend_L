@@ -598,7 +598,7 @@ class IndustryProductController extends Controller
     public function dashboard(Request $request): JsonResponse
     {
         $user = auth('api')->user();
-        if (($accessError = $this->validateIndustryAccess($user)) instanceof JsonResponse) {
+        if (($accessError = $this->validateCompanyOwner($user)) instanceof JsonResponse) {
             return $accessError;
         }
 
@@ -630,7 +630,7 @@ class IndustryProductController extends Controller
     public function myListings(Request $request): JsonResponse
     {
         $user = auth('api')->user();
-        if (($accessError = $this->validateIndustryAccess($user)) instanceof JsonResponse) {
+        if (($accessError = $this->validateCompanyOwner($user)) instanceof JsonResponse) {
             return $accessError;
         }
 
@@ -787,6 +787,12 @@ class IndustryProductController extends Controller
         $isAdmin = method_exists($user, 'hasRole') && ($user->hasRole('admin') || $user->hasRole('super-admin'));
         if (! $isAdmin && $product->isRejected()) {
             return $this->rejectedProductResponse($product, 'cannot be modified or reactivated');
+        }
+
+        // Editing is a plan feature, like posting. It was also a way round the plan check on
+        // reactivating a paused product (the edit form sends a status).
+        if (! $isAdmin && ($accessError = $this->validateIndustryAccess($user)) instanceof JsonResponse) {
+            return $accessError;
         }
 
         $validated = $request->validated();
@@ -965,7 +971,21 @@ class IndustryProductController extends Controller
             return response()->json([
                 'success' => false,
                 'message' => 'You must have an active Industry Pro subscription plan to add or manage product.',
+                'code' => 'plan_required',
             ], 403);
+        }
+
+        return $this->validateCompanyOwner($user);
+    }
+
+    /**
+     * Owning a company page is enough to see your own products: they stay live after the plan
+     * ends, so the owner can always review, pause or delete them.
+     */
+    private function validateCompanyOwner(?User $user): ?JsonResponse
+    {
+        if (! $user instanceof User) {
+            return response()->json(['success' => false, 'message' => 'Unauthorized.'], 401);
         }
 
         $industry = $user->industry;
