@@ -91,10 +91,10 @@ return [
         ],
 
         RequestReceived::class => [
-            ReapplyIntegrationSettings::class,
             ...Octane::prepareApplicationForNextOperation(),
             ...Octane::prepareApplicationForNextRequest(),
-            //
+            // Last: it needs the database and cache Octane has just given to this request.
+            ReapplyIntegrationSettings::class,
         ],
 
         RequestHandled::class => [

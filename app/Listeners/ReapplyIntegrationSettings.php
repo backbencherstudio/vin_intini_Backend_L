@@ -10,13 +10,16 @@ use Laravel\Octane\Events\RequestReceived;
  * in the admin settings again when they changed since (an admin saved new Stripe or mail keys in
  * another worker) or were never loaded (the database was down when the worker booted).
  *
- * Registered before Octane's own listeners, while the request still shares the worker's config,
- * so the keys are loaded once for the whole worker and not for one request only.
+ * Registered after Octane's own listeners: before them, the database and cache still belong to the
+ * previous request, which has been torn down, so the settings could not be read. By then the
+ * request has its own copy of the config, so the keys go into the worker's config as well, where
+ * every later request copies them from.
  */
 class ReapplyIntegrationSettings
 {
     public function handle(RequestReceived $event): void
     {
-        $event->app->make(IntegrationSettingsService::class)->refreshIfStale();
+        $event->sandbox->make(IntegrationSettingsService::class)
+            ->refreshIfStale(workerConfig: $event->app->make('config'));
     }
 }

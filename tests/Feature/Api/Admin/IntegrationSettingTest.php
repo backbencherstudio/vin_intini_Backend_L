@@ -2,11 +2,17 @@
 
 namespace Tests\Feature\Api\Admin;
 
+use App\Listeners\ReapplyIntegrationSettings;
 use App\Models\IntegrationSetting;
 use App\Models\User;
 use App\Services\Settings\IntegrationSettingsService;
+use Illuminate\Config\Repository;
+use Illuminate\Container\Container;
+use Illuminate\Foundation\Application;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Cache;
+use Laravel\Octane\Events\RequestReceived;
 use Spatie\Permission\Models\Role;
 use Spatie\Permission\PermissionRegistrar;
 use Tests\TestCase;
@@ -306,5 +312,40 @@ class IntegrationSettingTest extends TestCase
         $settings->refreshIfStale(false);
 
         $this->assertSame('sk_live_new', config('services.stripe.secret'));
+    }
+
+    public function test_under_octane_a_saved_key_reaches_the_worker_and_not_only_one_request(): void
+    {
+        $settings = app(IntegrationSettingsService::class);
+        IntegrationSetting::create(['key' => 'revenuecat_webhook_secret', 'value' => 'old-secret', 'section' => 'RevenueCat']);
+        Cache::flush();
+        $settings->applyOverrides(false);
+
+        // Octane gives each request a copy of the worker's config.
+        $request = app();
+        $workerConfig = new Repository(config()->all());
+        $worker = new Application(base_path());
+        $worker->instance('config', $workerConfig);
+        Container::setInstance($request); // A new Application makes itself the current one.
+
+        // An admin saves a new secret in another worker.
+        IntegrationSetting::where('key', 'revenuecat_webhook_secret')->update(['value' => 'new-secret']);
+        Cache::forget('integration_settings');
+        Cache::forever('integration_settings_version', 'saved-elsewhere');
+        $this->travel(10)->seconds();
+        (fn () => self::$lastStaleCheckAt = 0.0)->call($settings);
+
+        (new ReapplyIntegrationSettings)->handle(new RequestReceived($worker, $request, Request::create('/')));
+
+        $this->assertSame('new-secret', config('revenuecat.webhook_secret'));
+        $this->assertSame('new-secret', $workerConfig->get('revenuecat.webhook_secret'));
+    }
+
+    public function test_settings_are_reloaded_only_after_octane_has_prepared_the_request(): void
+    {
+        $listeners = config('octane.listeners')[RequestReceived::class];
+
+        // Before Octane's own listeners, the database and cache still belong to the previous request.
+        $this->assertSame(ReapplyIntegrationSettings::class, end($listeners));
     }
 }

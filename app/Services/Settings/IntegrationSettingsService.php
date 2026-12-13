@@ -4,6 +4,7 @@ namespace App\Services\Settings;
 
 use App\Jobs\PrepareStripeAccount;
 use App\Models\IntegrationSetting;
+use Illuminate\Contracts\Config\Repository;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
@@ -105,10 +106,30 @@ class IntegrationSettingsService
     private static float $lastStaleCheckAt = 0.0;
 
     /**
+     * Under Octane each request reads a copy of the worker's config. While settings are applied,
+     * this is the worker's own config, so the next requests' copies carry the new values too.
+     */
+    private ?Repository $workerConfig = null;
+
+    /**
      * Load the stored settings again when they were never loaded in this process, or an admin
      * has saved new ones since. Costs one cache read every few seconds at most.
+     *
+     * Under Octane, pass the worker's config as $workerConfig: the current request has only a copy
+     * of it, and a value set on the copy alone would be gone by the next request.
      */
-    public function refreshIfStale(bool $overrideBroadcastDriver = true): void
+    public function refreshIfStale(bool $overrideBroadcastDriver = true, ?Repository $workerConfig = null): void
+    {
+        $this->workerConfig = $workerConfig;
+
+        try {
+            $this->refresh($overrideBroadcastDriver);
+        } finally {
+            $this->workerConfig = null;
+        }
+    }
+
+    private function refresh(bool $overrideBroadcastDriver): void
     {
         if (! self::$overridesApplied) {
             $this->applyOverrides($overrideBroadcastDriver);
@@ -225,11 +246,11 @@ class IntegrationSettingsService
             // stored in integration_settings overrides the corresponding
             // env()-based default from the config files. Empty strings fall
             // back to the config file defaults (and thus .env) instead.
-            config()->set(self::CONFIG_MAP[$key], $this->normalizeSecretValue($key, $value));
+            $this->put(self::CONFIG_MAP[$key], $this->normalizeSecretValue($key, $value));
         }
 
         if (! empty($settings['pusher_app_cluster'])) {
-            config()->set('broadcasting.connections.pusher.options.host', 'api-'.$settings['pusher_app_cluster'].'.pusher.com');
+            $this->put('broadcasting.connections.pusher.options.host', 'api-'.$settings['pusher_app_cluster'].'.pusher.com');
         }
 
         // Mirror Reverb connection settings into the Reverb server/app configuration.
@@ -243,16 +264,16 @@ class IntegrationSettingsService
         ];
         foreach ($reverbAppMap as $settingKey => $configKey) {
             if (! empty($settings[$settingKey])) {
-                config()->set($configKey, $settings[$settingKey]);
+                $this->put($configKey, $settings[$settingKey]);
             }
         }
         if (! empty($settings['reverb_host'])) {
-            config()->set('reverb.servers.reverb.hostname', $settings['reverb_host']);
+            $this->put('reverb.servers.reverb.hostname', $settings['reverb_host']);
         }
         if (! empty($settings['reverb_scheme'])) {
             $useTls = strtolower((string) $settings['reverb_scheme']) === 'https';
-            config()->set('broadcasting.connections.reverb.options.useTLS', $useTls);
-            config()->set('reverb.apps.apps.0.options.useTLS', $useTls);
+            $this->put('broadcasting.connections.reverb.options.useTLS', $useTls);
+            $this->put('reverb.apps.apps.0.options.useTLS', $useTls);
         }
 
         $hasReverbCreds = ! empty($settings['reverb_app_id'])
@@ -265,16 +286,28 @@ class IntegrationSettingsService
         if ($overrideBroadcastDriver) {
             $configuredDriver = strtolower(trim((string) ($settings['broadcast_driver'] ?? '')));
             if ($configuredDriver === 'reverb' && $hasReverbCreds) {
-                config()->set('broadcasting.default', 'reverb');
+                $this->put('broadcasting.default', 'reverb');
             } elseif ($configuredDriver === 'pusher' && $hasPusherCreds) {
-                config()->set('broadcasting.default', 'pusher');
+                $this->put('broadcasting.default', 'pusher');
             } elseif (in_array($configuredDriver, ['log', 'null'], true)) {
-                config()->set('broadcasting.default', $configuredDriver);
+                $this->put('broadcasting.default', $configuredDriver);
             } elseif ($hasReverbCreds) {
-                config()->set('broadcasting.default', 'reverb');
+                $this->put('broadcasting.default', 'reverb');
             } elseif ($hasPusherCreds) {
-                config()->set('broadcasting.default', 'pusher');
+                $this->put('broadcasting.default', 'pusher');
             }
+        }
+    }
+
+    /**
+     * Set a config value for this request and, under Octane, for the worker's later requests too.
+     */
+    private function put(string $key, mixed $value): void
+    {
+        config()->set($key, $value);
+
+        if ($this->workerConfig !== null && $this->workerConfig !== config()) {
+            $this->workerConfig->set($key, $value);
         }
     }
 
