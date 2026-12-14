@@ -5,6 +5,7 @@ namespace App\Services\Advertising;
 use App\Enums\AdCampaignStatus;
 use App\Models\AdCampaign;
 use App\Models\AdImpression;
+use App\Models\Publication;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Cache;
 
@@ -44,7 +45,11 @@ class FairPlayAdRotationService
             ->where('status', AdCampaignStatus::ACTIVE)
             ->whereNotNull('ends_at')
             ->where('ends_at', '>', now())
-            ->with(['boostable', 'boostPackage', 'industry:id,created_by,name,slug,logo,tagline']);
+            ->with(['boostable', 'boostPackage', 'industry:id,created_by,name,slug,logo,tagline',
+                // With closed accounts too, so that they can be recognised and left out.
+                'industry.creator' => fn ($query) => $query->withTrashed(),
+                'user' => fn ($query) => $query->withTrashed(),
+            ]);
 
         if (! empty($adType)) {
             if (is_array($adType)) {
@@ -75,11 +80,17 @@ class FairPlayAdRotationService
                 return false;
             }
 
-            if ($campaign->boostable instanceof \App\Models\Publication) {
-                if (! in_array((string) $campaign->boostable->status, \App\Models\Publication::LIVE_STATUSES, true)) {
+            if ($campaign->boostable instanceof Publication) {
+                if (! in_array((string) $campaign->boostable->status, Publication::LIVE_STATUSES, true)) {
                     return false;
                 }
             } elseif (isset($campaign->boostable->status) && $campaign->boostable->status !== 'active') {
+                return false;
+            }
+
+            // Suspended and closed accounts, and everything they made, are hidden: so are their ads.
+            $owners = array_filter([$campaign->user, $campaign->industry?->creator]);
+            if ($campaign->user === null || collect($owners)->contains(fn ($owner): bool => ! $owner->isVisibleToMembers())) {
                 return false;
             }
 

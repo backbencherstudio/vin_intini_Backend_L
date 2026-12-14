@@ -15,6 +15,7 @@ use App\Services\Advertising\BoostSettingService;
 use App\Services\Billing\ProductBoostPaymentService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Cache;
 use Stripe\Exception\ApiErrorException;
 
 class PublicationBoostController extends Controller
@@ -171,6 +172,25 @@ class PublicationBoostController extends Controller
      */
     public function purchase(Request $request, int|string $id): JsonResponse
     {
+        // One boost payment at a time per member: a double tap must not charge the card twice.
+        $lock = Cache::lock('boost-purchase:'.$request->user()->id, 120);
+
+        if (! $lock->get()) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Your boost payment is already being processed. Please wait a moment.',
+            ], 409);
+        }
+
+        try {
+            return $this->processPurchase($request, $id);
+        } finally {
+            $lock->release();
+        }
+    }
+
+    private function processPurchase(Request $request, int|string $id): JsonResponse
+    {
         $request->merge([
             'checkout_type' => $request->input('checkout_type', 'stripe'),
         ]);
@@ -283,7 +303,16 @@ class PublicationBoostController extends Controller
             return $authError;
         }
 
-        $result = $this->boostPaymentService->confirmPendingStripeBoost($publication, $validated['payment_intent_id']);
+        try {
+            $result = $this->boostPaymentService->confirmStripePayment($user, $publication, $validated['payment_intent_id']);
+        } catch (\Throwable $e) {
+            report($e);
+
+            return response()->json([
+                'success' => false,
+                'message' => 'We could not confirm your payment yet. If you were charged, your boost will start automatically within a few minutes.',
+            ], 500);
+        }
 
         if (! ($result['success'] ?? false)) {
             return response()->json([

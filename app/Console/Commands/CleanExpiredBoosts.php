@@ -5,6 +5,7 @@ namespace App\Console\Commands;
 use App\Enums\AdCampaignStatus;
 use App\Models\AdCampaign;
 use App\Models\IndustryProduct;
+use App\Models\Publication;
 use App\Notifications\CampaignAutoExpiredNotification;
 use App\Notifications\CampaignPauseReminderNotification;
 use App\Services\Advertising\BoostSettingService;
@@ -40,6 +41,8 @@ class CleanExpiredBoosts extends Command
             // Recalculate boost projection for the boostable target
             if ($campaign->boostable instanceof IndustryProduct) {
                 ProductBoostProjection::projectFor($campaign->boostable);
+            } elseif ($campaign->boostable instanceof Publication) {
+                ProductBoostProjection::projectForPublication($campaign->boostable);
             } elseif ($campaign->boostable && method_exists($campaign->boostable, 'update')) {
                 $hasOtherActive = AdCampaign::where('boostable_type', $campaign->boostable_type)
                     ->where('boostable_id', $campaign->boostable_id)

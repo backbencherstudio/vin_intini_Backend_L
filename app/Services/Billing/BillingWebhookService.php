@@ -82,11 +82,14 @@ class BillingWebhookService
         ]);
     }
 
-    public function handleSubscriptionUpdated(StripeObject $stripeSubscription): void
+    /**
+     * @param  int|null  $eventCreatedAt  When Stripe created the event (Unix time): events can arrive out of order.
+     */
+    public function handleSubscriptionUpdated(StripeObject $stripeSubscription, ?int $eventCreatedAt = null): void
     {
         $subscription = $this->syncSubscriptionFromStripe($stripeSubscription);
 
-        if (! $subscription instanceof Subscription) {
+        if (! $subscription instanceof Subscription || $this->isStaleEvent($subscription, $stripeSubscription, $eventCreatedAt)) {
             return;
         }
 
@@ -101,6 +104,7 @@ class BillingWebhookService
             'cancel_at_period_end' => (bool) $stripeSubscription->cancel_at_period_end,
             'canceled_at' => $this->fromTimestamp(data_get($stripeSubscription, 'canceled_at')),
             'ends_at' => $this->fromTimestamp(data_get($stripeSubscription, 'ended_at')),
+            'stripe_event_at' => $this->fromTimestamp($eventCreatedAt) ?? $subscription->stripe_event_at,
         ]);
 
         // Our own API already sent these; this catches changes made in the Stripe dashboard.
@@ -128,7 +132,7 @@ class BillingWebhookService
         }
     }
 
-    public function handleSubscriptionDeleted(StripeObject $stripeSubscription): void
+    public function handleSubscriptionDeleted(StripeObject $stripeSubscription, ?int $eventCreatedAt = null): void
     {
         $subscription = Subscription::where('provider_subscription_id', $stripeSubscription->id)
             ->where('platform', 'stripe')
@@ -146,6 +150,7 @@ class BillingWebhookService
             'canceled_at' => $this->fromTimestamp($stripeSubscription->canceled_at ?? null) ?? now(),
             'ends_at' => $this->fromTimestamp($stripeSubscription->ended_at ?? null) ?? now(),
             'cancel_at_period_end' => false,
+            'stripe_event_at' => $this->fromTimestamp($eventCreatedAt) ?? $subscription->stripe_event_at,
         ]);
 
         // An end we caused ourselves (an admin's "cancel now") was already announced.
@@ -230,6 +235,11 @@ class BillingWebhookService
             }
 
             $this->notifier->refunded($transaction);
+        }
+
+        // A boost paid back in full stops showing; a partial refund keeps it running.
+        if ($transaction->ad_campaign_id !== null && $refundStatus === 'refunded') {
+            $transaction->adCampaign?->cancelForRefund();
         }
     }
 
@@ -410,6 +420,29 @@ class BillingWebhookService
 
             $this->notifier->paymentFailed($subscription, (string) $invoice->id);
         }
+    }
+
+    /**
+     * An event older than one already applied to this subscription, or one from before it ended
+     * that would open it again (Stripe never reopens an ended subscription): retried or late
+     * deliveries must not undo a cancel, a resume or the end of a plan.
+     */
+    private function isStaleEvent(Subscription $subscription, StripeObject $stripeSubscription, ?int $eventCreatedAt): bool
+    {
+        if ($eventCreatedAt === null) {
+            return false;
+        }
+
+        if ($subscription->stripe_event_at !== null && $eventCreatedAt < $subscription->stripe_event_at->getTimestamp()) {
+            return true;
+        }
+
+        $endedAt = $subscription->ends_at ?? $subscription->canceled_at;
+
+        return $subscription->status === 'canceled'
+            && ($stripeSubscription->status ?? null) !== 'canceled'
+            && $endedAt !== null
+            && $eventCreatedAt <= $endedAt->getTimestamp();
     }
 
     private function syncSubscriptionFromStripe(StripeObject $stripeSubscription): ?Subscription

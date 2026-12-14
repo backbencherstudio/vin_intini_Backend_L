@@ -52,7 +52,8 @@ class ProductBoostPaymentService
         [$package, $durationDays, $amount, $priorityWeight] = $this->resolvePricingAndDuration($params);
 
         $networkType = $product->network_type;
-        $placements = $params['placements'] ?? ($package ? $package->resolvedPlacements() : ($product instanceof Publication ? ['publication_feed', 'newsfeed'] : BoostPackage::DEFAULT_PLACEMENTS));
+        // Where the boost shows is part of what the package is priced on: never taken from the request.
+        $placements = $package ? $package->resolvedPlacements() : ($product instanceof Publication ? ['publication_feed', 'newsfeed'] : BoostPackage::DEFAULT_PLACEMENTS);
         $paymentMethodId = $params['payment_method'];
         $idempotencyKey = $params['idempotency_key'] ?? null;
 
@@ -192,13 +193,13 @@ class ProductBoostPaymentService
      *     success: bool,
      *     message: string,
      *     campaign?: AdCampaign|null,
-     *     product?: IndustryProduct|null
+     *     product?: IndustryProduct|Publication|null
      * }
      */
-    public function confirmStripePayment(User $user, IndustryProduct $product, string $paymentIntentId): array
+    public function confirmStripePayment(User $user, IndustryProduct|Publication $product, string $paymentIntentId): array
     {
         $campaign = AdCampaign::where('stripe_payment_intent_id', $paymentIntentId)
-            ->where('boostable_type', IndustryProduct::class)
+            ->where('boostable_type', get_class($product))
             ->where('boostable_id', $product->id)
             ->first();
 
@@ -453,7 +454,7 @@ class ProductBoostPaymentService
         }
 
         $networkType = $product->network_type;
-        $placements = $params['placements'] ?? $package->resolvedPlacements();
+        $placements = $package->resolvedPlacements();
         $durationDays = $package->duration_days;
         $amount = (float) $package->price;
 

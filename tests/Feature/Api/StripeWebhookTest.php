@@ -9,6 +9,7 @@ use App\Models\User;
 use App\Services\Billing\StripeService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Notification;
 use Illuminate\Testing\TestResponse;
 use Mockery\MockInterface;
 use Stripe\Checkout\Session;
@@ -879,6 +880,89 @@ class StripeWebhookTest extends TestCase
         $this->postWebhook([])->assertOk();
 
         $this->assertDatabaseHas('transactions', ['provider_transaction_id' => 'pi_in_refunded', 'status' => 'refunded', 'refunded_amount' => 9.99]);
+    }
+
+    public function test_a_late_update_from_before_the_end_does_not_reopen_an_ended_subscription(): void
+    {
+        $subscription = $this->activeSubscription();
+        $endedAt = now()->subMinutes(5);
+
+        $this->mockWebhookEvents(
+            $this->subscriptionEvent('customer.subscription.deleted', $endedAt->timestamp, [
+                'status' => 'canceled', 'canceled_at' => $endedAt->timestamp, 'ended_at' => $endedAt->timestamp,
+            ]),
+            // A delivery of an older "updated" event, retried after the end.
+            $this->subscriptionEvent('customer.subscription.updated', $endedAt->copy()->subMinutes(10)->timestamp, [
+                'status' => 'active', 'cancel_at_period_end' => false,
+            ]),
+        );
+        $this->postWebhook([])->assertOk();
+        $this->postWebhook([])->assertOk();
+
+        $this->assertSame('canceled', $subscription->fresh()->status);
+        $this->assertFalse($subscription->fresh()->grantsAccess());
+    }
+
+    public function test_a_late_update_does_not_reopen_a_subscription_we_ended_ourselves(): void
+    {
+        // Ended by us (a new checkout or a closed account), before any Stripe event was applied.
+        $subscription = $this->activeSubscription(['status' => 'canceled', 'canceled_at' => now(), 'ends_at' => now()]);
+
+        $this->mockWebhookEvents($this->subscriptionEvent('customer.subscription.updated', now()->subMinutes(3)->timestamp, [
+            'status' => 'past_due', 'cancel_at_period_end' => false,
+        ]));
+        $this->postWebhook([])->assertOk();
+
+        $this->assertSame('canceled', $subscription->fresh()->status);
+    }
+
+    public function test_an_older_update_arriving_after_a_newer_one_is_ignored(): void
+    {
+        Notification::fake();
+        $subscription = $this->activeSubscription();
+        $cancelAt = now()->subMinutes(2)->timestamp;
+        $resumeAt = now()->subMinute()->timestamp;
+
+        // The resume is delivered first, the cancel just before it arrives late.
+        $this->mockWebhookEvents(
+            $this->subscriptionEvent('customer.subscription.updated', $resumeAt, ['cancel_at_period_end' => false]),
+            $this->subscriptionEvent('customer.subscription.updated', $cancelAt, ['cancel_at_period_end' => true]),
+        );
+        $this->postWebhook([])->assertOk();
+        $this->postWebhook([])->assertOk();
+
+        $this->assertFalse($subscription->fresh()->cancel_at_period_end, 'Stripe will renew: the plan must not show as canceling');
+        Notification::assertNothingSent();
+    }
+
+    private function mockWebhookEvents(Event ...$events): void
+    {
+        $this->mock(StripeService::class, function (MockInterface $mock) use ($events): void {
+            $mock->shouldReceive('periodDatesFromSubscription')->passthru();
+            $mock->shouldReceive('constructEvent')->times(count($events))->andReturn(...$events);
+        });
+    }
+
+    /**
+     * @param  array<string, mixed>  $subscription
+     */
+    private function subscriptionEvent(string $type, int $createdAt, array $subscription): Event
+    {
+        return Event::constructFrom([
+            'id' => 'evt_'.$type.'_'.$createdAt,
+            'type' => $type,
+            'created' => $createdAt,
+            'data' => ['object' => array_merge([
+                'id' => 'sub_1',
+                'object' => 'subscription',
+                'status' => 'active',
+                'cancel_at_period_end' => false,
+                'items' => ['data' => [[
+                    'current_period_start' => now()->subMonth()->timestamp,
+                    'current_period_end' => now()->addMonth()->timestamp,
+                ]]],
+            ], $subscription)],
+        ]);
     }
 
     /**

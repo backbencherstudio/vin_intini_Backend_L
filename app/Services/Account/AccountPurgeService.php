@@ -173,9 +173,11 @@ class AccountPurgeService
         $stillRenewing = Subscription::query()
             ->where('user_id', $user->id)
             ->where('platform', 'stripe')
-            ->whereIn('status', ['active', 'trialing', 'past_due'])
-            ->where('cancel_at_period_end', false)
             ->whereNotNull('provider_subscription_id')
+            ->where(function ($query): void {
+                $query->whereIn('status', AccountClosureBillingService::UNPAID_STATUSES)
+                    ->orWhere(fn ($renewing) => $renewing->whereIn('status', ['active', 'trialing'])->where('cancel_at_period_end', false));
+            })
             ->exists();
 
         if ($stillRenewing) {

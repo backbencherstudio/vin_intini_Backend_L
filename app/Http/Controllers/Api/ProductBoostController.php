@@ -183,6 +183,25 @@ class ProductBoostController extends Controller
      */
     public function purchase(Request $request, int|string $id): JsonResponse
     {
+        // One boost payment at a time per member: a double tap must not charge the card twice.
+        $lock = Cache::lock('boost-purchase:'.$request->user()->id, 120);
+
+        if (! $lock->get()) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Your boost payment is already being processed. Please wait a moment.',
+            ], 409);
+        }
+
+        try {
+            return $this->processPurchase($request, $id);
+        } finally {
+            $lock->release();
+        }
+    }
+
+    private function processPurchase(Request $request, int|string $id): JsonResponse
+    {
         $request->merge([
             'checkout_type' => $request->input('checkout_type', 'stripe'),
         ]);

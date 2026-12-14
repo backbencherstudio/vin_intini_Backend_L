@@ -10,6 +10,7 @@ use App\Models\Subscription;
 use App\Models\User;
 use App\Models\UserProfile;
 use App\Notifications\OnboardingReminderNotification;
+use App\Services\Account\AccountClosureBillingService;
 use App\Services\Account\AccountPurgeService;
 use App\Services\Billing\StripeService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
@@ -207,6 +208,59 @@ class AccountLifecycleTest extends TestCase
             ->assertOk();
 
         $this->assertTrue((bool) $subscription->fresh()->cancel_at_period_end);
+    }
+
+    public function test_closing_an_account_with_an_unpaid_renewal_ends_it_so_stripe_stops_retrying_the_card(): void
+    {
+        $member = $this->member();
+        $plan = Plan::create([
+            'name' => 'Premium', 'billing_rate' => 9.99, 'billing_cycle' => 'monthly',
+            'status' => 'active', 'plan_type' => PlanType::PREMIUM, 'features' => [],
+        ]);
+        $pastDue = Subscription::create([
+            'user_id' => $member->id, 'plan_id' => $plan->id, 'status' => 'past_due', 'platform' => 'stripe',
+            'provider_subscription_id' => 'sub_past_due', 'cancel_at_period_end' => false, 'current_period_end' => now()->subDay(),
+        ]);
+        // Already set to cancel: Stripe still retries its open invoice.
+        $canceling = Subscription::create([
+            'user_id' => $member->id, 'plan_id' => $plan->id, 'status' => 'unpaid', 'platform' => 'stripe',
+            'provider_subscription_id' => 'sub_unpaid', 'cancel_at_period_end' => true, 'current_period_end' => now()->subDays(5),
+        ]);
+
+        $this->mock(StripeService::class, function (MockInterface $mock): void {
+            $mock->shouldReceive('endUnpaidSubscription')->once()->with('sub_past_due');
+            $mock->shouldReceive('endUnpaidSubscription')->once()->with('sub_unpaid');
+            $mock->shouldNotReceive('cancelSubscription');
+        });
+
+        $this->assertSame(2, app(AccountClosureBillingService::class)->stopRenewals($member));
+
+        foreach ([$pastDue, $canceling] as $subscription) {
+            $this->assertSame('canceled', $subscription->fresh()->status);
+            $this->assertNotNull($subscription->fresh()->ends_at);
+        }
+    }
+
+    public function test_purge_is_postponed_while_an_unpaid_renewal_cannot_be_ended(): void
+    {
+        $leaver = $this->member();
+        $plan = Plan::create([
+            'name' => 'Premium', 'billing_rate' => 9.99, 'billing_cycle' => 'monthly',
+            'status' => 'active', 'plan_type' => PlanType::PREMIUM, 'features' => [],
+        ]);
+        Subscription::create([
+            'user_id' => $leaver->id, 'plan_id' => $plan->id, 'status' => 'past_due', 'platform' => 'stripe',
+            'provider_subscription_id' => 'sub_789', 'cancel_at_period_end' => true, 'current_period_end' => now()->subDay(),
+        ]);
+        $this->closeAccount($leaver, 31);
+
+        $this->mock(StripeService::class, function (MockInterface $mock): void {
+            $mock->shouldReceive('endUnpaidSubscription')->andThrow(new \Exception('Stripe is down'));
+        });
+
+        $this->artisan('accounts:purge-closed')->assertFailed();
+
+        $this->assertNull(User::withTrashed()->find($leaver->id)->purged_at);
     }
 
     public function test_admin_sees_incomplete_signups_separately(): void

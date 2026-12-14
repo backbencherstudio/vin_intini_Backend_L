@@ -253,8 +253,12 @@ class StripeService
     }
 
     /**
-     * End this customer's subscriptions whose renewal is unpaid, so a fresh checkout cannot leave
-     * an old one retrying the old card. Returns the ids it ended.
+     * End this customer's subscriptions that are not paid up, so a fresh checkout cannot leave an
+     * old one billing next to the new plan. Returns the ids it ended.
+     *
+     * That includes a checkout whose 3D Secure step was never finished (`incomplete`): its first
+     * invoice stays payable for about a day, and a late approval in the banking app would start a
+     * second subscription that renews every month alongside the new one.
      *
      * @return list<string>
      */
@@ -264,7 +268,7 @@ class StripeService
         $ended = [];
 
         foreach ($subscriptions->data as $subscription) {
-            if (in_array($subscription->status, ['past_due', 'unpaid'], true)) {
+            if (in_array($subscription->status, ['incomplete', 'past_due', 'unpaid'], true)) {
                 $this->endUnpaidSubscription((string) $subscription->id);
                 $ended[] = (string) $subscription->id;
             }

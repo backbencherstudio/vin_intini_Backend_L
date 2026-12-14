@@ -20,13 +20,17 @@ use App\Notifications\BoostOtpNotification;
 use App\Notifications\CampaignActivatedNotification;
 use App\Notifications\CampaignAutoExpiredNotification;
 use App\Notifications\CampaignPauseReminderNotification;
+use App\Services\Advertising\FairPlayAdRotationService;
+use App\Services\Advertising\ProductBoostProjection;
 use App\Services\Billing\StripeService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Notification;
 use Mockery\MockInterface;
 use Spatie\Permission\Models\Role;
 use Stripe\Customer;
+use Stripe\Event;
 use Stripe\PaymentIntent;
 use Stripe\PaymentMethod;
 
@@ -998,8 +1002,8 @@ test('my listings returns boost_status active, paused, and inactive with campaig
         ->and($unboostedItem['is_boosted'])->toBeFalse()
         ->and($unboostedItem['ad_campaign_id'])->toBeNull();
 
-    // Actively boosted product appears at the very beginning (index 0)
-    expect($response->json('data.0.id'))->toBe($this->product->id);
+    // My Listings is newest first, boosted or not (see IndustryProductTest's chronological order test).
+    expect($response->json('data.0.id'))->toBe($unboostedProduct->id);
 
     // Test filter by boost_status=paused
     $filtered = $this->actingAs($this->user, 'api')
@@ -1229,4 +1233,184 @@ test('boost-campaigns filters by ad_type and network_type', function (): void {
     expect(collect($byNeuroPub->json('data.campaigns.data'))->pluck('id')->all())
         ->toContain($publicationNeuroCampaign->id)
         ->not->toContain($productPsychCampaign->id);
+});
+
+test('a publication boost paid with 3d secure starts once the payment is confirmed', function (): void {
+    $publication = Publication::factory()->peerReviewed($this->user)->create(['network_type' => 'psychology']);
+    $campaign = AdCampaign::create([
+        'boostable_type' => Publication::class,
+        'boostable_id' => $publication->id,
+        'user_id' => $this->user->id,
+        'ad_type' => 'publication',
+        'network_type' => 'psychology',
+        'placements' => ['publication_feed', 'newsfeed'],
+        'amount_paid' => 9.99,
+        'currency' => 'USD',
+        'duration_days' => 7,
+        'status' => AdCampaignStatus::PENDING,
+        'stripe_payment_intent_id' => 'pi_pub_3ds',
+        'payment_platform' => 'stripe',
+    ]);
+
+    $this->mock(StripeService::class, function (MockInterface $mock): void {
+        $mock->shouldReceive('retrievePaymentIntent')->once()->with('pi_pub_3ds')
+            ->andReturn(PaymentIntent::constructFrom(['id' => 'pi_pub_3ds', 'status' => 'succeeded']));
+    });
+
+    $this->actingAs($this->user, 'api')
+        ->postJson("/api/publications/{$publication->id}/boost/confirm", ['payment_intent_id' => 'pi_pub_3ds'])
+        ->assertOk()
+        ->assertJsonPath('success', true)
+        ->assertJsonPath('data.publication.is_boosted', true);
+
+    expect($campaign->fresh()->status)->toBe(AdCampaignStatus::ACTIVE);
+});
+
+test('a boost refunded in full in stripe stops showing', function (): void {
+    $campaign = AdCampaign::create([
+        'boostable_type' => IndustryProduct::class,
+        'boostable_id' => $this->product->id,
+        'user_id' => $this->user->id,
+        'industry_id' => $this->industry->id,
+        'boost_package_id' => $this->package->id,
+        'ad_type' => 'product',
+        'network_type' => 'neuroscience',
+        'placements' => ['product_feed', 'newsfeed'],
+        'amount_paid' => 19.99,
+        'currency' => 'USD',
+        'duration_days' => 7,
+        'starts_at' => now(),
+        'ends_at' => now()->addDays(7),
+        'status' => AdCampaignStatus::ACTIVE,
+        'stripe_payment_intent_id' => 'pi_boost_refund',
+        'payment_platform' => 'stripe',
+    ]);
+    ProductBoostProjection::projectFor($this->product);
+    expect($this->product->fresh()->is_boosted)->toBeTrue();
+
+    Transaction::create([
+        'provider_transaction_id' => 'pi_boost_refund', 'user_id' => $this->user->id, 'ad_campaign_id' => $campaign->id,
+        'amount' => 19.99, 'currency' => 'usd', 'status' => 'succeeded', 'paid_at' => now(),
+    ]);
+
+    $refund = fn (int $refunded) => Event::constructFrom([
+        'id' => 'evt_boost_refund_'.$refunded,
+        'type' => 'charge.refunded',
+        'data' => ['object' => ['id' => 'ch_boost', 'payment_intent' => 'pi_boost_refund', 'amount' => 1999, 'amount_refunded' => $refunded, 'currency' => 'usd']],
+    ]);
+    $events = [$refund(500), $refund(1999)];
+    $this->mock(StripeService::class, function (MockInterface $mock) use ($events): void {
+        $mock->shouldReceive('constructEvent')->twice()->andReturn(...$events);
+    });
+    $postRefund = fn () => $this->postJson('/api/webhooks/stripe', [], ['Stripe-Signature' => 't=1,v1=test'])->assertOk();
+
+    // A partial refund keeps the boost running.
+    $postRefund();
+    expect($campaign->fresh()->status)->toBe(AdCampaignStatus::ACTIVE);
+
+    $postRefund();
+    expect($campaign->fresh()->status)->toBe(AdCampaignStatus::CANCELLED)
+        ->and($this->product->fresh()->is_boosted)->toBeFalse();
+});
+
+test('where a boost shows comes from the package, not from the request', function (): void {
+    Notification::fake();
+    seedBoostOtp($this->user->id, '1234');
+    $this->package->update(['placements' => ['product_feed']]);
+
+    $this->mock(StripeService::class, function (MockInterface $mock): void {
+        $mock->shouldReceive('getOrCreateCustomer')->once()->andReturn(Customer::constructFrom(['id' => 'cus_place']));
+        $mock->shouldReceive('attachPaymentMethod')->once()->andReturn(PaymentMethod::constructFrom(['id' => 'pm_card_visa']));
+        $mock->shouldReceive('createPaymentIntent')->once()
+            ->andReturn(PaymentIntent::constructFrom(['id' => 'pi_place', 'status' => 'succeeded', 'amount' => 1999, 'currency' => 'usd']));
+    });
+
+    $this->actingAs($this->user, 'api')
+        ->postJson("/api/industry/products/{$this->product->id}/boost/purchase", [
+            'checkout_type' => 'stripe',
+            'boost_package_id' => $this->package->id,
+            'payment_method' => 'pm_card_visa',
+            'otp' => '1234',
+            'placements' => ['product_feed', 'newsfeed'],
+        ])
+        ->assertCreated();
+
+    expect(AdCampaign::where('stripe_payment_intent_id', 'pi_place')->first()->placements)
+        ->toBe($this->package->fresh()->resolvedPlacements());
+});
+
+test('a second boost payment while the first is still running is refused without charging', function (): void {
+    seedBoostOtp($this->user->id, '1234');
+    $this->mock(StripeService::class, function (MockInterface $mock): void {
+        $mock->shouldNotReceive('createPaymentIntent');
+    });
+
+    $firstPayment = Cache::lock('boost-purchase:'.$this->user->id, 120);
+    $firstPayment->get();
+
+    $this->actingAs($this->user, 'api')
+        ->postJson("/api/industry/products/{$this->product->id}/boost/purchase", [
+            'checkout_type' => 'stripe',
+            'boost_package_id' => $this->package->id,
+            'payment_method' => 'pm_card_visa',
+            'otp' => '1234',
+        ])
+        ->assertStatus(409);
+
+    $firstPayment->release();
+    expect(AdCampaign::count())->toBe(0);
+});
+
+test('ads of suspended members are not shown in the newsfeed', function (): void {
+    AdCampaign::create([
+        'boostable_type' => IndustryProduct::class,
+        'boostable_id' => $this->product->id,
+        'user_id' => $this->user->id,
+        'industry_id' => $this->industry->id,
+        'ad_type' => 'product',
+        'network_type' => 'neuroscience',
+        'placements' => ['product_feed', 'newsfeed'],
+        'amount_paid' => 19.99,
+        'currency' => 'USD',
+        'duration_days' => 7,
+        'starts_at' => now(),
+        'ends_at' => now()->addDays(7),
+        'status' => AdCampaignStatus::ACTIVE,
+        'payment_platform' => 'stripe',
+    ]);
+    $rotation = app(FairPlayAdRotationService::class);
+    $resolve = fn () => $rotation->resolveAdForFeed(adType: 'product', placement: 'newsfeed', userId: $this->otherUser->id, bypassFrequencyCapping: true);
+
+    expect($resolve())->not->toBeNull();
+
+    $this->user->update(['is_suspended' => true]);
+
+    expect($resolve())->toBeNull();
+});
+
+test('an expired publication boost clears its boost fields', function (): void {
+    $publication = Publication::factory()->peerReviewed($this->user)->create(['network_type' => 'psychology']);
+    AdCampaign::create([
+        'boostable_type' => Publication::class,
+        'boostable_id' => $publication->id,
+        'user_id' => $this->user->id,
+        'ad_type' => 'publication',
+        'network_type' => 'psychology',
+        'placements' => ['publication_feed', 'newsfeed'],
+        'amount_paid' => 9.99,
+        'currency' => 'USD',
+        'duration_days' => 7,
+        'starts_at' => now()->subDays(8),
+        'ends_at' => now()->subHour(),
+        'status' => AdCampaignStatus::ACTIVE,
+        'payment_platform' => 'stripe',
+    ]);
+    $publication->update(['is_boosted' => true, 'boost_expires_at' => now()->subHour(), 'boost_score' => 5]);
+
+    $this->artisan('boost:clean-expired')->assertSuccessful();
+
+    $publication->refresh();
+    expect($publication->is_boosted)->toBeFalse()
+        ->and($publication->boost_expires_at)->toBeNull()
+        ->and((float) $publication->boost_score)->toBe(0.0);
 });

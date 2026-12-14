@@ -62,8 +62,8 @@ class StripeWebhookController extends Controller
         try {
             match ($event->type) {
                 'checkout.session.completed' => $this->billing->handleCheckoutCompleted($event->data->object),
-                'customer.subscription.updated' => $this->billing->handleSubscriptionUpdated($event->data->object),
-                'customer.subscription.deleted' => $this->billing->handleSubscriptionDeleted($event->data->object),
+                'customer.subscription.updated' => $this->billing->handleSubscriptionUpdated($event->data->object, $this->createdAt($event)),
+                'customer.subscription.deleted' => $this->billing->handleSubscriptionDeleted($event->data->object, $this->createdAt($event)),
                 'payment_intent.succeeded' => $this->handlePaymentIntentSucceeded($event->data->object),
                 'payment_intent.payment_failed' => $this->billing->handlePaymentIntentFailed($event->data->object),
                 'charge.refunded' => $this->billing->handleChargeRefunded($event->data->object),
@@ -80,6 +80,11 @@ class StripeWebhookController extends Controller
         }
 
         return response()->json(['received' => true], 200);
+    }
+
+    private function createdAt(object $event): ?int
+    {
+        return isset($event->created) ? (int) $event->created : null;
     }
 
     protected function handlePaymentIntentSucceeded(object $paymentIntent): void
