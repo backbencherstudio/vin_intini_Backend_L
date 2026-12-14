@@ -22,7 +22,7 @@ class PostFeedPresenter
             'user.profile:user_id,privacy_profile_activity',
             'media',
             'groups:id,name,logo',
-            'industryLink:id,post_id,industry_id', 'industryLink.industry:id,name,slug,tagline,logo',
+            'industryLink:id,post_id,industry_id', 'industryLink.industry:id,created_by,name,slug,tagline,logo',
             'likes' => function ($q) use ($user): void {
                 $q->where('user_id', $user->id);
             },
@@ -82,6 +82,20 @@ class PostFeedPresenter
      * @param  array{relationshipMap: array<int, string>, adminGroupIds: array<int, int>, followedIndustryIds: Collection<int, int>}  $context
      * @param  array<int, true>  $savedPostIds
      */
+    /**
+     * Answer the verified badge for a page of post authors and industry owners at once.
+     *
+     * @param  iterable<Post>  $posts
+     */
+    public function primeBadges(iterable $posts): void
+    {
+        $posts = collect($posts);
+
+        app(VerifiedBadges::class)->prime(
+            $posts->pluck('user_id')->merge($posts->map(fn (Post $post) => $post->industryLink?->industry?->created_by))
+        );
+    }
+
     public function present(Post $post, User $user, array $context, array $savedPostIds): ?array
     {
         if (! $post->user) {
@@ -120,6 +134,7 @@ class PostFeedPresenter
                 'slug' => $industry->slug,
                 'tagline' => $industry->tagline,
                 'logo' => $industry->logo,
+                'has_verified_badge' => (bool) $industry?->has_verified_badge,
                 'is_following' => isset($context['followedIndustryIds'][$industry->id]),
             ];
         }

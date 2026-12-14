@@ -36,7 +36,7 @@ class IndustryDashboardService
         $recentJobs = IndustryJobPost::where('industry_id', $industryId)
             ->where('status', '!=', IndustryJobPostStatus::ARCHIVE->value)
             ->with([
-                'industry:id,name,logo',
+                'industry:id,created_by,name,logo',
                 'state:id,name',
                 'city:id,name',
             ])

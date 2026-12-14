@@ -69,7 +69,7 @@ class NewsfeedController extends Controller
                 'user.profile:user_id,privacy_profile_activity',
                 'media',
                 'groups:id,name,logo',
-                'industryLink:id,post_id,industry_id', 'industryLink.industry:id,name,slug,tagline,logo',
+                'industryLink:id,post_id,industry_id', 'industryLink.industry:id,created_by,name,slug,tagline,logo',
                 'likes' => function ($q) use ($user): void {
                     $q->where('user_id', $user->id);
                 },
@@ -156,6 +156,7 @@ class NewsfeedController extends Controller
             'followedIndustryIds' => $followedIndustryIds,
         ];
         $savedPostIds = $this->presenter->savedPostIds($user, collect($posts->items())->pluck('id'));
+        $this->presenter->primeBadges($posts->items());
 
         $feedItems = collect($posts->items())
             ->map(fn (Post $post): ?array => $this->presenter->present($post, $user, $context, $savedPostIds))
@@ -239,7 +240,7 @@ class NewsfeedController extends Controller
             'user:id,username,first_name,last_name,profile_image,title',
             'media',
             'groups:id,name,logo',
-            'industryLink:id,post_id,industry_id', 'industryLink.industry:id,name,slug,tagline,logo',
+            'industryLink:id,post_id,industry_id', 'industryLink.industry:id,created_by,name,slug,tagline,logo',
             'likes' => function ($q) use ($user): void {
                 $q->where('user_id', $user->id);
             },
@@ -353,6 +354,7 @@ class NewsfeedController extends Controller
                 'slug' => $industry->slug,
                 'tagline' => $industry->tagline,
                 'logo' => $industry->logo,
+                'has_verified_badge' => (bool) $industry?->has_verified_badge,
                 'is_following' => IndustryFollow::where('industry_id', $industry->id)
                     ->where('user_id', $user->id)
                     ->exists(),

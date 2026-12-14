@@ -68,11 +68,13 @@ class IndustryConversationUpdated implements ShouldBroadcastNow
                 'id' => $industry->id,
                 'name' => $industry->name,
                 'logo' => $industry->logo,
+                'has_verified_badge' => (bool) $industry?->has_verified_badge,
             ] : null;
             $payload['user'] = $otherUser ? [
                 'id' => $otherUser->id,
                 'name' => trim(($otherUser->first_name ?? '').' '.($otherUser->last_name ?? '')),
                 'profile_image_url' => $otherUser->profile_image_url,
+                'has_verified_badge' => (bool) $otherUser?->has_verified_badge,
             ] : null;
             $payload['last_message'] = [
                 'id' => $this->message->id,

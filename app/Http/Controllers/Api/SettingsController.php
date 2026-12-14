@@ -24,6 +24,7 @@ class SettingsController extends Controller
                         'last_name' => $user->last_name,
                         'email' => $user->email,
                         'profile_image' => $user->profile_image_url,
+                        'has_verified_badge' => (bool) $user?->has_verified_badge,
                         'new_order_e_notification' => $user->new_order_e_notification ?? false,
                     ],
                 ],
@@ -75,6 +76,7 @@ class SettingsController extends Controller
                     'email' => $user->email,
                     'mobile' => $user->mobile,
                     'profile_image' => $user->profile_image_url,
+                    'has_verified_badge' => (bool) $user?->has_verified_badge,
                 ],
             ], 200);
         } catch (Throwable $e) {

@@ -79,6 +79,7 @@ class SavedPostController extends Controller
         $posts = $posts->take($perPage);
 
         $context = $this->presenter->viewerContext($user);
+        $this->presenter->primeBadges($posts);
         $savedPostIds = $posts->mapWithKeys(fn (Post $post): array => [(int) $post->id => true])->all();
 
         $items = $posts

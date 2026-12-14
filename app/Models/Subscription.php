@@ -3,6 +3,7 @@
 namespace App\Models;
 
 use App\Enums\PlanFeature;
+use App\Services\Social\VerifiedBadges;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
@@ -49,6 +50,13 @@ class Subscription extends Model
 
     protected static function booted(): void
     {
+        // A plan change moves the verified badge, so drop any answer cached for this request.
+        $forgetBadge = function (Subscription $subscription): void {
+            app(VerifiedBadges::class)->forget($subscription->user_id);
+        };
+        static::saved($forgetBadge);
+        static::deleted($forgetBadge);
+
         // Start the payment grace clock when a renewal first fails, stop it when the card is paid.
         static::saving(function (Subscription $subscription): void {
             if (! $subscription->isDirty('status')) {

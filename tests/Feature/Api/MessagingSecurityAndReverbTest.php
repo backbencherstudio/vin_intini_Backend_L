@@ -389,22 +389,22 @@ class MessagingSecurityAndReverbTest extends TestCase
         $this->actingAs($alice, 'api')
             ->getJson("/api/industry-conversations/{$indConv->id}/messages")
             ->assertOk()
-            ->assertJsonPath('industry.has_premium', true);
+            ->assertJsonPath('industry.has_premium', false);
 
-        // Industry owner (pro_industry user without subscription row) still carries verified badge
+        // The badge follows the plan: an industry owner without an active plan carries none
         $this->connectUsers($alice, $owner);
         $ownerConv = Conversation::betweenUsers($alice->id, $owner->id);
         $this->actingAs($alice, 'api')
             ->getJson("/api/conversations/{$ownerConv->id}/messages")
             ->assertOk()
-            ->assertJsonPath('other_user.has_premium', true);
+            ->assertJsonPath('other_user.has_premium', false);
 
         $this->actingAs($alice, 'api')
             ->getJson('/api/conversations')
             ->assertOk()
             ->assertJsonFragment([
                 'id' => $owner->id,
-                'has_premium' => true,
+                'has_premium' => false,
             ]);
     }
 

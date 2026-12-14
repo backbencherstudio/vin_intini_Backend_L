@@ -123,6 +123,7 @@ class IndustryController extends Controller
                     'address' => $industry->address,
                     'company_size' => $industry->company_size,
                     'logo' => $this->publicUrl($industry->getRawOriginal('logo')),
+                    'has_verified_badge' => (bool) $industry?->has_verified_badge,
                     'cover_image' => $this->publicUrl($industry->getRawOriginal('cover_image')),
                     'tagline' => $industry->tagline,
                     'description' => $industry->description,
@@ -246,6 +247,7 @@ class IndustryController extends Controller
                 'website' => $industry->website,
                 'company_size' => $industry->company_size,
                 'logo' => $this->publicUrl($industry->getRawOriginal('logo')),
+                'has_verified_badge' => (bool) $industry?->has_verified_badge,
                 'cover_image' => $this->publicUrl($industry->getRawOriginal('cover_image')),
                 'tagline' => $industry->tagline,
                 'description' => $industry->description,
@@ -368,6 +370,7 @@ class IndustryController extends Controller
                     'address' => $industry->address,
                     'company_size' => $industry->company_size,
                     'logo' => $this->publicUrl($industry->getRawOriginal('logo')),
+                    'has_verified_badge' => (bool) $industry?->has_verified_badge,
                     'cover_image' => $this->publicUrl($industry->getRawOriginal('cover_image')),
                     'tagline' => $industry->tagline,
                     'description' => $industry->description,
@@ -1054,7 +1057,7 @@ class IndustryController extends Controller
 
             $comment->load([
                 'user:id,username,first_name,last_name,title,profile_image',
-                'industry:id,name,slug,tagline,logo',
+                'industry:id,created_by,name,slug,tagline,logo',
             ]);
 
             DB::commit();
@@ -1103,7 +1106,7 @@ class IndustryController extends Controller
 
         $comments = Comment::with([
             'user:id,username,first_name,last_name,title,profile_image',
-            'industry:id,name,slug,tagline,logo',
+            'industry:id,created_by,name,slug,tagline,logo',
         ])
             ->withExists([
                 'likes as is_liked' => fn ($query) => $query->where('user_id', $userId),
@@ -1384,7 +1387,7 @@ class IndustryController extends Controller
 
             $reply->load([
                 'user:id,username,first_name,last_name,title,profile_image',
-                'industry:id,name,slug,tagline,logo',
+                'industry:id,created_by,name,slug,tagline,logo',
             ]);
 
             DB::commit();
@@ -1431,7 +1434,7 @@ class IndustryController extends Controller
 
         $replies = Reply::with([
             'user:id,username,first_name,last_name,title,profile_image',
-            'industry:id,name,slug,tagline,logo',
+            'industry:id,created_by,name,slug,tagline,logo',
         ])
             ->withExists([
                 'likes as is_liked' => fn ($query) => $query->where('user_id', auth()->id()),
@@ -1735,7 +1738,7 @@ class IndustryController extends Controller
 
         return Reply::with([
             'user:id,username,first_name,last_name,title,profile_image',
-            'industry:id,name,slug,tagline,logo',
+            'industry:id,created_by,name,slug,tagline,logo',
         ])
             ->withExists([
                 'likes as is_liked' => fn ($query) => $query->where('user_id', $userId),
@@ -1962,6 +1965,7 @@ class IndustryController extends Controller
                 'slug' => $industry->slug,
                 'tagline' => $industry->tagline,
                 'logo' => $industry->logo,
+                'has_verified_badge' => (bool) $industry?->has_verified_badge,
                 'is_following' => (bool) $isFollowing,
             ];
         }
@@ -1997,6 +2001,7 @@ class IndustryController extends Controller
                 'company_name' => $industry->name,
                 'tagline' => $industry->tagline,
                 'logo' => $industry->logo,
+                'has_verified_badge' => (bool) $industry?->has_verified_badge,
             ]);
         }
 
@@ -2100,6 +2105,7 @@ class IndustryController extends Controller
                 'slug' => $industry->slug,
                 'tagline' => $industry->tagline,
                 'logo' => $industry->logo,
+                'has_verified_badge' => (bool) $industry?->has_verified_badge,
             ] : null,
             'author' => $this->resolvedAuthorResource($comment),
             'comment' => $comment->comment,
@@ -2135,6 +2141,7 @@ class IndustryController extends Controller
                 'slug' => $industry->slug,
                 'tagline' => $industry->tagline,
                 'logo' => $industry->logo,
+                'has_verified_badge' => (bool) $industry?->has_verified_badge,
             ] : null,
             'author' => $this->resolvedAuthorResource($reply),
             'comment' => $reply->reply,
@@ -2162,6 +2169,7 @@ class IndustryController extends Controller
                     'name' => $industry->name,
                     'title' => $industry->tagline,
                     'profile_image' => $industry->logo,
+                    'has_verified_badge' => (bool) $industry?->has_verified_badge,
                     'is_company' => true,
                 ];
             }
@@ -2179,6 +2187,7 @@ class IndustryController extends Controller
             ),
             'title' => $model->user->title,
             'profile_image' => $model->user->profile_image_url,
+            'has_verified_badge' => (bool) $model->user?->has_verified_badge,
             'is_company' => false,
         ];
     }
@@ -2198,6 +2207,7 @@ class IndustryController extends Controller
                     'username' => $industry->slug,
                     'title' => $industry->tagline,
                     'profile_image' => $industry->logo,
+                    'has_verified_badge' => (bool) $industry?->has_verified_badge,
                     'is_company' => true,
                     'posted_by' => $model->relationLoaded('user') && $model->user ? [
                         'id' => $model->user->id,
@@ -2220,6 +2230,7 @@ class IndustryController extends Controller
             ),
             'title' => $model->user->title,
             'profile_image' => $model->user->profile_image_url,
+            'has_verified_badge' => (bool) $model->user?->has_verified_badge,
             'is_company' => false,
             'posted_by' => null,
         ];
@@ -2239,6 +2250,7 @@ class IndustryController extends Controller
             ),
             'title' => $user->title,
             'profile_image' => $user->profile_image_url,
+            'has_verified_badge' => (bool) $user?->has_verified_badge,
         ];
     }
 }

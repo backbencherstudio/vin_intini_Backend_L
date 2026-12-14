@@ -4,6 +4,7 @@ namespace App\Http\Resources;
 
 use App\Enums\IndustryJobPostStatus;
 use App\Models\IndustryJobPost;
+use Carbon\Carbon;
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\JsonResource;
 use Illuminate\Support\Str;
@@ -33,7 +34,7 @@ class IndustryJobCardResource extends JsonResource
 
         $status = $this->status instanceof \BackedEnum ? $this->status->value : (string) $this->status;
         if ($status === IndustryJobPostStatus::PUBLISHED->value) {
-            $startDate = $this->announcement_start_date ? \Carbon\Carbon::parse($this->announcement_start_date)->startOfDay() : null;
+            $startDate = $this->announcement_start_date ? Carbon::parse($this->announcement_start_date)->startOfDay() : null;
             if ($startDate && $startDate->isFuture()) {
                 $status = 'scheduled';
             } elseif ($this->isExpired()) {
@@ -55,6 +56,7 @@ class IndustryJobCardResource extends JsonResource
             'job_title' => $this->job_title,
             'industry_name' => $this->industry?->name,
             'industry_logo' => $logo,
+            'industry_has_verified_badge' => (bool) $this->industry?->has_verified_badge,
             'status' => $status,
             'announcement_start_date' => optional($this->announcement_start_date)?->toDateString(),
             'announcement_end_date' => optional($this->announcement_end_date)?->toDateString(),

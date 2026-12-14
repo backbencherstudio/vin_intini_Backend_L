@@ -10,6 +10,7 @@ use App\Models\Post;
 use App\Models\Reply;
 use App\Models\User;
 use App\Services\Social\CommentService;
+use App\Services\Social\VerifiedBadges;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -202,7 +203,7 @@ class CommentController extends Controller
 
         $query = Comment::with([
             'user:id,username,title,first_name,last_name,profile_image',
-            'industry:id,name,slug,tagline,logo',
+            'industry:id,created_by,name,slug,tagline,logo',
             'post',
         ])
             ->whereHas('user', fn ($q) => $q->whereNull('deleted_at')->visibleToMembers())
@@ -216,6 +217,7 @@ class CommentController extends Controller
         $comments = $query->latest()
             ->paginate($perPage);
 
+        app(VerifiedBadges::class)->prime(collect($comments->items())->pluck('user_id'));
         $data = collect($comments->items())->map(function ($comment) use ($user): ?array {
             if (! $comment->user) {
                 return null;
@@ -237,6 +239,7 @@ class CommentController extends Controller
                     'username' => $industry->slug,
                     'title' => $industry->tagline,
                     'profile_image' => $industry->logo,
+                    'has_verified_badge' => (bool) $industry?->has_verified_badge,
                     'is_company' => true,
                 ] : [
                     'id' => $comment->user->id,
@@ -244,6 +247,7 @@ class CommentController extends Controller
                     'username' => $comment->user->username,
                     'title' => $comment->user->title,
                     'profile_image' => $comment->user->profile_image_url,
+                    'has_verified_badge' => (bool) $comment->user?->has_verified_badge,
                     'is_company' => false,
                 ],
                 'industry' => $industry ? [
@@ -252,6 +256,7 @@ class CommentController extends Controller
                     'slug' => $industry->slug,
                     'tagline' => $industry->tagline,
                     'logo' => $industry->logo,
+                    'has_verified_badge' => (bool) $industry?->has_verified_badge,
                 ] : null,
                 'like_count' => (int) $comment->like_count,
                 'liked_by_me' => (bool) $comment->liked_by_me,
@@ -295,7 +300,7 @@ class CommentController extends Controller
 
         $query = Reply::with([
             'user:id,username,title,first_name,last_name,profile_image',
-            'industry:id,name,slug,tagline,logo',
+            'industry:id,created_by,name,slug,tagline,logo',
             'comment.post',
             'replyToUser:id,username,first_name,last_name,is_suspended',
         ])
@@ -354,6 +359,7 @@ class CommentController extends Controller
         $lastPage = max(1, (int) ceil($total / max(1, $perPage)));
         $pagedItems = $orderedReplies->slice(($currentPage - 1) * $perPage, $perPage)->values();
 
+        app(VerifiedBadges::class)->prime($pagedItems->pluck('user_id'));
         $data = $pagedItems->map(function ($reply) use ($user): ?array {
             if (! $reply->user) {
                 return null;
@@ -387,6 +393,7 @@ class CommentController extends Controller
                     'username' => $industry->slug,
                     'title' => $industry->tagline,
                     'profile_image' => $industry->logo,
+                    'has_verified_badge' => (bool) $industry?->has_verified_badge,
                     'is_company' => true,
                 ] : [
                     'id' => $reply->user->id,
@@ -394,6 +401,7 @@ class CommentController extends Controller
                     'username' => $reply->user->username,
                     'title' => $reply->user->title,
                     'profile_image' => $reply->user->profile_image_url,
+                    'has_verified_badge' => (bool) $reply->user?->has_verified_badge,
                     'is_company' => false,
                 ],
                 'industry' => $industry ? [
@@ -402,6 +410,7 @@ class CommentController extends Controller
                     'slug' => $industry->slug,
                     'tagline' => $industry->tagline,
                     'logo' => $industry->logo,
+                    'has_verified_badge' => (bool) $industry?->has_verified_badge,
                 ] : null,
                 'like_count' => (int) $reply->like_count,
                 'liked_by_me' => (bool) $reply->liked_by_me,

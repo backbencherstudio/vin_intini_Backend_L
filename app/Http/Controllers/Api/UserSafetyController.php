@@ -41,6 +41,7 @@ class UserSafetyController extends Controller
                     'name' => trim(($user->first_name ?? '').' '.($user->last_name ?? '')),
                     'title' => $user->title,
                     'profile_image_url' => $user->profile_image_url,
+                    'has_verified_badge' => (bool) $user?->has_verified_badge,
                     'blocked_at' => $block->created_at?->toISOString(),
                 ];
             })

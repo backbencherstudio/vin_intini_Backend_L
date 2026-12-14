@@ -15,6 +15,7 @@ use App\Models\User;
 use App\Notifications\CommentLikedNotification;
 use App\Notifications\PostLikedNotification;
 use App\Notifications\ReplyLikedNotification;
+use App\Services\Social\VerifiedBadges;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -352,6 +353,7 @@ class LikeController extends Controller
             ->unique()
             ->values()
             ->all();
+        app(VerifiedBadges::class)->prime($userIds);
 
         $connectionMap = [];
         if ($viewer && $userIds !== []) {
@@ -402,6 +404,7 @@ class LikeController extends Controller
                 'name' => trim(($likeUser->first_name ?? '').' '.($likeUser->last_name ?? '')),
                 'title' => $headline,
                 'profile_image' => $likeUser->profile_image_url,
+                'has_verified_badge' => (bool) $likeUser?->has_verified_badge,
                 'is_self' => $isSelf,
                 'relationship_status' => $relationshipStatus,
                 'liked_at' => $like->created_at?->diffForHumans(),

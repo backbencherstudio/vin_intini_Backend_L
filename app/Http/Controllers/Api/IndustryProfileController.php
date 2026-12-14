@@ -113,6 +113,7 @@ class IndustryProfileController extends Controller
             'name' => $industry->name,
             'slug' => $industry->slug,
             'logo' => $industry->logo,
+            'has_verified_badge' => (bool) $industry?->has_verified_badge,
             'is_own_industry' => $isOwnIndustry,
         ];
 
@@ -254,6 +255,7 @@ class IndustryProfileController extends Controller
             'name' => $industry->name,
             'slug' => $industry->slug,
             'logo' => $industry->logo,
+            'has_verified_badge' => (bool) $industry?->has_verified_badge,
             'is_own_industry' => $isOwnIndustry,
         ];
 
@@ -347,7 +349,7 @@ class IndustryProfileController extends Controller
 
         $paginated = $query->with([
             'creator:id,first_name,last_name,username,profile_image',
-            'industry:id,name,slug,logo,website,created_by',
+            'industry:id,created_by,name,slug,logo,website,created_by',
         ])
             ->latest('id')
             ->cursorPaginate(perPage: $perPage, cursor: $request->input('cursor'));
@@ -483,6 +485,7 @@ class IndustryProfileController extends Controller
                 'website' => $ind->website,
                 'company_size' => $ind->company_size,
                 'logo' => $ind->logo,
+                'has_verified_badge' => (bool) $ind?->has_verified_badge,
                 'cover_image' => $ind->cover_image,
                 'followers_count' => (int) ($ind->followers_count ?? 0),
                 'is_following' => false,

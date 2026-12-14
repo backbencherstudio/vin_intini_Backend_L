@@ -93,7 +93,7 @@ class JobsFeedController extends Controller
 
         // Paginate results with lightweight relationships
         $paginated = $query->with([
-            'industry:id,name,slug,logo,website,created_by',
+            'industry:id,created_by,name,slug,logo,website,created_by',
             'state:id,name,code,slug',
             'city:id,name,state_id',
         ])
@@ -410,7 +410,7 @@ class JobsFeedController extends Controller
         $totalJobsCount = (clone $query)->count();
 
         $jobs = $query->with([
-            'industry:id,name,slug,logo,website,created_by',
+            'industry:id,created_by,name,slug,logo,website,created_by',
             'state:id,name,code,slug',
             'city:id,name,state_id',
         ])
@@ -609,7 +609,7 @@ class JobsFeedController extends Controller
 
         // Secondary order: applications count (popularity) and newest
         $jobs = $query->with([
-            'industry:id,name,slug,logo,website,created_by',
+            'industry:id,created_by,name,slug,logo,website,created_by',
             'state:id,name,code,slug',
             'city:id,name,state_id',
         ])
@@ -738,7 +738,7 @@ class JobsFeedController extends Controller
         $totalJobsCount = (clone $query)->count();
 
         $paginated = $query->with([
-            'industry:id,name,slug,logo,website,created_by',
+            'industry:id,created_by,name,slug,logo,website,created_by',
             'state:id,name,code,slug',
             'city:id,name,state_id',
         ])
@@ -1060,6 +1060,7 @@ class JobsFeedController extends Controller
                 'name' => $job->industry?->name,
                 'slug' => $job->industry?->slug,
                 'logo' => $job->industry?->logo,
+                'has_verified_badge' => (bool) $job->industry?->has_verified_badge,
                 'website' => $job->industry?->website ?? $job->website,
                 'is_own_industry' => $isOwnIndustry,
             ],

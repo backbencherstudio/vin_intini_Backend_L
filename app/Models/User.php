@@ -7,6 +7,7 @@ use App\Enums\OtpType;
 use App\Enums\PlanType;
 use App\Jobs\CleanupUserFiles;
 use App\Models\Scopes\VisiblePostScope;
+use App\Services\Social\VerifiedBadges;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Relations\BelongsToMany;
 use Illuminate\Database\Eloquent\Relations\HasMany;
@@ -24,6 +25,7 @@ class User extends Authenticatable implements JWTSubject
     protected $appends = [
         'profile_image_url',
         'cover_image_url',
+        'has_verified_badge',
     ];
 
     protected $fillable = [
@@ -369,37 +371,31 @@ class User extends Authenticatable implements JWTSubject
         return $this->isConnectedWith($other) || $this->canDirectMessage() || $other->canDirectMessage();
     }
 
+    /**
+     * Verified badge: shown while the member's plan grants access, and gone when it ends.
+     */
     public function hasVerifiedBadge(): bool
     {
-        return $this->hasActiveSubscription() || $this->industry()->exists();
+        return app(VerifiedBadges::class)->has($this->getKey());
+    }
+
+    public function getHasVerifiedBadgeAttribute(): bool
+    {
+        return $this->hasVerifiedBadge();
     }
 
     /**
-     * Batch-resolve user IDs that qualify for the verified badge (premium or industry pro).
+     * Batch-resolve user IDs that show the verified badge.
      *
      * @return list<int>
      */
     public static function verifiedBadgeUserIds(iterable $userIds): array
     {
-        $ids = collect($userIds)->filter()->unique()->values();
+        $badges = app(VerifiedBadges::class);
+        $ids = collect($userIds)->filter()->map(fn ($id): int => (int) $id)->unique()->values();
+        $badges->prime($ids);
 
-        if ($ids->isEmpty()) {
-            return [];
-        }
-
-        $subscribedIds = Subscription::whereIn('user_id', $ids)
-            ->grantingAccess()
-            ->pluck('user_id');
-
-        $industryOwnerIds = Industry::whereIn('created_by', $ids)
-            ->pluck('created_by');
-
-        return $subscribedIds
-            ->merge($industryOwnerIds)
-            ->map(fn ($id): int => (int) $id)
-            ->unique()
-            ->values()
-            ->all();
+        return $ids->filter(fn (int $id): bool => $badges->has($id))->values()->all();
     }
 
     /**

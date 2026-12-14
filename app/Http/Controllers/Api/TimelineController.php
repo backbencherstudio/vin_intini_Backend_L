@@ -91,6 +91,7 @@ class TimelineController extends Controller
             ->paginate($request->get('per_page', 10));
 
         $savedPostIds = $presenter->savedPostIds($authUser, collect($posts->items())->pluck('id'));
+        $presenter->primeBadges($posts->items());
 
         return response()->json([
             'success' => true,
@@ -192,6 +193,7 @@ class TimelineController extends Controller
             ->paginate($request->get('per_page', 10));
 
         $savedPostIds = $presenter->savedPostIds($user, collect($posts->items())->pluck('id'));
+        $presenter->primeBadges($posts->items());
 
         return response()->json([
             'success' => true,

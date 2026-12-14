@@ -6,6 +6,7 @@ use App\Models\AdCampaign;
 use App\Models\AdImpression;
 use App\Models\IndustryFollow;
 use App\Models\IndustryProduct;
+use App\Models\Publication;
 use App\Models\User;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Cache;
@@ -105,11 +106,11 @@ class NewsfeedAdInjector
 
         if ($boostable instanceof IndustryProduct) {
             $boostable->loadMissing(['section', 'category', 'industry']);
-        } elseif ($boostable instanceof \App\Models\Publication) {
+        } elseif ($boostable instanceof Publication) {
             $boostable->loadMissing(['industry', 'creator']);
         }
 
-        $isPublication = $boostable instanceof \App\Models\Publication || $campaign->ad_type === 'publication';
+        $isPublication = $boostable instanceof Publication || $campaign->ad_type === 'publication';
 
         $title = method_exists($boostable, 'getAdTitle')
             ? $boostable->getAdTitle()
@@ -149,7 +150,7 @@ class NewsfeedAdInjector
         $productCode = $isPublication ? ($boostable?->publication_id ?? null) : ($boostable?->product_id ?? null);
         $sectionName = $isPublication ? 'Publication' : ($boostable?->section?->name ?? null);
         $categoryName = $isPublication
-            ? \App\Models\Publication::publicationTypeLabel($boostable?->publication_type)
+            ? Publication::publicationTypeLabel($boostable?->publication_type)
             : ($boostable?->category?->category_name ?? null);
         $ctaText = $isPublication ? 'View Publication' : 'View Product';
 
@@ -160,7 +161,7 @@ class NewsfeedAdInjector
         if ($user instanceof User) {
             if ($boostable instanceof IndustryProduct) {
                 $isLiked = $boostable->likes()->where('user_id', $user->id)->exists();
-            } elseif ($boostable instanceof \App\Models\Publication) {
+            } elseif ($boostable instanceof Publication) {
                 $isLiked = $boostable->isLikedBy($user);
             }
         }
@@ -176,6 +177,7 @@ class NewsfeedAdInjector
             'id' => $campaign->industry_id,
             'is_following' => $isFollowingIndustry,
             'logo' => $campaign->industry->logo,
+            'has_verified_badge' => (bool) $campaign->industry?->has_verified_badge,
             'name' => $campaign->industry->name,
             'slug' => $campaign->industry->slug,
             'tagline' => $campaign->industry->tagline,
@@ -192,6 +194,7 @@ class NewsfeedAdInjector
                 'title' => $creatorUser->title,
                 'profile_image' => $creatorUser->profile_image_url
                     ?? ($creatorUser->profile_image ? asset('storage/'.ltrim($creatorUser->profile_image, '/')) : null),
+                'has_verified_badge' => (bool) $creatorUser->has_verified_badge,
             ];
         }
 
@@ -282,7 +285,7 @@ class NewsfeedAdInjector
                 || (int) $user->id === (int) ($campaign->boostable?->creator_id ?? 0)
                 || ($user->industry && (int) $user->industry->id === (int) $campaign->industry_id)
                 || ($campaign->boostable instanceof IndustryProduct && $campaign->boostable->isOwnedBy($user))
-                || ($campaign->boostable instanceof \App\Models\Publication && (int) $campaign->boostable->creator_id === (int) $user->id)
+                || ($campaign->boostable instanceof Publication && (int) $campaign->boostable->creator_id === (int) $user->id)
             );
 
             if ($isOwner) {

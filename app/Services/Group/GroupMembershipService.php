@@ -112,6 +112,7 @@ class GroupMembershipService
                 'last_name' => $invitee->last_name,
                 'title' => $invitee->title,
                 'profile_image_url' => $invitee->profile_image_url,
+                'has_verified_badge' => (bool) $invitee?->has_verified_badge,
             ];
         }
 

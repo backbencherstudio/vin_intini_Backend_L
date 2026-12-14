@@ -304,6 +304,7 @@ class FollowController extends Controller
             'title' => $user->title,
             'profile_image' => $user->profile_image,
             'profile_image_url' => $user->profile_image_url,
+            'has_verified_badge' => (bool) $user?->has_verified_badge,
             'cover_image' => $user->cover_image,
             'cover_image_url' => $user->cover_image_url,
         ];

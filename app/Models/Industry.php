@@ -2,6 +2,7 @@
 
 namespace App\Models;
 
+use App\Services\Social\VerifiedBadges;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Casts\Attribute;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
@@ -32,6 +33,10 @@ class Industry extends Model
         'created_by',
         'status',
         'paused_at',
+    ];
+
+    protected $appends = [
+        'has_verified_badge',
     ];
 
     protected $casts = [
@@ -120,6 +125,14 @@ class Industry extends Model
             IndustryCategory::class,
             'industry_category_id'
         );
+    }
+
+    /**
+     * An industry page shows the verified badge while its owner's plan grants access.
+     */
+    public function getHasVerifiedBadgeAttribute(): bool
+    {
+        return app(VerifiedBadges::class)->has($this->created_by);
     }
 
     public function creator(): BelongsTo

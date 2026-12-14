@@ -70,7 +70,7 @@ class IndustryJobApplicationController extends Controller
             ->with([
                 'job' => function ($q): void {
                     $q->select('id', 'job_id', 'slug', 'job_title', 'position', 'work_mode', 'employment_type', 'salary_min', 'salary_max', 'industry_id', 'state_id', 'city_id', 'created_by')
-                        ->with(['industry:id,name,slug,logo,created_by', 'state:id,name', 'city:id,name']);
+                        ->with(['industry:id,created_by,name,slug,logo,created_by', 'state:id,name', 'city:id,name']);
                 },
             ])
             ->latest('id');
@@ -125,6 +125,7 @@ class IndustryJobApplicationController extends Controller
                         'name' => $job->industry->name,
                         'slug' => $job->industry->slug,
                         'logo' => $job->industry->logo,
+                        'has_verified_badge' => (bool) $job->industry?->has_verified_badge,
                         'is_own_industry' => $isOwnIndustry,
                     ] : null,
                     'state' => $job->state?->name,
@@ -297,7 +298,7 @@ class IndustryJobApplicationController extends Controller
         }
 
         $jobPost = IndustryJobPost::with([
-            'industry:id,name,logo,created_by',
+            'industry:id,created_by,name,logo,created_by',
             'state:id,name',
             'city:id,name',
         ])
@@ -403,6 +404,7 @@ class IndustryJobApplicationController extends Controller
             'meta_subtitle' => "{$locationStr} (".ucfirst($jobPost->work_mode ?? 'On-site').') • '.($jobPost->created_at ? $jobPost->created_at->diffForHumans() : '')." • {$jobPost->applications_count}+ Applicants",
             'industry_name' => $jobPost->industry->name ?? null,
             'industry_logo' => $industryLogo,
+            'industry_has_verified_badge' => (bool) $jobPost->industry?->has_verified_badge,
             'badges' => array_values(array_filter([
                 $jobPost->work_mode ? ucfirst($jobPost->work_mode) : null,
                 $jobPost->employment_type ? ucwords(str_replace(['-', '_'], ' ', $jobPost->employment_type)) : null,

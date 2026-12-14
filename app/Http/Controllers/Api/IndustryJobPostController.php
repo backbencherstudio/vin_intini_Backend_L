@@ -176,7 +176,7 @@ class IndustryJobPostController extends Controller
         }
 
         $paginated = $baseQuery->with([
-            'industry:id,name,logo',
+            'industry:id,created_by,name,logo',
             'state:id,name',
             'city:id,name',
         ])

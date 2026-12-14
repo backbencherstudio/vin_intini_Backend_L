@@ -212,6 +212,7 @@ class GroupController extends Controller
                     'first_name' => $member->first_name,
                     'last_name' => $member->last_name,
                     'profile_image_url' => $member->profile_image_url,
+                    'has_verified_badge' => (bool) $member?->has_verified_badge,
                 ]);
             }
         }
@@ -242,6 +243,7 @@ class GroupController extends Controller
                             'last_name' => $group->creator->last_name,
                             'title' => $group->creator->title,
                             'profile_image_url' => $group->creator->profile_image_url,
+                            'has_verified_badge' => (bool) $group->creator?->has_verified_badge,
                         ] : null,
                     ],
                     'is_current_user_member' => false,
@@ -330,6 +332,7 @@ class GroupController extends Controller
             'last_name' => $user->last_name,
             'title' => $user->title,
             'profile_image_url' => $user->profile_image_url,
+            'has_verified_badge' => (bool) $user?->has_verified_badge,
         ])->values();
 
         return response()->json([
@@ -927,6 +930,7 @@ class GroupController extends Controller
                         'name' => $inviterName,
                         'title' => $invitation->inviter?->title,
                         'profile_image_url' => $invitation->inviter?->profile_image_url,
+                        'has_verified_badge' => (bool) $invitation->inviter?->has_verified_badge,
                     ],
                     'requested_at' => $invitation->created_at?->toDateTimeString(),
                 ];

@@ -5,6 +5,7 @@ namespace App\Http\Resources;
 use App\Enums\IndustryJobPostStatus;
 use App\Models\IndustryJobApplication;
 use App\Models\IndustryJobPost;
+use Carbon\Carbon;
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\JsonResource;
 
@@ -79,7 +80,7 @@ class IndustryJobPostResource extends JsonResource
         $rawStatus = $this->status instanceof \BackedEnum ? $this->status->value : (string) $this->status;
         $resolvedStatus = $rawStatus;
         if ($rawStatus === IndustryJobPostStatus::PUBLISHED->value) {
-            $startDate = $this->announcement_start_date ? \Carbon\Carbon::parse($this->announcement_start_date)->startOfDay() : null;
+            $startDate = $this->announcement_start_date ? Carbon::parse($this->announcement_start_date)->startOfDay() : null;
             if ($startDate && $startDate->isFuture()) {
                 $resolvedStatus = 'scheduled';
             } elseif ($this->isExpired()) {
@@ -135,6 +136,7 @@ class IndustryJobPostResource extends JsonResource
                 'name' => $this->industry->name ?? null,
                 'slug' => $this->industry->slug ?? null,
                 'logo' => $logo,
+                'has_verified_badge' => (bool) $this->industry->has_verified_badge,
                 'is_own_industry' => $isOwnIndustry,
             ] : null,
             'creator' => $this->creator ? [
@@ -142,6 +144,7 @@ class IndustryJobPostResource extends JsonResource
                 'name' => trim(($this->creator->first_name ?? '').' '.($this->creator->last_name ?? '')),
                 'username' => $this->creator->username,
                 'profile_image' => $this->creator->profile_image_url ?? $this->creator->profile_image,
+                'has_verified_badge' => (bool) $this->creator?->has_verified_badge,
             ] : null,
             'announcement_start_date' => optional($this->announcement_start_date)?->toDateString(),
             'announcement_end_date' => optional($this->announcement_end_date)?->toDateString(),

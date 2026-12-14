@@ -93,6 +93,7 @@ class UserProfileController extends Controller
                 ] : null,
 
                 'profile_image_url' => $user->profile_image_url,
+                'has_verified_badge' => (bool) $user?->has_verified_badge,
                 'cover_image_url' => $user->cover_image_url,
 
                 'skills' => $skills,
@@ -252,6 +253,7 @@ class UserProfileController extends Controller
                 'title' => $user->title,
                 'about' => $canSeeDetails ? $user->profile?->about : null,
                 'profile_image_url' => $user->profile_image_url,
+                'has_verified_badge' => (bool) $user?->has_verified_badge,
                 'cover_image_url' => $user->cover_image_url,
                 'country' => $canSeeDetails ? $user->profile?->country : null,
                 'profession' => $canSeeDetails ? ($user->profile?->profession ?? []) : [],
@@ -701,6 +703,7 @@ class UserProfileController extends Controller
             'data' => [
                 'profile_image' => $user->profile_image,
                 'profile_image_url' => $user->profile_image_url,
+                'has_verified_badge' => (bool) $user?->has_verified_badge,
                 'cover_image' => $user->cover_image,
                 'cover_image_url' => $user->cover_image_url,
             ],
@@ -882,6 +885,7 @@ class UserProfileController extends Controller
                 'last_name' => $mutual->last_name,
                 'full_name' => trim("{$mutual->first_name} {$mutual->last_name}"),
                 'profile_image_url' => $mutual->profile_image_url,
+                'has_verified_badge' => (bool) $mutual?->has_verified_badge,
             ])
             ->values()
             ->all();
@@ -959,6 +963,7 @@ class UserProfileController extends Controller
             'id' => $industry->id,
             'name' => $industry->name,
             'logo' => $industry->logo,
+            'has_verified_badge' => (bool) $industry?->has_verified_badge,
             'category' => $industry->category?->name,
             'followers_count' => (int) ($industry->followers_count ?? 0),
             'is_following' => $isFollowing,

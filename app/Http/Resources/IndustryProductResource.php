@@ -113,12 +113,14 @@ class IndustryProductResource extends JsonResource
                 'id' => $this->industry->id,
                 'name' => $this->industry->name,
                 'logo' => $logo,
+                'has_verified_badge' => (bool) $this->industry->has_verified_badge,
             ] : null,
             'creator' => $this->creator ? [
                 'id' => $this->creator->id,
                 'name' => trim(($this->creator->first_name ?? '').' '.($this->creator->last_name ?? '')),
                 'username' => $this->creator->username,
                 'profile_image' => $this->creator->profile_image_url ?? $this->creator->profile_image,
+                'has_verified_badge' => (bool) $this->creator?->has_verified_badge,
             ] : null,
         ];
 

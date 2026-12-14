@@ -6,6 +6,7 @@ namespace App\Providers;
 
 use App\Services\Billing\RevenueCatService;
 use App\Services\Settings\IntegrationSettingsService;
+use App\Services\Social\VerifiedBadges;
 use App\Services\Socialite\AppleProvider;
 use Illuminate\Cache\RateLimiting\Limit;
 use Illuminate\Foundation\DevCommands;
@@ -24,6 +25,8 @@ class AppServiceProvider extends ServiceProvider
     public function register(): void
     {
         $this->app->scoped(RevenueCatService::class);
+        // Per-request memo of who shows the verified badge; Octane resets scoped bindings.
+        $this->app->scoped(VerifiedBadges::class);
     }
 
     /**
