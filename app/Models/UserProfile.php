@@ -34,6 +34,7 @@ class UserProfile extends Model
 
         'privacy_profile_activity',
         'privacy_profile_visibility',
+        'profile_viewing_mode',
     ];
 
     protected $casts = [

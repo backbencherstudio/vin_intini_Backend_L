@@ -16,6 +16,9 @@ Schedule::command('jobs:evaluate-deadlines')->hourly();
 Schedule::command('account:send-deletion-reminders')->dailyAt('10:00')->timezone('America/New_York')->withoutOverlapping();
 Schedule::command('accounts:purge-closed')->dailyAt('03:00')->withoutOverlapping();
 
+// Weekly "your profile was viewed by N people" digest, like LinkedIn.
+Schedule::command('profile-views:send-weekly-digest')->weeklyOn(1, '09:00')->timezone('America/New_York')->withoutOverlapping();
+
 // Billing: a missed Stripe webhook must not leave a subscription "active" after its paid period.
 Schedule::command('subscriptions:reconcile')->hourly()->withoutOverlapping();
 // ...and a lost invoice.paid webhook must not leave a renewal out of billing history and revenue.

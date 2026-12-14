@@ -776,6 +776,7 @@ class SecuritySettingsController extends Controller
         $request->validate([
             'privacy_profile_activity' => 'nullable|string|in:everyone,nobody,only_connected',
             'privacy_profile_visibility' => 'nullable|string|in:everyone,nobody,only_connected',
+            'profile_viewing_mode' => 'nullable|string|in:full,semi_private,private',
         ]);
 
         $profile = auth()->user()->profile;
@@ -783,6 +784,7 @@ class SecuritySettingsController extends Controller
         $profile->update($request->only([
             'privacy_profile_activity',
             'privacy_profile_visibility',
+            'profile_viewing_mode',
         ]));
 
         return response()->json([

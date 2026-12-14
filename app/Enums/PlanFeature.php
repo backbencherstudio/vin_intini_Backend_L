@@ -69,7 +69,7 @@ enum PlanFeature: string
             self::COLLABORATION_GROUPS->value => 'Join Collaboration Groups',
             self::DIRECT_MESSAGING->value => 'Direct Messaging',
             self::POSTS_ARTICLES_PHOTOS_VIDEOS->value => 'Posts, Articles, Photos, Videos',
-            self::PROFILE_VIEWS_INSIGHTS->value => 'Profile Views & Insights',
+            self::PROFILE_VIEWS_INSIGHTS->value => 'See Who Viewed Your Profile',
             self::JOB_APPLICATIONS->value => 'Job Applications (Submit CV/Resume)',
             self::JOB_APPLICATIONS_RECEIVED->value => 'Job Applications (Receive CV/Resume)',
             self::CONNECT_ORGANIZATIONS->value => 'Connect with Organizations',

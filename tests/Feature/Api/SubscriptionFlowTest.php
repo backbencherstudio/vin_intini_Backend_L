@@ -242,7 +242,7 @@ class SubscriptionFlowTest extends TestCase
                 ['key' => 'Join Collaboration Groups', 'value' => false],
                 ['key' => 'Direct Messaging', 'value' => true],
                 ['key' => 'Posts, Articles, Photos, Videos', 'value' => false],
-                ['key' => 'Profile Views & Insights', 'value' => false],
+                ['key' => 'See Who Viewed Your Profile', 'value' => false],
                 ['key' => 'Job Applications (Submit CV/Resume)', 'value' => false],
                 ['key' => 'Job Applications (Receive CV/Resume)', 'value' => false],
                 ['key' => 'Connect with Organizations', 'value' => false],

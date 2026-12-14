@@ -270,6 +270,7 @@ class AuthController extends Controller
                 'profile' => $user->profile ? [
                     'privacy_profile_activity' => $user->profile->privacy_profile_activity,
                     'privacy_profile_visibility' => $user->profile->privacy_profile_visibility,
+                    'profile_viewing_mode' => $user->profile->profile_viewing_mode ?? 'full',
                     'address' => $user->profile->address,
                     'country' => $user->profile->country,
 

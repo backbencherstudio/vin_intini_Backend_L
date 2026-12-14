@@ -26,6 +26,7 @@ use App\Http\Controllers\Api\NewsfeedController;
 use App\Http\Controllers\Api\NotificationController;
 use App\Http\Controllers\Api\PostController;
 use App\Http\Controllers\Api\ProductBoostController;
+use App\Http\Controllers\Api\ProfileViewerController;
 use App\Http\Controllers\Api\PublicationBoostController;
 use App\Http\Controllers\Api\PublicationController;
 use App\Http\Controllers\Api\ReportController;
@@ -289,6 +290,10 @@ Route::middleware('profile_completed')->group(function (): void {
     // Saved posts (read later)
     Route::get('/saved-posts', [SavedPostController::class, 'index']);
     Route::post('/toggle-save/{postId}', [SavedPostController::class, 'toggle'])->whereNumber('postId')->middleware('throttle:60,1');
+
+    // Who viewed your profile: the count for everyone, the names on a plan with profile insights
+    Route::get('/profile-viewers', [ProfileViewerController::class, 'index']);
+    Route::post('/profile/{username}/view', [ProfileViewerController::class, 'store'])->middleware('throttle:60,1');
 
     Route::get('/comment-liked-list/{comment}', [LikeController::class, 'commentLikedList']);
     Route::get('/reply-liked-list/{reply}', [LikeController::class, 'replyLikedList']);

@@ -74,6 +74,7 @@ class AccountPurgeService
         'connections' => ['sender_id', 'receiver_id'],
         'user_follows' => ['follower_id', 'following_id'],
         'user_blocks' => ['blocker_id', 'blocked_id'],
+        'user_profile_views' => ['viewer_id', 'profile_user_id'],
         'group_invitations' => ['inviter_id', 'invited_user_id'],
     ];
 
