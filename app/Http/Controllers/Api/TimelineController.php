@@ -8,11 +8,12 @@ use App\Models\Group;
 use App\Models\GroupUser;
 use App\Models\Post;
 use App\Models\User;
+use App\Services\Social\PostFeedPresenter;
 use Illuminate\Http\Request;
 
 class TimelineController extends Controller
 {
-    public function timeline(Request $request, $userId)
+    public function timeline(Request $request, $userId, PostFeedPresenter $presenter)
     {
         $authUser = auth('api')->user();
 
@@ -89,6 +90,8 @@ class TimelineController extends Controller
             ->orderByDesc('id')
             ->paginate($request->get('per_page', 10));
 
+        $savedPostIds = $presenter->savedPostIds($authUser, collect($posts->items())->pluck('id'));
+
         return response()->json([
             'success' => true,
             'message' => 'Timeline fetched successfully',
@@ -102,6 +105,7 @@ class TimelineController extends Controller
                 'total_like' => $post->total_like ?? 0,
                 'total_comment' => $post->total_comment ?? 0,
                 'liked_by_me' => $post->likes->isNotEmpty(),
+                'saved_by_me' => isset($savedPostIds[$post->id]),
                 'media' => $post->media,
                 'created_at' => $post->created_at,
             ]),
@@ -120,7 +124,7 @@ class TimelineController extends Controller
         ]);
     }
 
-    public function groupPosts(Request $request, $groupId)
+    public function groupPosts(Request $request, $groupId, PostFeedPresenter $presenter)
     {
         $user = auth('api')->user();
 
@@ -187,13 +191,16 @@ class TimelineController extends Controller
             ->latest()
             ->paginate($request->get('per_page', 10));
 
+        $savedPostIds = $presenter->savedPostIds($user, collect($posts->items())->pluck('id'));
+
         return response()->json([
             'success' => true,
             'message' => 'Group posts fetched successfully',
 
             'data' => collect($posts->items())->map(function ($post) use (
                 $user,
-                $relationshipMap
+                $relationshipMap,
+                $savedPostIds
             ): array {
 
                 if ($post->user_id === $user->id) {
@@ -220,6 +227,7 @@ class TimelineController extends Controller
                     'total_comment' => $post->total_comment ?? 0,
 
                     'liked_by_me' => $post->likes->isNotEmpty(),
+                    'saved_by_me' => isset($savedPostIds[$post->id]),
 
                     'media' => $post->media,
                     'groups' => $post->groups,

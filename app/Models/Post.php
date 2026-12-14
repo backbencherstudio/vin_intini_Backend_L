@@ -10,6 +10,7 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\BelongsToMany;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Database\Eloquent\Relations\HasOne;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
 
@@ -59,6 +60,73 @@ class Post extends Model
     public function isHidden(): bool
     {
         return $this->hidden_at !== null;
+    }
+
+    /**
+     * Posts this member may open: their own, public ones, their connections' (whom they also
+     * follow), those of groups they belong to and are not banned from, and industry posts that
+     * are public or for the industry's followers. The same rule as the single post page.
+     */
+    public function scopeVisibleTo(Builder $query, User $user): Builder
+    {
+        $groupIds = $user->groups()->pluck('groups.id');
+
+        $connectionIds = Connection::query()
+            ->where('status', Connection::STATUS_ACCEPTED)
+            ->where(fn (Builder $q) => $q->where('sender_id', $user->id)->orWhere('receiver_id', $user->id))
+            ->whereHas('sender', fn ($q) => $q->whereNull('deleted_at'))
+            ->whereHas('receiver', fn ($q) => $q->whereNull('deleted_at'))
+            ->get(['sender_id', 'receiver_id'])
+            ->map(fn (Connection $connection): int => (int) ($connection->sender_id == $user->id ? $connection->receiver_id : $connection->sender_id));
+
+        $followingIds = UserFollow::where('follower_id', $user->id)
+            ->whereHas('following', fn ($q) => $q->whereNull('deleted_at'))
+            ->pluck('following_id');
+
+        $allowedConnectionIds = $connectionIds->intersect($followingIds)->values();
+
+        return $query
+            ->whereHas('user', fn ($q) => $q->whereNull('deleted_at'))
+            ->where(function (Builder $query) use ($user, $groupIds, $allowedConnectionIds): void {
+                $query->where('posts.user_id', $user->id)
+                    ->orWhere(function (Builder $query) use ($groupIds, $allowedConnectionIds, $user): void {
+                        $query->where('visibility', 'public')
+                            ->orWhere(function (Builder $q) use ($allowedConnectionIds): void {
+                                $q->where('visibility', 'connections')
+                                    ->whereIn('posts.user_id', $allowedConnectionIds);
+                            })
+                            ->orWhere(function (Builder $q) use ($groupIds, $user): void {
+                                $q->where('visibility', 'groups')
+                                    ->whereHas('groups', function ($q2) use ($groupIds, $user): void {
+                                        $q2->whereIn('groups.id', $groupIds)
+                                            ->whereHas('users', function ($q3) use ($user): void {
+                                                $q3->where('group_users.user_id', $user->id)
+                                                    ->where('group_users.status', '!=', 'banned');
+                                            });
+                                    });
+                            })
+                            ->orWhere(function (Builder $q) use ($user): void {
+                                $q->whereExists(function ($sub): void {
+                                    $sub->select(DB::raw(1))
+                                        ->from('post_industry')
+                                        ->whereColumn('post_industry.post_id', 'posts.id');
+                                })
+                                    ->where(function ($q2) use ($user): void {
+                                        $q2->where('visibility', 'public')
+                                            ->orWhere(function ($q3) use ($user): void {
+                                                $q3->where('visibility', 'followers')
+                                                    ->whereExists(function ($sub) use ($user): void {
+                                                        $sub->select(DB::raw(1))
+                                                            ->from('industry_follows')
+                                                            ->join('post_industry', 'post_industry.industry_id', '=', 'industry_follows.industry_id')
+                                                            ->whereColumn('post_industry.post_id', 'posts.id')
+                                                            ->where('industry_follows.user_id', $user->id);
+                                                    });
+                                            });
+                                    });
+                            });
+                    });
+            });
     }
 
     /**
@@ -178,6 +246,12 @@ class Post extends Model
     public function groups(): BelongsToMany
     {
         return $this->belongsToMany(Group::class, 'post_groups');
+    }
+
+    /** Members who saved this post. */
+    public function saves(): HasMany
+    {
+        return $this->hasMany(SavedPost::class);
     }
 
     public function likes(): HasMany

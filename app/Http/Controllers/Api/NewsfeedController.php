@@ -8,13 +8,15 @@ use App\Models\IndustryFollow;
 use App\Models\Post;
 use App\Models\UserFollow;
 use App\Services\Advertising\NewsfeedAdInjector;
+use App\Services\Social\PostFeedPresenter;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 
 class NewsfeedController extends Controller
 {
     public function __construct(
-        protected NewsfeedAdInjector $adInjector
+        protected NewsfeedAdInjector $adInjector,
+        protected PostFeedPresenter $presenter,
     ) {}
 
     public function newsFeed(Request $request)
@@ -148,64 +150,17 @@ class NewsfeedController extends Controller
             ->orderByDesc('id')
             ->cursorPaginate(perPage: $perPage, cursor: $request->input('cursor'));
 
-        $feedItems = collect($posts->items())->map(function ($post) use ($user, $relationshipMap, $adminGroupIds, $followedIndustryIds): ?array {
-            if (! $post->user) {
-                return null;
-            }
-            $canEdit = ($post->user_id === $user->id);
-            $canDelete = ($post->user_id === $user->id);
+        $context = [
+            'relationshipMap' => $relationshipMap,
+            'adminGroupIds' => $adminGroupIds,
+            'followedIndustryIds' => $followedIndustryIds,
+        ];
+        $savedPostIds = $this->presenter->savedPostIds($user, collect($posts->items())->pluck('id'));
 
-            if (! $canDelete) {
-                foreach ($post->groups as $group) {
-                    if (in_array($group->id, $adminGroupIds)) {
-                        $canDelete = true;
-                        break;
-                    }
-                }
-            }
-
-            if ($post->user_id === $user->id) {
-                $relationshipStatus = 'connected';
-            } else {
-                $status = $relationshipMap[$post->user_id] ?? null;
-                $relationshipStatus = match ($status) {
-                    Connection::STATUS_ACCEPTED => 'connected',
-                    Connection::STATUS_PENDING => 'pending',
-                    default => 'not_connected',
-                };
-            }
-
-            $industry = $post->industryLink?->industry;
-            $industryData = null;
-            if ($industry) {
-                $industryData = [
-                    'id' => $industry->id,
-                    'name' => $industry->name,
-                    'slug' => $industry->slug,
-                    'tagline' => $industry->tagline,
-                    'logo' => $industry->logo,
-                    'is_following' => isset($followedIndustryIds[$industry->id]),
-                ];
-            }
-
-            return [
-                'id' => $post->id,
-                'user' => $post->user,
-                'description' => $post->description,
-                'visibility' => $post->visibility,
-                'who_can_comment' => $post->who_can_comment,
-                'total_like' => $post->total_like ?? 0,
-                'total_comment' => $post->total_comment ?? 0,
-                'liked_by_me' => $post->likes->isNotEmpty(),
-                'relationship_status' => $relationshipStatus,
-                'media' => $post->media,
-                'group' => $post->groups->first(),
-                'industry' => $industryData,
-                'created_at' => $post->created_at,
-                'can_edit' => $canEdit,
-                'can_delete' => $canDelete,
-            ];
-        })->filter()->values();
+        $feedItems = collect($posts->items())
+            ->map(fn (Post $post): ?array => $this->presenter->present($post, $user, $context, $savedPostIds))
+            ->filter()
+            ->values();
 
         $networkType = $request->input('network_type');
         if ($networkType) {
@@ -416,6 +371,7 @@ class NewsfeedController extends Controller
                 'total_like' => $post->total_like ?? 0,
                 'total_comment' => $post->total_comment ?? 0,
                 'liked_by_me' => $post->likes->isNotEmpty(),
+                'saved_by_me' => isset($this->presenter->savedPostIds($user, [$post->id])[$post->id]),
                 'relationship_status' => $relationshipStatus,
                 'media' => $post->media,
                 'group' => $post->groups->first(),

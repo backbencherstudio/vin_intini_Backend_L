@@ -15,6 +15,7 @@ use App\Models\PostIndustry;
 use App\Models\PostLike;
 use App\Models\Reply;
 use App\Models\ReplyLike;
+use App\Models\SavedPost;
 use App\Models\Subscription;
 use App\Models\User;
 use App\Services\Industry\IndustryMediaUploadService;
@@ -1974,6 +1975,7 @@ class IndustryController extends Controller
             'total_like' => (int) ($post->total_like ?? 0),
             'total_comment' => (int) ($post->total_comment ?? 0),
             'liked_by_me' => $likedByMe,
+            'saved_by_me' => $viewerId ? SavedPost::where('user_id', $viewerId)->where('post_id', $post->id)->exists() : false,
             'relationship_status' => $relationshipStatus,
             'media' => $post->media,
             'group' => $post->groups?->first() ?? null,

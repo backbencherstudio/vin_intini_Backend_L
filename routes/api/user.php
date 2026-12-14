@@ -29,6 +29,7 @@ use App\Http\Controllers\Api\ProductBoostController;
 use App\Http\Controllers\Api\PublicationBoostController;
 use App\Http\Controllers\Api\PublicationController;
 use App\Http\Controllers\Api\ReportController;
+use App\Http\Controllers\Api\SavedPostController;
 use App\Http\Controllers\Api\SecuritySettingsController;
 use App\Http\Controllers\Api\SubscriptionController;
 use App\Http\Controllers\Api\SubscriptionPaymentMethodController;
@@ -284,6 +285,10 @@ Route::middleware('profile_completed')->group(function (): void {
 
     Route::get('/liked-list/{post}', [LikeController::class, 'likedList']);
     Route::post('/toggle-like/{post}', [LikeController::class, 'toggleLike'])->middleware('setup_completed');
+
+    // Saved posts (read later)
+    Route::get('/saved-posts', [SavedPostController::class, 'index']);
+    Route::post('/toggle-save/{postId}', [SavedPostController::class, 'toggle'])->whereNumber('postId')->middleware('throttle:60,1');
 
     Route::get('/comment-liked-list/{comment}', [LikeController::class, 'commentLikedList']);
     Route::get('/reply-liked-list/{reply}', [LikeController::class, 'replyLikedList']);
