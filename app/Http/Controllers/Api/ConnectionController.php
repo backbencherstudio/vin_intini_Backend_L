@@ -11,6 +11,7 @@ use App\Models\UserFollow;
 use App\Notifications\ConnectionRequestAcceptedNotification;
 use App\Notifications\ConnectionRequestEmailNotification;
 use App\Notifications\ConnectionRequestReceivedNotification;
+use App\Services\Social\MutualConnections;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Pagination\Cursor;
@@ -820,89 +821,11 @@ class ConnectionController extends Controller
 
     private function buildMutualConnectionsMap(int $currentUserId, Collection $counterpartIds): array
     {
-        if ($counterpartIds->isEmpty()) {
-            return [];
-        }
-
-        $currentConnections = Connection::query()
-            ->accepted()
-            ->where(function ($query) use ($currentUserId): void {
-                $query->where('sender_id', $currentUserId)
-                    ->orWhere('receiver_id', $currentUserId);
-            })
-            ->whereHas('sender', fn ($q) => $q->whereNull('deleted_at')->visibleToMembers())
-            ->whereHas('receiver', fn ($q) => $q->whereNull('deleted_at')->visibleToMembers())
-            ->get(['sender_id', 'receiver_id'])
-            ->map(fn (Connection $connectionRequest) => $connectionRequest->sender_id === $currentUserId
-                ? $connectionRequest->receiver_id
-                : $connectionRequest->sender_id)
-            ->unique()
-            ->values();
-
-        if ($currentConnections->isEmpty()) {
-            return [];
-        }
-
-        $relatedConnections = Connection::query()
-            ->accepted()
-            ->where(function ($query) use ($currentConnections, $counterpartIds): void {
-                $query->where(function ($q) use ($currentConnections, $counterpartIds): void {
-                    $q->whereIn('sender_id', $currentConnections->all())
-                        ->whereIn('receiver_id', $counterpartIds->all());
-                })->orWhere(function ($q) use ($currentConnections, $counterpartIds): void {
-                    $q->whereIn('sender_id', $counterpartIds->all())
-                        ->whereIn('receiver_id', $currentConnections->all());
-                });
-            })
-            ->whereHas('sender', fn ($q) => $q->whereNull('deleted_at')->visibleToMembers())
-            ->whereHas('receiver', fn ($q) => $q->whereNull('deleted_at')->visibleToMembers())
-            ->get(['sender_id', 'receiver_id']);
-
-        $currentSet = array_flip($currentConnections->all());
-        $adjacency = [];
-
-        foreach ($relatedConnections as $connectionRequest) {
-            if (isset($currentSet[$connectionRequest->sender_id])) {
-                $adjacency[$connectionRequest->receiver_id][] = $connectionRequest->sender_id;
-            }
-            if (isset($currentSet[$connectionRequest->receiver_id])) {
-                $adjacency[$connectionRequest->sender_id][] = $connectionRequest->receiver_id;
-            }
-        }
-
-        $map = [];
-        $mutualUserIds = collect();
-
-        foreach ($counterpartIds as $counterpartId) {
-            $mutualIds = collect($adjacency[$counterpartId] ?? [])
-                ->intersect($currentConnections)
-                ->reject(fn (int $userId): bool => $userId === $currentUserId || $userId === $counterpartId)
-                ->unique()
-                ->values();
-
-            $map[$counterpartId] = $mutualIds;
-            $mutualUserIds = $mutualUserIds->merge($mutualIds);
-        }
-
-        $mutualUsers = User::query()
-            ->whereIn('id', $mutualUserIds->unique()->values())
-            ->get(['id', 'username', 'first_name', 'last_name', 'title', 'profile_image'])
-            ->keyBy('id');
-
-        $formatted = [];
-        foreach ($map as $counterpartId => $mutualIds) {
-            $validMutualIds = $mutualIds->filter(fn ($id) => $mutualUsers->has($id));
-
-            $formatted[$counterpartId] = [
-                'count' => $validMutualIds->count(),
-                'preview' => $validMutualIds->take(1)
-                    ->map(fn ($id): array => $this->formatUser($mutualUsers->get($id)))
-                    ->values()
-                    ->toArray(),
-            ];
-        }
-
-        return $formatted;
+        return app(MutualConnections::class)->summaries(
+            $currentUserId,
+            $counterpartIds,
+            fn (User $user): array => $this->formatUser($user),
+        );
     }
 
     private function formatConnectionRequest(Connection $connectionRequest, int $currentUserId, array $mutualConnections, bool $includeHistoryDetails = false): array

@@ -5,6 +5,7 @@ namespace App\Http\Controllers\Api;
 use App\Http\Controllers\Controller;
 use App\Models\User;
 use App\Models\UserFollow;
+use App\Services\Social\MutualConnections;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Collection;
@@ -312,64 +313,10 @@ class FollowController extends Controller
 
     private function buildMutualConnectionsMap(int $currentUserId, Collection $counterpartIds): array
     {
-        if ($counterpartIds->isEmpty()) {
-            return [];
-        }
-
-        $currentFollowingIds = UserFollow::query()
-            ->where('follower_id', $currentUserId)
-            ->whereHas('following', fn ($q) => $q->whereNull('deleted_at')->visibleToMembers())
-            ->pluck('following_id')
-            ->unique()
-            ->values();
-
-        if ($currentFollowingIds->isEmpty()) {
-            return [];
-        }
-
-        $mutualFollowRows = UserFollow::query()
-            ->whereIn('follower_id', $counterpartIds->all())
-            ->whereIn('following_id', $currentFollowingIds->all())
-            ->whereHas('follower', fn ($q) => $q->whereNull('deleted_at')->visibleToMembers())
-            ->whereHas('following', fn ($q) => $q->whereNull('deleted_at')->visibleToMembers())
-            ->get(['follower_id', 'following_id']);
-
-        $mutualUserIds = $mutualFollowRows
-            ->pluck('following_id')
-            ->unique()
-            ->values();
-
-        if ($mutualUserIds->isEmpty()) {
-            return [];
-        }
-
-        $mutualUsers = User::query()
-            ->whereIn('id', $mutualFollowRows->pluck('following_id')->unique())
-            ->get(['id', 'username', 'first_name', 'last_name', 'title', 'profile_image'])
-            ->keyBy('id');
-
-        $mutualConnections = [];
-
-        foreach ($counterpartIds as $counterpartId) {
-            $counterpartMutualIds = $mutualFollowRows
-                ->where('follower_id', $counterpartId)
-                ->pluck('following_id')
-                ->unique()
-                ->values();
-
-            $preview = $counterpartMutualIds
-                ->map(fn (int $userId) => $mutualUsers->get($userId))
-                ->filter()
-                ->map(fn (User $user): array => $this->formatUser($user))
-                ->take(1)
-                ->values();
-
-            $mutualConnections[$counterpartId] = [
-                'count' => $counterpartMutualIds->count(),
-                'preview' => $preview,
-            ];
-        }
-
-        return $mutualConnections;
+        return app(MutualConnections::class)->summaries(
+            $currentUserId,
+            $counterpartIds,
+            fn (User $user): array => $this->formatUser($user),
+        );
     }
 }

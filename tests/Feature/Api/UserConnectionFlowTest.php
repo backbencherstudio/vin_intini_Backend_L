@@ -232,6 +232,16 @@ class UserConnectionFlowTest extends TestCase
             'following_id' => $mutualUser->id,
         ]);
 
+        // "Mutual connection" means connected to both, not followed by both.
+        foreach ([$firstUser, $secondUser] as $member) {
+            Connection::create([
+                'sender_id' => $member->id,
+                'receiver_id' => $mutualUser->id,
+                'status' => Connection::STATUS_ACCEPTED,
+                'responded_at' => now(),
+            ]);
+        }
+
         $followersResponse = $this->actingAs($firstUser, 'api')->getJson('/api/connections/followers');
 
         $followersResponse
