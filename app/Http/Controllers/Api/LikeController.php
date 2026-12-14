@@ -146,8 +146,9 @@ class LikeController extends Controller
             ->whereHas('user', function ($q) use ($search): void {
                 $q->whereNull('deleted_at')->visibleToMembers();
                 $this->applyLikedUserSearch($q, $search);
-            })
-            ->latest();
+            });
+
+        $this->orderViewerFirst($query);
 
         return $this->formatLikedUsersResponse($query->paginate($perPage), 'Liked users list');
     }
@@ -285,8 +286,9 @@ class LikeController extends Controller
             ->whereHas('user', function ($q) use ($search): void {
                 $q->whereNull('deleted_at')->visibleToMembers();
                 $this->applyLikedUserSearch($q, $search);
-            })
-            ->latest();
+            });
+
+        $this->orderViewerFirst($query);
 
         return $this->formatLikedUsersResponse($query->paginate($perPage), 'Comment liked users list');
     }
@@ -308,10 +310,23 @@ class LikeController extends Controller
             ->whereHas('user', function ($q) use ($search): void {
                 $q->whereNull('deleted_at')->visibleToMembers();
                 $this->applyLikedUserSearch($q, $search);
-            })
-            ->latest();
+            });
+
+        $this->orderViewerFirst($query);
 
         return $this->formatLikedUsersResponse($query->paginate($perPage), 'Reply liked users list');
+    }
+
+    /**
+     * The viewer's own like always heads the list; everyone else follows newest first.
+     */
+    private function orderViewerFirst($query): void
+    {
+        $viewerId = (int) auth('api')->id();
+
+        $query->orderByRaw('CASE WHEN user_id = ? THEN 0 ELSE 1 END', [$viewerId])
+            ->latest()
+            ->orderByDesc('id');
     }
 
     private function applyLikedUserSearch($query, string $search): void

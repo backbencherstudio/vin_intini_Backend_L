@@ -137,3 +137,62 @@ test('liked list endpoints return headline, self flag, relationship status, and 
         ->assertJsonPath('pagination.total', 1)
         ->assertJsonPath('data.0.relationship_status', 'not_connected');
 });
+
+test('the viewer\'s own like heads every liked list, even when they liked first', function (): void {
+    app(PermissionRegistrar::class)->forgetCachedPermissions();
+    Role::firstOrCreate(['name' => 'user', 'guard_name' => 'api']);
+
+    $viewer = User::factory()->create(['is_verified' => true]);
+    $viewer->assignRole('user');
+    $others = User::factory()->count(3)->create(['is_verified' => true]);
+    $others[0]->assignRole('user');
+    foreach ([$viewer, $others[0]] as $member) {
+        UserProfile::create(['user_id' => $member->id, 'country' => 'United States']);
+    }
+
+    $post = Post::create(['user_id' => $others[0]->id, 'description' => 'Order check', 'visibility' => 'public']);
+    $comment = Comment::create(['post_id' => $post->id, 'user_id' => $others[0]->id, 'comment' => 'Nice']);
+    $reply = Reply::create(['post_id' => $post->id, 'comment_id' => $comment->id, 'user_id' => $others[0]->id, 'reply' => 'Thanks']);
+
+    // The viewer likes first, so newest-first alone would put them last.
+    $this->travelTo(now()->subHour());
+    PostLike::create(['post_id' => $post->id, 'user_id' => $viewer->id]);
+    CommentLike::create(['comment_id' => $comment->id, 'user_id' => $viewer->id]);
+    ReplyLike::create(['reply_id' => $reply->id, 'user_id' => $viewer->id]);
+    $this->travelBack();
+
+    foreach ($others as $other) {
+        PostLike::create(['post_id' => $post->id, 'user_id' => $other->id]);
+        CommentLike::create(['comment_id' => $comment->id, 'user_id' => $other->id]);
+        ReplyLike::create(['reply_id' => $reply->id, 'user_id' => $other->id]);
+    }
+
+    $urls = [
+        "/api/liked-list/{$post->id}",
+        "/api/comment-liked-list/{$comment->id}",
+        "/api/reply-liked-list/{$reply->id}",
+    ];
+
+    foreach ($urls as $url) {
+        $this->actingAs($viewer, 'api')
+            ->getJson("{$url}?per_page=2")
+            ->assertOk()
+            ->assertJsonPath('data.0.id', $viewer->id)
+            ->assertJsonPath('data.0.is_self', true)
+            ->assertJsonPath('data.1.id', $others[2]->id);
+
+        $pageTwo = $this->actingAs($viewer, 'api')
+            ->getJson("{$url}?per_page=2&page=2")
+            ->assertOk()
+            ->json('data');
+
+        expect(collect($pageTwo)->pluck('id')->all())->toBe([$others[1]->id, $others[0]->id]);
+    }
+
+    // Someone else sees plain newest-first, with the viewer last.
+    $this->actingAs($others[0], 'api')
+        ->getJson("/api/liked-list/{$post->id}?per_page=10")
+        ->assertOk()
+        ->assertJsonPath('data.0.id', $others[0]->id)
+        ->assertJsonPath('data.3.id', $viewer->id);
+});
