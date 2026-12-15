@@ -6,6 +6,7 @@ namespace Tests\Feature\Api;
 
 use App\Enums\IndustryJobPostStatus;
 use App\Events\UserBlockUpdated;
+use App\Http\Middleware\ThrottleRequestsPerRoute;
 use App\Models\Conversation;
 use App\Models\Education;
 use App\Models\Industry;
@@ -27,7 +28,6 @@ use App\Notifications\JobRejectedNotification;
 use App\Notifications\PostModeratedNotification;
 use App\Notifications\ReportOutcomeNotification;
 use Illuminate\Foundation\Testing\RefreshDatabase;
-use Illuminate\Routing\Middleware\ThrottleRequests;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Notification;
 use Spatie\Permission\Models\Role;
@@ -97,7 +97,7 @@ class UnifiedReportingTest extends TestCase
     {
         Event::fake([UserBlockUpdated::class]);
         // This test files many reports from one account; the limit has its own test.
-        $this->withoutMiddleware(ThrottleRequests::class);
+        $this->withoutMiddleware(ThrottleRequestsPerRoute::class);
 
         $industry = Industry::create([
             'name' => 'NeuroTech Labs',

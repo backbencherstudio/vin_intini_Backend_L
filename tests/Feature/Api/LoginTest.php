@@ -3,12 +3,12 @@
 namespace Tests\Feature\Api;
 
 use App\Enums\OtpType;
+use App\Http\Middleware\ThrottleRequestsPerRoute;
 use App\Models\FcmToken;
 use App\Models\Otp;
 use App\Models\User;
 use App\Notifications\RegisterOtpNotification;
 use Illuminate\Foundation\Testing\RefreshDatabase;
-use Illuminate\Routing\Middleware\ThrottleRequests;
 use Illuminate\Support\Facades\Notification;
 use Illuminate\Support\Facades\Queue;
 use Spatie\Permission\Models\Role;
@@ -23,7 +23,7 @@ class LoginTest extends TestCase
     {
         parent::setUp();
 
-        $this->withoutMiddleware(ThrottleRequests::class);
+        $this->withoutMiddleware(ThrottleRequestsPerRoute::class);
 
         Queue::fake();
 
