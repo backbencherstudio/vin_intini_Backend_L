@@ -36,14 +36,16 @@ class ProvisionPlan implements ShouldQueue
         }
 
         if ($this->recreatePrice && $this->plan->stripe_product_id && $this->plan->stripe_price_id) {
-            $stripe->archivePrice($this->plan->stripe_price_id);
+            $replacedPriceId = $this->plan->stripe_price_id;
+
+            $stripe->archivePrice($replacedPriceId);
 
             $newPrice = $stripe->createPrice(
                 $this->unitAmount($this->plan->billing_rate),
                 'usd',
                 $this->intervalFor($this->plan->billing_cycle),
                 $this->plan->stripe_product_id,
-                $this->priceIdempotencyOptions(),
+                $this->priceIdempotencyOptions($replacedPriceId),
             );
 
             $this->plan->update(['stripe_price_id' => $newPrice->id]);
@@ -99,10 +101,20 @@ class ProvisionPlan implements ShouldQueue
         return $billingCycle === 'monthly' ? 'month' : 'year';
     }
 
-    private function priceIdempotencyOptions(): array
+    /**
+     * Stripe replays the saved answer for a key it saw in the last 24 hours. A replacement price is
+     * keyed by the price it replaces: changing the amount and changing it back the same day would
+     * otherwise get the first price back, which was archived in between, and nobody could subscribe.
+     * A retry of this job still reuses its own key, so it never makes a second price.
+     *
+     * @return array{idempotency_key: string}
+     */
+    private function priceIdempotencyOptions(?string $replacedPriceId = null): array
     {
+        $key = 'price_'.$this->plan->id.'_'.$this->unitAmount($this->plan->billing_rate).'_'.$this->plan->billing_cycle;
+
         return [
-            'idempotency_key' => 'price_'.$this->plan->id.'_'.$this->unitAmount($this->plan->billing_rate).'_'.$this->plan->billing_cycle,
+            'idempotency_key' => $replacedPriceId !== null ? $key.'_replaces_'.$replacedPriceId : $key,
         ];
     }
 }

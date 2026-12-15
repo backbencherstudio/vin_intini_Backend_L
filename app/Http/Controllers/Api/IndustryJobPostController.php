@@ -266,7 +266,7 @@ class IndustryJobPostController extends Controller
         $currentStatusEnum = $jobPost->status instanceof \BackedEnum ? $jobPost->status : IndustryJobPostStatus::tryFrom((string) $jobPost->status);
         if ($currentStatusEnum === IndustryJobPostStatus::PUBLISHED
             && $jobPost->announcement_end_date
-            && $jobPost->announcement_end_date->isPast()) {
+            && $jobPost->announcement_end_date->copy()->endOfDay()->isPast()) {
             $jobPost->update(['status' => IndustryJobPostStatus::EXPIRED]);
             $jobPost->refresh();
         }
@@ -475,7 +475,10 @@ class IndustryJobPostController extends Controller
             $isDeadlinePast = $parsedEnd->isPast();
         }
 
-        if ($isDraft) {
+        if (in_array($currentStatusEnum, [IndustryJobPostStatus::PAUSED, IndustryJobPostStatus::CLOSED], true)) {
+            // Editing details must not reopen a paused/closed job; that only happens via the /status endpoint.
+            $newStatus = $currentStatusEnum;
+        } elseif ($isDraft) {
             $newStatus = IndustryJobPostStatus::DRAFT;
         } elseif ($isDeadlinePast) {
             // Deadline has passed: allow updating job info, but DO NOT PUBLISH.
@@ -529,7 +532,9 @@ class IndustryJobPostController extends Controller
         $jobPost->load(['state:id,name', 'city:id,name', 'industry', 'creator:id,first_name,last_name,username,profile_image']);
 
         $message = 'Job post updated successfully.';
-        if ($newStatus === IndustryJobPostStatus::EXPIRED) {
+        if (in_array($newStatus, [IndustryJobPostStatus::PAUSED, IndustryJobPostStatus::CLOSED], true)) {
+            $message = "Job details updated successfully. The job post remains {$newStatus->value}.";
+        } elseif ($newStatus === IndustryJobPostStatus::EXPIRED) {
             $message = 'Job details updated successfully. The job post remains expired because the application deadline has passed.';
         } elseif ($newStatus === IndustryJobPostStatus::PUBLISHED && $currentStatusEnum === IndustryJobPostStatus::EXPIRED) {
             $message = 'Job details updated and published successfully with the extended deadline.';

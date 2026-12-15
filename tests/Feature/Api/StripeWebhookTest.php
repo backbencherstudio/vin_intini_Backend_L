@@ -7,6 +7,7 @@ use App\Models\Subscription;
 use App\Models\Transaction;
 use App\Models\User;
 use App\Services\Billing\StripeService;
+use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Notification;
@@ -1036,5 +1037,70 @@ class StripeWebhookTest extends TestCase
         });
 
         $this->postWebhook([])->assertStatus(400);
+    }
+
+    public function test_checkout_completed_with_an_unexpanded_latest_invoice_does_not_fail(): void
+    {
+        // Since API 2025-03-31 an invoice has no payment_intent, so latest_invoice comes back as an id only.
+        $sessionData = [
+            'id' => 'cs_plain_invoice',
+            'client_reference_id' => (string) $this->user->id,
+            'metadata' => ['user_id' => (string) $this->user->id, 'plan_id' => (string) $this->plan->id],
+            'customer' => 'cus_plain',
+            'currency' => 'usd',
+            'amount_total' => 999,
+            'payment_intent' => null,
+            'subscription' => [
+                'id' => 'sub_plain_invoice',
+                'latest_invoice' => 'in_plain',
+                'current_period_start' => now()->timestamp,
+                'current_period_end' => now()->addMonth()->timestamp,
+                'cancel_at_period_end' => false,
+                'items' => ['data' => [['price' => ['id' => 'price_1', 'product' => 'prod_1']]]],
+            ],
+        ];
+
+        $this->mock(StripeService::class, function (MockInterface $mock) use ($sessionData): void {
+            $mock->shouldReceive('periodDatesFromSubscription')->passthru();
+            $mock->shouldReceive('constructEvent')->once()->andReturn(Event::constructFrom([
+                'id' => 'evt_plain_invoice',
+                'type' => 'checkout.session.completed',
+                'data' => ['object' => $sessionData],
+            ]));
+            $mock->shouldReceive('retrieveSession')->once()->andReturn(Session::constructFrom($sessionData));
+            $mock->shouldReceive('findPaymentIntentBySession')->once()->with('cs_plain_invoice', 'cus_plain')->andReturnNull();
+        });
+
+        $this->postWebhook([])->assertOk();
+
+        $this->assertDatabaseHas('subscriptions', ['provider_subscription_id' => 'sub_plain_invoice', 'status' => 'active']);
+    }
+
+    public function test_a_payment_recorded_by_checkout_and_by_the_webhook_stays_one_row_and_never_goes_back(): void
+    {
+        $subscription = Subscription::create([
+            'user_id' => $this->user->id, 'plan_id' => $this->plan->id, 'platform' => 'stripe',
+            'provider_subscription_id' => 'sub_once', 'status' => 'active',
+            'current_period_start' => now(), 'current_period_end' => now()->addMonth(),
+        ]);
+
+        // invoice.paid got there first.
+        Transaction::recordForProvider('pi_once', [
+            'user_id' => $this->user->id, 'plan_id' => $this->plan->id, 'subscription_id' => $subscription->id,
+            'amount' => 9.99, 'currency' => 'usd', 'status' => 'succeeded', 'paid_at' => now(),
+        ]);
+
+        // Then our checkout writes what it saw before the 3D Secure step finished.
+        DB::transaction(fn () => Transaction::recordForProvider('pi_once', [
+            'user_id' => $this->user->id, 'plan_id' => $this->plan->id, 'subscription_id' => $subscription->id,
+            'amount' => 9.99, 'currency' => 'usd', 'status' => 'pending', 'paid_at' => null,
+        ]));
+
+        $this->assertSame(1, Transaction::where('provider_transaction_id', 'pi_once')->count());
+        $this->assertDatabaseHas('transactions', ['provider_transaction_id' => 'pi_once', 'status' => 'succeeded']);
+
+        // The database itself refuses a second row for the same payment.
+        $this->expectException(UniqueConstraintViolationException::class);
+        Transaction::create(['provider_transaction_id' => 'pi_once', 'user_id' => $this->user->id, 'amount' => 9.99, 'currency' => 'usd', 'status' => 'succeeded']);
     }
 }

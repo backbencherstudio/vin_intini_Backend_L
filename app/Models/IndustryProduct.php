@@ -3,6 +3,7 @@
 namespace App\Models;
 
 use App\Enums\AdCampaignStatus;
+use App\Models\Concerns\GeneratesPrefixedPublicId;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Casts\Attribute;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
@@ -19,7 +20,7 @@ use Illuminate\Support\Facades\Cache;
  */
 class IndustryProduct extends Model
 {
-    use HasFactory, SoftDeletes;
+    use GeneratesPrefixedPublicId, HasFactory, SoftDeletes;
 
     protected $fillable = [
         'product_id',
@@ -66,24 +67,14 @@ class IndustryProduct extends Model
     }
 
     /**
-     * Generate an industry-scoped unique product ID without database looping.
+     * Generate an industry-scoped unique product ID (retried until unused; suffix starts with a letter).
      * Incorporates industry_id as prefix with dynamic suffix length:
-     * - 1 to 3 digit industry IDs produce a clean 6-character code (e.g. 47K9M2, 129B7Q, 1058XF)
-     * - 4+ digit industry IDs scale cleanly with at least 3 random chars (e.g. 10008XF -> 7 chars)
+     * - 1 to 3 digit industry IDs produce a clean 6-character code (e.g. 4K79M2, 12B97Q, 105X8F)
+     * - 4+ digit industry IDs scale cleanly with at least 3 random chars (e.g. 1000X8F -> 7 chars)
      */
     public static function generateUniqueProductId(int $industryId): string
     {
-        $prefix = (string) $industryId;
-        $randomLength = max(3, 6 - strlen($prefix));
-        $characters = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ';
-        $charLength = strlen($characters);
-
-        $suffix = '';
-        for ($i = 0; $i < $randomLength; $i++) {
-            $suffix .= $characters[random_int(0, $charLength - 1)];
-        }
-
-        return $prefix.$suffix;
+        return static::generatePrefixedPublicId($industryId, 'product_id', 10);
     }
 
     protected $casts = [

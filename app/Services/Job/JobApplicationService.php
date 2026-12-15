@@ -83,9 +83,11 @@ class JobApplicationService
                 'status' => JobApplicationStatus::PENDING->value,
             ]);
 
-            $creator = $jobPost->creator;
-            if ($creator) {
-                $creator->notify(new JobApplicationReceivedNotification($application, $jobPost, $user));
+            // The company owner manages applicants; the post creator may be an admin
+            // (admin-posted jobs) or a deleted user (transferred companies).
+            $recipient = $jobPost->industry?->creator ?? $jobPost->creator;
+            if ($recipient instanceof User && (int) $recipient->id !== (int) $user->id) {
+                $recipient->notify(new JobApplicationReceivedNotification($application, $jobPost, $user));
             }
 
             return $application;
@@ -143,18 +145,12 @@ class JobApplicationService
     }
 
     /**
-     * Generate unique application ID within a job scope.
+     * Generate a job-prefixed application ID that is unused across all jobs
+     * (application_id is globally unique).
      */
     public function generateUniqueApplicationId(int $jobId): string
     {
-        do {
-            $id = 'APP-'.str_pad((string) random_int(1, 999999), 6, '0', STR_PAD_LEFT);
-            $exists = IndustryJobApplication::where('job_id', $jobId)
-                ->where('application_id', $id)
-                ->exists();
-        } while ($exists);
-
-        return $id;
+        return IndustryJobApplication::generateUniqueApplicationId($jobId);
     }
 
     /**

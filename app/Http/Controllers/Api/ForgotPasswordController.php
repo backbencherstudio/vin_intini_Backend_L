@@ -9,6 +9,7 @@ use App\Models\LoginActivity;
 use App\Models\Otp;
 use App\Models\User;
 use App\Notifications\PasswordOtpNotification;
+use App\Services\Auth\OtpAttemptGuard;
 use App\Services\Auth\RefreshTokenService;
 use App\Services\Security\SecurityAuditService;
 use Carbon\Carbon;
@@ -22,6 +23,10 @@ use Illuminate\Validation\Rules\Password;
 
 class ForgotPasswordController extends Controller
 {
+    public function __construct(
+        protected OtpAttemptGuard $otpGuard,
+    ) {}
+
     public function sendOtp(Request $request)
     {
         $validator = Validator::make($request->all(), [
@@ -81,10 +86,17 @@ class ForgotPasswordController extends Controller
 
         $attemptKey = "otp_attempts:password_reset:{$user->id}";
 
+        if ($this->otpGuard->isLocked('password_reset', $user->email)) {
+            return response()->json([
+                'status' => false,
+                'message' => $this->otpGuard->lockedMessage(),
+            ], 429);
+        }
+
         if (! $otpRecord || (string) $otpRecord->otp !== (string) $request->otp) {
             if ($otpRecord) {
-                $attempts = (int) Cache::increment($attemptKey);
-                Cache::put($attemptKey, $attempts, now()->addMinutes(5));
+                $this->otpGuard->recordFailure('password_reset', $user->email);
+                $attempts = $this->otpGuard->incrementCounter($attemptKey, 300);
                 if ($attempts >= 5) {
                     $otpRecord->delete();
                     Cache::forget($attemptKey);
@@ -110,6 +122,7 @@ class ForgotPasswordController extends Controller
         }
 
         Cache::forget($attemptKey);
+        $this->otpGuard->clear('password_reset', $user->email);
 
         $resetToken = Str::random(64);
 
@@ -138,8 +151,9 @@ class ForgotPasswordController extends Controller
         $validator = Validator::make($request->all(), [
             'email' => 'required|email|exists:users,email',
             'new_password' => ['required', 'string', 'confirmed', Password::min(8)->letters()->numbers()],
-            'reset_token' => 'required_without:otp|string',
-            'otp' => 'required_without:reset_token|string|digits:4',
+            // Only the reset_token issued by /verify-otp is accepted: a direct-OTP branch here had
+            // no attempt counter and allowed brute forcing the 4-digit code.
+            'reset_token' => 'required|string',
         ]);
 
         if ($validator->fails()) {
@@ -152,42 +166,27 @@ class ForgotPasswordController extends Controller
 
         $user = User::withTrashed()->where('email', $request->email)->first();
 
-        // 1. Verify reset_token proof if provided
-        if ($request->filled('reset_token')) {
-            $record = DB::table('password_reset_tokens')->where('email', $request->email)->first();
+        $record = DB::table('password_reset_tokens')->where('email', $request->email)->first();
 
-            if (! $record || ! Hash::check($request->reset_token, $record->token)) {
-                return response()->json([
-                    'status' => false,
-                    'message' => 'Invalid or expired password reset token.',
-                ], 400);
-            }
+        if (! $record || ! Hash::check($request->reset_token, $record->token)) {
+            return response()->json([
+                'status' => false,
+                'message' => 'Invalid or expired password reset token.',
+            ], 400);
+        }
 
-            // Links an admin sends carry their own expiry; codes a member types last 15 minutes.
-            $expiresAt = ! empty($record->expires_at)
-                ? Carbon::parse($record->expires_at)
-                : Carbon::parse($record->created_at)->addMinutes(15);
+        // Links an admin sends carry their own expiry; codes a member types last 15 minutes.
+        $expiresAt = ! empty($record->expires_at)
+            ? Carbon::parse($record->expires_at)
+            : Carbon::parse($record->created_at)->addMinutes(15);
 
-            if ($expiresAt->isPast()) {
-                DB::table('password_reset_tokens')->where('email', $request->email)->delete();
+        if ($expiresAt->isPast()) {
+            DB::table('password_reset_tokens')->where('email', $request->email)->delete();
 
-                return response()->json([
-                    'status' => false,
-                    'message' => 'Password reset token has expired.',
-                ], 400);
-            }
-        } elseif ($request->filled('otp')) {
-            // 2. Or verify direct OTP if caller submits it directly
-            $otpRecord = Otp::where('user_id', $user->id)
-                ->where('type', OtpType::PASSWORD_RESET->value)
-                ->first();
-
-            if (! $otpRecord || (string) $otpRecord->otp !== (string) $request->otp || Carbon::now()->gt(Carbon::parse($otpRecord->expires_at))) {
-                return response()->json([
-                    'status' => false,
-                    'message' => 'OTP verification required or expired',
-                ], 400);
-            }
+            return response()->json([
+                'status' => false,
+                'message' => 'Password reset token has expired.',
+            ], 400);
         }
 
         return DB::transaction(function () use ($user, $request) {

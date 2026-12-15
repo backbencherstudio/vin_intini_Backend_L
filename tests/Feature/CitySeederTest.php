@@ -15,7 +15,6 @@ class CitySeederTest extends TestCase
     public function test_city_seeder_inserts_cities_for_all_mapped_states(): void
     {
         State::create(['name' => 'Texas', 'code' => 'TX', 'slug' => 'texas']);
-        State::create(['name' => 'Washington, D.C.', 'code' => 'WADC', 'slug' => 'washington-dc']);
 
         $this->seed(CitySeeder::class);
 
@@ -26,10 +25,7 @@ class CitySeederTest extends TestCase
             'state_id' => State::where('code', 'TX')->value('id'),
         ]);
 
-        $this->assertDatabaseHas('cities', [
-            'name' => 'Washington D.C.',
-            'state_id' => State::where('code', 'WADC')->value('id'),
-        ]);
+        // No D.C. rows: no state seeder creates D.C. and the city CSV has none (42b4327).
     }
 
     public function test_city_seeder_is_idempotent(): void

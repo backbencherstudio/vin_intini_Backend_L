@@ -4,8 +4,11 @@ namespace App\Http\Controllers\Admin\Api;
 
 use App\Enums\AdCampaignStatus;
 use App\Http\Controllers\Controller;
+use App\Http\Resources\PublicationResource;
 use App\Models\AdCampaign;
+use App\Models\Industry;
 use App\Models\Publication;
+use App\Services\Advertising\BoostSettingService;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -61,9 +64,9 @@ class PublicationManagementController extends Controller
             })->count(),
             'boosted_publications' => (clone $baseScope)->where(function (Builder $b): void {
                 $b->where('is_boosted', true)
-                  ->orWhere(function (Builder $sub): void {
-                      $sub->whereNotNull('boost_expires_at')->where('boost_expires_at', '>', now());
-                  });
+                    ->orWhere(function (Builder $sub): void {
+                        $sub->whereNotNull('boost_expires_at')->where('boost_expires_at', '>', now());
+                    });
             })->count(),
             'inactive_publications' => (clone $baseScope)->where('status', 'inactive')->count(),
             'draft_publications' => (clone $baseScope)->where('status', 'draft')->count(),
@@ -229,7 +232,7 @@ class PublicationManagementController extends Controller
             'attachment' => ['nullable', 'file', 'mimes:pdf,doc,docx', 'max:25600'],
             'status' => ['nullable', 'string', 'in:'.implode(',', Publication::ALLOWED_STATUSES)],
             'owner_type' => ['nullable', 'string', 'in:industry,premium_user,official'],
-            'industry_id' => ['nullable', 'integer', 'exists:industries,id'],
+            'industry_id' => ['nullable', 'required_if:owner_type,industry', 'integer', 'exists:industries,id'],
             'creator_id' => ['nullable', 'integer', 'exists:users,id'],
         ]);
 
@@ -241,7 +244,7 @@ class PublicationManagementController extends Controller
         $authors = $this->formatAuthors($request->input('authors'));
 
         $baseSlug = Str::slug($validated['title']);
-        $uniqueSlug = $baseSlug . '-' . Str::lower(Str::random(6));
+        $uniqueSlug = $baseSlug.'-'.Str::lower(Str::random(6));
 
         $adminUser = auth('api')->user();
 
@@ -250,11 +253,11 @@ class PublicationManagementController extends Controller
         $industryId = null;
         $creatorId = $adminUser?->id;
 
-        if ($ownerType === 'industry' || (!empty($validated['industry_id']) && $ownerType !== 'premium_user')) {
+        if ($ownerType === 'industry' || (! empty($validated['industry_id']) && $ownerType !== 'premium_user')) {
             $industryId = (int) $validated['industry_id'];
-            $industry = \App\Models\Industry::find($industryId);
-            $creatorId = $industry?->user_id ?? $adminUser?->id;
-        } elseif ($ownerType === 'premium_user' || (!empty($validated['creator_id']) && empty($validated['industry_id']))) {
+            $industry = Industry::find($industryId);
+            $creatorId = $industry?->created_by ?? $adminUser?->id;
+        } elseif ($ownerType === 'premium_user' || (! empty($validated['creator_id']) && empty($validated['industry_id']))) {
             $creatorId = (int) $validated['creator_id'];
             $industryId = null;
         } else {
@@ -263,7 +266,7 @@ class PublicationManagementController extends Controller
         }
 
         $status = $validated['status'] ?? Publication::STATUS_PUBLISHED;
-        $newReleaseHours = app(\App\Services\Advertising\BoostSettingService::class)->getNewReleaseHours();
+        $newReleaseHours = app(BoostSettingService::class)->getNewReleaseHours();
         $isNewRelease = in_array($status, Publication::LIVE_STATUSES, true) && $newReleaseHours > 0;
         $newReleaseExpiresAt = $isNewRelease ? now()->addHours($newReleaseHours) : null;
 
@@ -297,7 +300,7 @@ class PublicationManagementController extends Controller
         return response()->json([
             'success' => true,
             'message' => 'Publication created successfully.',
-            'data' => (new \App\Http\Resources\PublicationResource($publication))->resolve(),
+            'data' => (new PublicationResource($publication))->resolve(),
         ], 201);
     }
 
@@ -320,7 +323,7 @@ class PublicationManagementController extends Controller
             'attachment' => ['nullable', 'file', 'mimes:pdf,doc,docx', 'max:25600'],
             'status' => ['sometimes', 'required', 'string', 'in:'.implode(',', Publication::ALLOWED_STATUSES)],
             'owner_type' => ['nullable', 'string', 'in:industry,premium_user,official'],
-            'industry_id' => ['nullable', 'integer', 'exists:industries,id'],
+            'industry_id' => ['nullable', 'required_if:owner_type,industry', 'integer', 'exists:industries,id'],
             'creator_id' => ['nullable', 'integer', 'exists:users,id'],
             'is_boosted' => ['nullable', 'boolean'],
             'boost_score' => ['nullable', 'integer', 'min:0', 'max:1000'],
@@ -335,7 +338,7 @@ class PublicationManagementController extends Controller
 
         if (isset($validated['title']) && $validated['title'] !== $publication->title) {
             $baseSlug = Str::slug($validated['title']);
-            $publication->slug = $baseSlug . '-' . Str::lower(Str::random(6));
+            $publication->slug = $baseSlug.'-'.Str::lower(Str::random(6));
             $publication->title = $validated['title'];
         }
 
@@ -359,13 +362,13 @@ class PublicationManagementController extends Controller
 
         if (array_key_exists('owner_type', $validated) || array_key_exists('industry_id', $validated) || array_key_exists('creator_id', $validated)) {
             $ownerType = $validated['owner_type'] ?? null;
-            if ($ownerType === 'industry' || (!empty($validated['industry_id']) && $ownerType !== 'premium_user')) {
+            if ($ownerType === 'industry' || (! empty($validated['industry_id']) && $ownerType !== 'premium_user')) {
                 $publication->industry_id = (int) $validated['industry_id'];
-                $industry = \App\Models\Industry::find($publication->industry_id);
-                if ($industry?->user_id) {
-                    $publication->creator_id = $industry->user_id;
+                $industry = Industry::find($publication->industry_id);
+                if ($industry?->created_by) {
+                    $publication->creator_id = $industry->created_by;
                 }
-            } elseif ($ownerType === 'premium_user' || (!empty($validated['creator_id']) && empty($validated['industry_id']))) {
+            } elseif ($ownerType === 'premium_user' || (! empty($validated['creator_id']) && empty($validated['industry_id']))) {
                 $publication->creator_id = (int) $validated['creator_id'];
                 $publication->industry_id = null;
             } elseif ($ownerType === 'official') {
@@ -377,10 +380,10 @@ class PublicationManagementController extends Controller
 
         if (array_key_exists('is_boosted', $validated)) {
             $publication->is_boosted = (bool) $validated['is_boosted'];
-            if ($publication->is_boosted && !$publication->boost_expires_at) {
+            if ($publication->is_boosted && ! $publication->boost_expires_at) {
                 $publication->boosted_at = now();
                 $publication->boost_expires_at = now()->addDays(30);
-            } elseif (!$publication->is_boosted) {
+            } elseif (! $publication->is_boosted) {
                 $publication->boost_expires_at = null;
             }
         }
@@ -395,7 +398,7 @@ class PublicationManagementController extends Controller
         return response()->json([
             'success' => true,
             'message' => 'Publication updated successfully.',
-            'data' => (new \App\Http\Resources\PublicationResource($publication))->resolve(),
+            'data' => (new PublicationResource($publication))->resolve(),
         ], 200);
     }
 

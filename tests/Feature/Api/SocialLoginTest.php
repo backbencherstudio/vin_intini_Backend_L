@@ -2,12 +2,16 @@
 
 namespace Tests\Feature\Api;
 
+use App\Enums\OtpType;
 use App\Models\DeletedAccountLog;
 use App\Models\FcmToken;
+use App\Models\Otp;
 use App\Models\User;
+use App\Models\UserProfile;
 use Carbon\Carbon;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\RedirectResponse;
+use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Queue;
 use Laravel\Socialite\Contracts\Provider;
 use Laravel\Socialite\Facades\Socialite;
@@ -210,7 +214,7 @@ class SocialLoginTest extends TestCase
             'is_verified' => true,
         ]);
         $user->assignRole('user');
-        \App\Models\UserProfile::create([
+        UserProfile::create([
             'user_id' => $user->id,
             'country' => 'United States',
         ]);
@@ -225,5 +229,96 @@ class SocialLoginTest extends TestCase
         $response = $this->get('/api/auth/google/callback?state='.urlencode('platform=web'));
 
         $response->assertRedirectContains('/mu/home?auth=');
+    }
+
+    public function test_social_login_with_two_factor_enabled_returns_a_challenge_instead_of_a_session(): void
+    {
+        $user = User::factory()->create([
+            'email' => 'twofactor@example.com',
+            'is_verified' => true,
+            'two_factor_secret' => encrypt('JBSWY3DPEHPK3PXP'),
+            'two_factor_confirmed_at' => now(),
+        ]);
+        $user->assignRole('user');
+
+        Socialite::fake('google', SocialiteUser::fake([
+            'id' => 'google-2fa-1',
+            'name' => 'Two Factor',
+            'email' => 'twofactor@example.com',
+            'avatar' => '',
+        ]));
+
+        $response = $this->getJson('/api/auth/google/callback?state='.urlencode('platform=app'))
+            ->assertOk()
+            ->assertJsonPath('status', '2fa_required')
+            ->assertJsonPath('two_factor_enabled', true)
+            ->assertJsonMissingPath('data.token')
+            ->assertJsonMissingPath('token');
+
+        $this->assertNotEmpty($response->json('challenge_token'));
+        $this->assertDatabaseMissing('refresh_tokens', ['user_id' => $user->id]);
+    }
+
+    public function test_web_callback_with_two_factor_enabled_redirects_to_the_two_factor_page(): void
+    {
+        $user = User::factory()->create([
+            'email' => 'twofactor-web@example.com',
+            'is_verified' => true,
+            'two_factor_secret' => encrypt('JBSWY3DPEHPK3PXP'),
+            'two_factor_confirmed_at' => now(),
+        ]);
+        $user->assignRole('user');
+
+        Socialite::fake('google', SocialiteUser::fake([
+            'id' => 'google-2fa-web-1',
+            'name' => 'Two Factor',
+            'email' => 'twofactor-web@example.com',
+            'avatar' => '',
+        ]));
+
+        $response = $this->get('/api/auth/google/callback?state='.urlencode('platform=web'));
+
+        $response->assertRedirectContains('/two-factor?');
+        $this->assertStringContainsString('challenge_token=', (string) $response->headers->get('Location'));
+        $this->assertStringNotContainsString('auth=', (string) $response->headers->get('Location'));
+    }
+
+    public function test_social_sign_in_verifies_an_unverified_account_and_discards_its_password(): void
+    {
+        $user = User::factory()->create([
+            'email' => 'squatted@example.com',
+            'password' => Hash::make('SquatterPass1'),
+            'is_verified' => false,
+            'email_verified_at' => null,
+            'has_password' => true,
+        ]);
+        $user->assignRole('user');
+        Otp::create([
+            'user_id' => $user->id,
+            'type' => OtpType::REGISTRATION->value,
+            'otp' => '1234',
+            'expires_at' => now()->addMinutes(3),
+        ]);
+
+        Socialite::fake('google', SocialiteUser::fake([
+            'id' => 'google-squatted-1',
+            'name' => 'Real Owner',
+            'email' => 'squatted@example.com',
+            'avatar' => '',
+        ]));
+
+        $this->getJson('/api/auth/google/callback?state='.urlencode('platform=app'))
+            ->assertOk()
+            ->assertJsonPath('success', true);
+
+        $user->refresh();
+        $this->assertTrue((bool) $user->is_verified);
+        $this->assertNotNull($user->email_verified_at);
+        $this->assertFalse((bool) $user->has_password);
+        $this->assertFalse(Hash::check('SquatterPass1', $user->password));
+        $this->assertDatabaseMissing('otps', [
+            'user_id' => $user->id,
+            'type' => OtpType::REGISTRATION->value,
+        ]);
     }
 }

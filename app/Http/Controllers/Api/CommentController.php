@@ -47,7 +47,7 @@ class CommentController extends Controller
             ], 404);
         }
 
-        if ($post->isCompanyPost() && ! $post->isVisibleTo($user)) {
+        if (! $post->canBeSeenBy($user)) {
             return response()->json([
                 'success' => false,
                 'message' => 'You are not allowed to comment on this post',
@@ -147,7 +147,15 @@ class CommentController extends Controller
             }
         }
 
-        $replyToUserId = $request->reply_to_user_id;
+        // The person replied to is worked out here, not taken from the client: an arbitrary
+        // reply_to_user_id let anyone send any member a "replied to your comment" alert.
+        $replyToUserId = null;
+        if ($parentComment) {
+            $targetReplyAuthorId = $request->filled('reply_to_reply_id')
+                ? Reply::where('id', $request->reply_to_reply_id)->where('comment_id', $parentComment->id)->value('user_id')
+                : null;
+            $replyToUserId = $targetReplyAuthorId ?: $parentComment->user_id;
+        }
         if ($replyToUserId && ! User::where('id', $replyToUserId)->whereNull('deleted_at')->exists()) {
             $replyToUserId = null;
         }
@@ -188,13 +196,13 @@ class CommentController extends Controller
 
     public function commentList(Request $request, $postId)
     {
-        $perPage = $request->get('per_page', 10);
+        $perPage = min(max((int) $request->get('per_page', 10), 1), 50);
         $targetCommentId = $request->query('target_comment_id');
         $user = auth('api')->user();
 
         $post = Post::with(['user' => fn ($q) => $q->withTrashed(), 'industryLink'])->findOrFail($postId);
 
-        if ($post->isCompanyPost() && ! $post->isVisibleTo($user)) {
+        if (! $post->canBeSeenBy($user)) {
             return response()->json([
                 'success' => false,
                 'message' => 'You are not allowed to view comments on this post',
@@ -281,7 +289,7 @@ class CommentController extends Controller
 
     public function replyList(Request $request, $commentId)
     {
-        $perPage = $request->get('per_page', 10);
+        $perPage = min(max((int) $request->get('per_page', 10), 1), 50);
         $targetReplyId = $request->query('target_reply_id');
         $user = auth('api')->user();
 
@@ -515,7 +523,7 @@ class CommentController extends Controller
             ->where('user_id', $user->id)
             ->whereHas('post.user', fn ($q) => $q->whereNull('deleted_at'))
             ->latest()
-            ->paginate($request->get('per_page', 10));
+            ->paginate(min(max((int) $request->get('per_page', 10), 1), 50));
 
         $data = collect($comments->items())->map(function ($comment): ?array {
             if (! $comment->post || ! $comment->post->user) {
@@ -653,7 +661,7 @@ class CommentController extends Controller
 
         $post = Post::with('industryLink')->find($postId);
 
-        if ($post && $post->isCompanyPost() && ! $post->isVisibleTo($user)) {
+        if ($post && ! $post->canBeSeenBy($user)) {
             return response()->json([
                 'success' => false,
                 'message' => 'You are not allowed to interact with this post',

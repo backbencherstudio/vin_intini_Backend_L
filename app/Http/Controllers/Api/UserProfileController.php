@@ -216,8 +216,8 @@ class UserProfileController extends Controller
         $totalConnections = Connection::query()
             ->accepted()
             ->forUser($user->id)
-            ->whereHas('sender', fn ($q) => $q->whereNull('deleted_at'))
-            ->whereHas('receiver', fn ($q) => $q->whereNull('deleted_at'))
+            ->whereHas('sender', fn ($q) => $q->whereNull('deleted_at')->visibleToMembers())
+            ->whereHas('receiver', fn ($q) => $q->whereNull('deleted_at')->visibleToMembers())
             ->count();
 
         $mutualConnections = ! $isOwnProfile

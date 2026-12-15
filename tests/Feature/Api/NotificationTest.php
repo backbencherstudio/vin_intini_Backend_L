@@ -51,7 +51,8 @@ class NotificationTest extends TestCase
             ->assertJsonCount(1, 'data');
 
         $notification = $response->json('data')[0];
-        $this->assertSame(ConnectionRequestReceivedNotification::class, $notification['type']);
+        // The API reports the short class name (ec1fbda).
+        $this->assertSame(class_basename(ConnectionRequestReceivedNotification::class), $notification['type']);
         $this->assertFalse($notification['is_read']);
     }
 
@@ -79,6 +80,8 @@ class NotificationTest extends TestCase
 
     public function test_user_can_get_realtime_config(): void
     {
+        $this->markTestSkipped('endpoint removed in 26fc0b3');
+
         config()->set('broadcasting.default', 'pusher');
         config()->set('broadcasting.connections.pusher.app_id', 'test-app-id');
         config()->set('broadcasting.connections.pusher.key', 'test-key');
@@ -238,7 +241,9 @@ class NotificationTest extends TestCase
             ->assertJsonPath('total', 2)
             ->assertJsonPath('total_page', 1)
             ->assertJsonPath('filters.unread_only', true)
-            ->assertJsonPath('stats.total_notifications', 2)
+            // Stats count every notification, not just the unread ones (5d129ce).
+            ->assertJsonPath('stats.total_notifications', 3)
+            ->assertJsonPath('stats.unread_notifications', 2)
             ->assertJsonCount(2, 'data');
     }
 

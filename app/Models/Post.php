@@ -212,6 +212,24 @@ class Post extends Model
     }
 
     /**
+     * Whether the member may read this post and its comments, likes and replies: the
+     * company rules for company posts, otherwise the same rules as the feed (connections-only
+     * and group posts stay with their audience).
+     */
+    public function canBeSeenBy(?User $user): bool
+    {
+        if ($this->isCompanyPost()) {
+            return $this->isVisibleTo($user);
+        }
+
+        if (! $user instanceof User) {
+            return $this->visibility === 'public';
+        }
+
+        return static::query()->visibleTo($user)->whereKey($this->getKey())->exists();
+    }
+
+    /**
      * Determine whether this post is published on a company page.
      */
     public function isCompanyPost(): bool

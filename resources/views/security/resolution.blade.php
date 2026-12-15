@@ -199,6 +199,15 @@
             <h1>Link Expired</h1>
             <p>This security link has already been used or has expired for your safety.</p>
             <a href="{{ $frontendUrl }}/login" class="btn">Go to Login</a>
+        @elseif ($type === 'confirm_trust')
+            <div class="icon success-icon">?</div>
+            <h1>Was this you?</h1>
+            <p>Confirm that the recent sign-in{{ !empty($device) ? ' from '.$device : '' }} was you to add this device to your trusted list.</p>
+            <form action="{{ $confirmUrl }}" method="POST">
+                @csrf
+                <button type="submit" class="btn">Yes, trust this device</button>
+            </form>
+            <a href="{{ $frontendUrl }}" class="btn btn-secondary">Cancel</a>
         @elseif ($type === 'trust')
             <div class="icon success-icon">✔</div>
             <h1>Device Trusted</h1>

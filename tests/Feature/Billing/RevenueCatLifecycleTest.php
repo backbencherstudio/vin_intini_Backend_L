@@ -324,4 +324,59 @@ class RevenueCatLifecycleTest extends TestCase
         $this->assertSame('active', $subscription->fresh()->status);
         Notification::assertSentTo($this->member, SubscriptionUpdateNotification::class, fn ($notification): bool => $notification->event === SubscriptionUpdateNotification::STARTED);
     }
+
+    public function test_a_purchase_event_retried_after_the_refund_does_not_open_the_plan_again(): void
+    {
+        $subscription = $this->storeSubscription();
+        $payment = Transaction::create([
+            'provider_transaction_id' => 'tx_1', 'user_id' => $this->member->id, 'plan_id' => $this->premium->id,
+            'subscription_id' => $subscription->id, 'amount' => 4.99, 'currency' => 'usd', 'status' => 'succeeded', 'paid_at' => now()->subDays(5),
+        ]);
+
+        $this->postWebhook($this->event('CANCELLATION', [
+            'cancel_reason' => 'CUSTOMER_SUPPORT',
+            'expiration_at_ms' => now()->subMinute()->getTimestampMs(),
+        ]))->assertOk();
+        $this->assertSame('canceled', $subscription->fresh()->status);
+
+        // The first delivery of the purchase failed; RevenueCat retries it after the refund.
+        $this->postWebhook($this->event('INITIAL_PURCHASE', [
+            'event_timestamp_ms' => now()->subHour()->getTimestampMs(),
+        ]))->assertOk();
+
+        $this->assertSame('canceled', $subscription->fresh()->status);
+        $this->assertFalse($this->member->fresh()->hasActiveSubscription());
+        $this->assertSame('refunded', $payment->fresh()->status);
+    }
+
+    public function test_an_older_event_does_not_undo_a_newer_one(): void
+    {
+        $subscription = $this->storeSubscription();
+
+        // Auto-renew turned off, then on again a minute later; the "off" event is delivered last.
+        $this->postWebhook($this->event('UNCANCELLATION', ['event_timestamp_ms' => now()->getTimestampMs()]))->assertOk();
+        $this->postWebhook($this->event('CANCELLATION', [
+            'cancel_reason' => 'UNSUBSCRIBE',
+            'event_timestamp_ms' => now()->subMinute()->getTimestampMs(),
+        ]))->assertOk();
+
+        $subscription->refresh();
+        $this->assertFalse($subscription->cancel_at_period_end);
+        $this->assertNull($subscription->ends_at);
+    }
+
+    public function test_a_member_who_subscribes_again_after_the_plan_expired_gets_it_back(): void
+    {
+        $subscription = $this->storeSubscription([
+            'status' => 'expired',
+            'current_period_end' => now()->subDays(3),
+            'ends_at' => now()->subDays(3),
+            'store_event_at' => now()->subDays(3),
+        ]);
+
+        $this->postWebhook($this->event('RENEWAL', ['transaction_id' => 'tx_again']))->assertOk();
+
+        $this->assertSame('active', $subscription->fresh()->status);
+        $this->assertTrue($this->member->fresh()->hasActiveSubscription());
+    }
 }

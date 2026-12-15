@@ -21,12 +21,23 @@ class GroupMembershipService
             return true;
         }
 
-        if ($group->type === 'private') {
+        // Only active members count: banned members and outsiders never invite.
+        $membership = $group->users()
+            ->where('users.id', $userId)
+            ->wherePivot('status', 'active')
+            ->withPivot('role')
+            ->first()?->pivot;
+
+        if (! $membership) {
             return false;
         }
 
-        return (bool) $group->allow_member_invites
-            || $group->members()->where('user_id', $userId)->exists();
+        if ($membership->role === 'admin') {
+            return true;
+        }
+
+        // Regular members invite only to public groups that allow it ("Admins only" otherwise).
+        return $group->type !== 'private' && (bool) $group->allow_member_invites;
     }
 
     /**

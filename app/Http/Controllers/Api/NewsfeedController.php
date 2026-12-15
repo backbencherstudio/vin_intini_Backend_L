@@ -59,7 +59,7 @@ class NewsfeedController extends Controller
             ->pluck('industry_id')
             ->flip();
 
-        $perPage = (int) ($request->input('per_page') ?? $request->input('limit') ?? 20);
+        $perPage = min(max((int) ($request->input('per_page') ?? $request->input('limit') ?? 20), 1), 50);
         $perPage = $perPage > 0 ? $perPage : 20;
 
         $posts = Post::query()
@@ -303,6 +303,23 @@ class NewsfeedController extends Controller
                                                     });
                                             });
                                     });
+                            });
+                    });
+            })
+            // Same activity privacy as the feed: a member who shows activity to nobody (or only
+            // to connections) keeps their posts off this page too. Group and company posts follow
+            // their own audience rules above.
+            ->where(function ($query) use ($user, $connectionIds): void {
+                $query->where('user_id', $user->id)
+                    ->orWhere('visibility', 'groups')
+                    ->orWhereHas('industryLink')
+                    ->orWhereDoesntHave('user.profile')
+                    ->orWhereHas('user.profile', function ($profile) use ($connectionIds): void {
+                        $profile->whereNull('privacy_profile_activity')
+                            ->orWhere('privacy_profile_activity', 'everyone')
+                            ->orWhere(function ($connected) use ($connectionIds): void {
+                                $connected->where('privacy_profile_activity', 'only_connected')
+                                    ->whereIn('user_profiles.user_id', $connectionIds);
                             });
                     });
             })

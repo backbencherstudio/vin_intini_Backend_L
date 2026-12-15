@@ -45,8 +45,8 @@ class ForgotPasswordFlowTest extends TestCase
         $response = $this->postJson('/api/password-reset', [
             'email' => $user->email,
             'reset_token' => $resetToken,
-            'new_password' => 'new-password',
-            'new_password_confirmation' => 'new-password',
+            'new_password' => 'new-password1',
+            'new_password_confirmation' => 'new-password1',
         ]);
 
         $response
@@ -56,7 +56,7 @@ class ForgotPasswordFlowTest extends TestCase
 
         $user->refresh();
 
-        $this->assertTrue(Hash::check('new-password', $user->password));
+        $this->assertTrue(Hash::check('new-password1', $user->password));
         $this->assertDatabaseMissing('otps', [
             'user_id' => $user->id,
             'type' => OtpType::PASSWORD_RESET->value,
@@ -69,8 +69,8 @@ class ForgotPasswordFlowTest extends TestCase
         $reused = $this->postJson('/api/password-reset', [
             'email' => $user->email,
             'reset_token' => $resetToken,
-            'new_password' => 'another-password',
-            'new_password_confirmation' => 'another-password',
+            'new_password' => 'another-password1',
+            'new_password_confirmation' => 'another-password1',
         ]);
         $reused->assertStatus(400);
     }
@@ -84,8 +84,8 @@ class ForgotPasswordFlowTest extends TestCase
 
         $response = $this->postJson('/api/password-reset', [
             'email' => $user->email,
-            'new_password' => 'new-password',
-            'new_password_confirmation' => 'new-password',
+            'new_password' => 'new-password1',
+            'new_password_confirmation' => 'new-password1',
         ]);
 
         $response
@@ -120,8 +120,8 @@ class ForgotPasswordFlowTest extends TestCase
         $response = $this->postJson('/api/password-reset', [
             'email' => $userA->email,
             'reset_token' => $tokenB,
-            'new_password' => 'hacked-password',
-            'new_password_confirmation' => 'hacked-password',
+            'new_password' => 'hacked-password1',
+            'new_password_confirmation' => 'hacked-password1',
         ]);
 
         $response->assertStatus(400)

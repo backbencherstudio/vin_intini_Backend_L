@@ -11,6 +11,8 @@ use App\Models\IndustryCategory;
 use App\Models\IndustryProduct;
 use App\Models\IndustrySections;
 use App\Models\User;
+use App\Models\UserProfile;
+use App\Notifications\ProductStatusUpdatedNotification;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Storage;
@@ -243,6 +245,8 @@ class ProductManagementTest extends TestCase
     {
         $owner = User::factory()->create(['is_verified' => true, 'is_suspended' => false]);
         $owner->assignRole($this->userRole);
+        // Industry product routes sit behind profile_completed.
+        UserProfile::create(['user_id' => $owner->id]);
 
         $industry = Industry::create([
             'name' => 'Compliance Lab',
@@ -322,6 +326,8 @@ class ProductManagementTest extends TestCase
         // Hidden from public feed & public show
         $viewer = User::factory()->create(['is_verified' => true]);
         $viewer->assignRole($this->userRole);
+        // The product feed sits behind profile_completed.
+        UserProfile::create(['user_id' => $viewer->id]);
 
         $this->actingAs($viewer, 'api')
             ->getJson('/api/industry/products/feed?network_type=psychology&industry_type=biotechnology')
@@ -360,7 +366,7 @@ class ProductManagementTest extends TestCase
             ->assertJsonPath('data.rejection_reason', null);
 
         $restoreNotification = $owner->notifications()
-            ->where('type', \App\Notifications\ProductStatusUpdatedNotification::class)
+            ->where('type', ProductStatusUpdatedNotification::class)
             ->latest('created_at')
             ->first();
 
@@ -379,4 +385,3 @@ class ProductManagementTest extends TestCase
         $this->assertSame($notificationsBefore + 1, $owner->notifications()->count());
     }
 }
-

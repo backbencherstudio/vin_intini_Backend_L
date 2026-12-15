@@ -34,6 +34,7 @@ class AdCampaign extends Model
         'ends_at',
         'paused_at',
         'paused_reminder_stage',
+        'paused_by_admin_at',
         'status',
         'total_impressions',
         'total_clicks',
@@ -60,6 +61,7 @@ class AdCampaign extends Model
             'starts_at' => 'datetime',
             'ends_at' => 'datetime',
             'paused_at' => 'datetime',
+            'paused_by_admin_at' => 'datetime',
         ];
     }
 
@@ -237,6 +239,7 @@ class AdCampaign extends Model
             'ends_at' => $newEndsAt,
             'paused_at' => null,
             'paused_reminder_stage' => 0,
+            'paused_by_admin_at' => null,
         ]);
 
         if ($this->boostable instanceof IndustryProduct) {

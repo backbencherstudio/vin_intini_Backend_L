@@ -315,8 +315,12 @@ class RevenueCatService
      * the member's RevenueCat purchases: it must exist for this member, not be refunded, be a real
      * (not sandbox) purchase in production, and be one of the expected store products.
      *
+     * One purchase has two ids the app can send: the store's (Apple transaction id, Google order id)
+     * and RevenueCat's own. purchase_ids lists both, store id first, so the caller can tell that
+     * either one names the same purchase.
+     *
      * @param  string|list<string>|null  $expectedStoreProducts  store product identifiers that are accepted
-     * @return array{valid: bool, app_user_id: string|null, product_id: string|null, environment: string|null, is_refunded: bool, error?: string}
+     * @return array{valid: bool, app_user_id: string|null, product_id: string|null, environment: string|null, is_refunded: bool, purchase_ids: list<string>, error?: string}
      */
     public function verifyTransaction(string $appUserId, string $transactionId, string|array|null $expectedStoreProducts = null): array
     {
@@ -344,6 +348,11 @@ class RevenueCatService
             return $this->verification(false, $appUserId, null, null, 'This purchase was not found for your account.');
         }
 
+        $purchaseIds = array_values(array_unique(array_filter(
+            [$purchase['store_purchase_identifier'] ?? null, $purchase['id'] ?? null, $transactionId],
+            fn ($id): bool => is_string($id) && $id !== '',
+        )));
+
         $environment = strtolower((string) ($purchase['environment'] ?? 'production'));
 
         if (($purchase['status'] ?? null) === 'refunded') {
@@ -358,7 +367,7 @@ class RevenueCatService
             return $this->verification(false, $appUserId, $storeProduct, $environment, 'This purchase is for a different boost package.');
         }
 
-        return $this->verification(true, $appUserId, $storeProduct, $environment);
+        return $this->verification(true, $appUserId, $storeProduct, $environment, purchaseIds: $purchaseIds);
     }
 
     /** Both the secret API key and the project are needed to call RevenueCat. */
@@ -368,9 +377,10 @@ class RevenueCatService
     }
 
     /**
-     * @return array{valid: bool, app_user_id: string|null, product_id: string|null, environment: string|null, is_refunded: bool, error?: string}
+     * @param  list<string>  $purchaseIds
+     * @return array{valid: bool, app_user_id: string|null, product_id: string|null, environment: string|null, is_refunded: bool, purchase_ids: list<string>, error?: string}
      */
-    private function verification(bool $valid, ?string $appUserId, ?string $productId, ?string $environment, ?string $error = null, bool $isRefunded = false): array
+    private function verification(bool $valid, ?string $appUserId, ?string $productId, ?string $environment, ?string $error = null, bool $isRefunded = false, array $purchaseIds = []): array
     {
         $result = [
             'valid' => $valid,
@@ -378,6 +388,7 @@ class RevenueCatService
             'product_id' => $productId,
             'environment' => $environment,
             'is_refunded' => $isRefunded,
+            'purchase_ids' => $purchaseIds,
         ];
 
         if ($error !== null) {
@@ -419,7 +430,7 @@ class RevenueCatService
     /**
      * Local development and tests, where RevenueCat is not set up: the transaction id decides the outcome.
      *
-     * @return array{valid: bool, app_user_id: string|null, product_id: string|null, environment: string|null, is_refunded: bool, error?: string}
+     * @return array{valid: bool, app_user_id: string|null, product_id: string|null, environment: string|null, is_refunded: bool, purchase_ids: list<string>, error?: string}
      */
     private function offlineVerification(string $appUserId, string $transactionId, ?string $expectedStoreProduct): array
     {
@@ -429,7 +440,7 @@ class RevenueCatService
             str_contains($transactionId, 'wrong_user') => $this->verification(false, 'different_user', $expectedStoreProduct, 'sandbox', 'This transaction belongs to another user.'),
             str_contains($transactionId, 'wrong_product') => $this->verification(false, $appUserId, 'wrong_prod_id', 'sandbox', 'Transaction does not match the chosen package.'),
             str_contains($transactionId, 'sandbox_in_prod') => $this->verification(false, $appUserId, $expectedStoreProduct, 'sandbox', 'Sandbox transactions cannot be used in production.'),
-            default => $this->verification(true, $appUserId, $expectedStoreProduct, 'sandbox'),
+            default => $this->verification(true, $appUserId, $expectedStoreProduct, 'sandbox', purchaseIds: [$transactionId]),
         };
     }
 

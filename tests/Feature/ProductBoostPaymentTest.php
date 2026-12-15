@@ -1414,3 +1414,45 @@ test('an expired publication boost clears its boost fields', function (): void {
         ->and($publication->boost_expires_at)->toBeNull()
         ->and((float) $publication->boost_score)->toBe(0.0);
 });
+
+test('advertiser cannot resume a campaign paused by an admin until an admin resumes it', function (): void {
+    $admin = User::factory()->create(['is_verified' => true]);
+    $admin->assignRole([$this->userRole, Role::firstOrCreate(['name' => 'admin', 'guard_name' => 'api'])]);
+
+    $campaign = AdCampaign::create([
+        'boostable_type' => IndustryProduct::class,
+        'boostable_id' => $this->product->id,
+        'user_id' => $this->user->id,
+        'industry_id' => $this->industry->id,
+        'boost_package_id' => $this->package->id,
+        'ad_type' => 'product',
+        'network_type' => 'neuroscience',
+        'amount_paid' => 19.99,
+        'currency' => 'USD',
+        'duration_days' => 5,
+        'starts_at' => now()->subDays(2),
+        'ends_at' => now()->addDays(3),
+        'status' => AdCampaignStatus::ACTIVE,
+    ]);
+
+    $this->actingAs($admin, 'api')
+        ->postJson("/api/admin/boost-campaigns/{$campaign->id}/pause")
+        ->assertOk();
+
+    expect($campaign->fresh()->paused_by_admin_at)->not->toBeNull();
+
+    $this->actingAs($this->user, 'api')
+        ->postJson("/api/industry/boost/campaigns/{$campaign->id}/resume")
+        ->assertForbidden()
+        ->assertJsonPath('success', false);
+
+    expect($campaign->fresh()->status)->toBe(AdCampaignStatus::PAUSED);
+
+    $this->actingAs($admin, 'api')
+        ->postJson("/api/admin/boost-campaigns/{$campaign->id}/resume")
+        ->assertOk();
+
+    expect($campaign->fresh())
+        ->status->toBe(AdCampaignStatus::ACTIVE)
+        ->paused_by_admin_at->toBeNull();
+});

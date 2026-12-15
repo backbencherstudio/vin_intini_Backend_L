@@ -688,13 +688,19 @@ class SecuritySettingsController extends Controller
         $action = $request->query('action');
 
         if ($action === 'trust') {
-            $activity->update(['is_resolved' => true, 'is_trusted' => true]);
-            app(SecurityAuditService::class)->log($activity->user_id, 'device_trusted_via_email', [
-                'activity_id' => $activity->id,
+            // Opening the link only asks for confirmation; email security scanners prefetch GET
+            // links, so the device is trusted only when the user presses the button (signed POST).
+            $confirmUrl = URL::temporarySignedRoute(
+                'security.email-resolve.trust',
+                now()->addMinutes(20),
+                ['id' => $activity->id]
+            );
+
+            return view('security.resolution', [
+                'type' => 'confirm_trust',
+                'confirmUrl' => $confirmUrl,
                 'device' => $activity->device,
             ]);
-
-            return view('security.resolution', ['type' => 'trust']);
         }
 
         if ($action === 'block') {
@@ -712,6 +718,24 @@ class SecuritySettingsController extends Controller
         }
 
         return null;
+    }
+
+    // Trusts the device once the user confirms on the page shown by resolveFromEmail().
+    public function confirmTrustFromEmail(Request $request, $id): Factory|View
+    {
+        $activity = LoginActivity::findOrFail($id);
+
+        if ($activity->is_resolved) {
+            return view('security.resolution', ['type' => 'expired']);
+        }
+
+        $activity->update(['is_resolved' => true, 'is_trusted' => true]);
+        app(SecurityAuditService::class)->log($activity->user_id, 'device_trusted_via_email', [
+            'activity_id' => $activity->id,
+            'device' => $activity->device,
+        ]);
+
+        return view('security.resolution', ['type' => 'trust']);
     }
 
     // This method handles the password update after the user confirms securing their account from the email alert.

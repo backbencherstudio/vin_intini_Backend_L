@@ -4,9 +4,12 @@ namespace Tests\Feature;
 
 use App\Enums\IndustryJobPostStatus;
 use App\Enums\PlanType;
+use App\Http\Middleware\EnsureSetupChecklistCompleted;
 use App\Models\City;
+use App\Models\Education;
 use App\Models\Industry;
 use App\Models\IndustryJobPost;
+use App\Models\Institution;
 use App\Models\Plan;
 use App\Models\State;
 use App\Models\Subscription;
@@ -107,6 +110,33 @@ class IndustryJobPostIdTest extends TestCase
         $this->assertEquals('CUSTOM-ID-99', $jobPost->job_id);
     }
 
+    /**
+     * A member who finished onboarding: the job-post route requires the setup checklist.
+     */
+    private function completeSetup(User $user): void
+    {
+        $user->forceFill(['profile_image' => 'profile_photos/test.jpg'])->save();
+        UserProfile::updateOrCreate(['user_id' => $user->id], [
+            'interests' => ['Neuroscience'],
+            'about' => 'Bio',
+            'setup_education_completed' => true,
+            'setup_alerts_completed' => true,
+        ]);
+        $institution = Institution::firstOrCreate(
+            ['name' => 'Test University'],
+            ['type' => 'University', 'country' => 'United States', 'is_verified' => true],
+        );
+        Education::create([
+            'user_id' => $user->id,
+            'institution_id' => $institution->id,
+            'degree' => "Bachelor's Degree",
+            'field_study' => 'Neuroscience',
+            'start_month' => 'January',
+            'start_year' => '2020',
+            'is_current' => true,
+        ]);
+    }
+
     public function test_controller_store_generates_industry_scoped_job_id_and_slug(): void
     {
         app(PermissionRegistrar::class)->forgetCachedPermissions();
@@ -115,6 +145,7 @@ class IndustryJobPostIdTest extends TestCase
         $user = User::factory()->create(['is_verified' => true]);
         $user->assignRole($role);
         UserProfile::create(['user_id' => $user->id]);
+        $this->completeSetup($user);
 
         $plan = Plan::create([
             'name' => 'Pro Industry Plan',
@@ -188,6 +219,7 @@ class IndustryJobPostIdTest extends TestCase
             'user_id' => $user->id,
             'is_profile_completed' => true,
         ]);
+        $this->completeSetup($user);
 
         $plan = Plan::create([
             'name' => 'Pro Industry Plan',
@@ -276,7 +308,7 @@ class IndustryJobPostIdTest extends TestCase
 
     public function test_new_salary_types_category_other_and_updated_levels_are_accepted(): void
     {
-        $this->withoutMiddleware(\App\Http\Middleware\EnsureSetupChecklistCompleted::class);
+        $this->withoutMiddleware(EnsureSetupChecklistCompleted::class);
 
         app()[PermissionRegistrar::class]->forgetCachedPermissions();
         $userRole = Role::firstOrCreate(['name' => 'user', 'guard_name' => 'api']);

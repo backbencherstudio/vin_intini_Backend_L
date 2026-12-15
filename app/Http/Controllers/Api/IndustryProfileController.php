@@ -325,7 +325,7 @@ class IndustryProfileController extends Controller
 
         $query = Publication::query()
             ->where('industry_id', $industry->id)
-            ->where('status', 'active');
+            ->whereIn('status', Publication::LIVE_STATUSES);
 
         // Optional search and filters
         if ($request->filled('search')) {

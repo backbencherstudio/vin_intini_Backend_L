@@ -14,8 +14,9 @@ class ExampleTest extends TestCase
      */
     public function test_the_application_returns_a_successful_response(): void
     {
-        $response = $this->get('/');
+        // `/` redirects to the welcome page (routes/web.php).
+        $this->get('/')->assertRedirect('/welcome');
 
-        $response->assertStatus(200);
+        $this->get('/welcome')->assertOk();
     }
 }

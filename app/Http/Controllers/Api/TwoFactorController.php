@@ -8,6 +8,7 @@ use App\Models\Otp;
 use App\Models\User;
 use App\Notifications\RecoveryOtpNotification;
 use App\Services\Auth\ChallengeService;
+use App\Services\Auth\OtpAttemptGuard;
 use App\Services\Auth\SessionIssuanceService;
 use App\Services\Security\SecurityAuditService;
 use Illuminate\Http\JsonResponse;
@@ -27,6 +28,7 @@ class TwoFactorController extends Controller
         protected SessionIssuanceService $sessionService,
         protected ChallengeService $challengeService,
         protected SecurityAuditService $auditService,
+        protected OtpAttemptGuard $otpGuard,
     ) {
         $this->google2fa = new Google2FA;
     }
@@ -160,8 +162,7 @@ class TwoFactorController extends Controller
             }
 
             if ($isBackupCode && ! $isValid) {
-                $attempts = (int) Cache::increment($attemptKey);
-                Cache::put($attemptKey, $attempts, now()->addMinutes(5));
+                $attempts = $this->otpGuard->incrementCounter($attemptKey, 300);
                 if ($attempts >= 5) {
                     $this->challengeService->consumeChallenge($request->challenge_token, '2fa');
                     Cache::forget($attemptKey);
@@ -190,8 +191,7 @@ class TwoFactorController extends Controller
             ]);
         }
 
-        $attempts = (int) Cache::increment($attemptKey);
-        Cache::put($attemptKey, $attempts, now()->addMinutes(5));
+        $attempts = $this->otpGuard->incrementCounter($attemptKey, 300);
         if ($attempts >= 5) {
             $this->challengeService->consumeChallenge($request->challenge_token, '2fa');
             Cache::forget($attemptKey);
@@ -326,8 +326,7 @@ class TwoFactorController extends Controller
         }
 
         if ($otpRecord) {
-            $attempts = (int) Cache::increment($attemptKey);
-            Cache::put($attemptKey, $attempts, now()->addMinutes(5));
+            $attempts = $this->otpGuard->incrementCounter($attemptKey, 300);
             if ($attempts >= 5) {
                 $otpRecord->delete();
                 Cache::forget($attemptKey);
@@ -401,12 +400,22 @@ class TwoFactorController extends Controller
 
     public function recoveryInit(Request $request): JsonResponse
     {
-        $request->validate(['email' => 'required|email']);
-        $user = User::where('email', $request->email)->first();
+        $request->validate([
+            'email' => 'required|email',
+            'challenge_token' => 'required|string',
+        ]);
 
-        if (! $user || ! $user->recovery_email || ! $user->recovery_email_verified_at) {
+        $user = $this->resolveRecoveryUser($request);
+        if ($user instanceof JsonResponse) {
+            return $user;
+        }
+
+        if (! $user->recovery_email || ! $user->recovery_email_verified_at) {
             return response()->json(['status' => false, 'message' => 'No recovery options found for this account.'], 404);
         }
+
+        // Email recovery takes longer than typing a TOTP code; keep the sign-in challenge alive for it.
+        $this->challengeService->extendChallenge($request->challenge_token, $user, '2fa', 15);
 
         $parts = explode('@', $user->recovery_email);
         $localPart = $parts[0] ?? '';
@@ -423,17 +432,20 @@ class TwoFactorController extends Controller
         ]);
     }
 
-    public function recoverySendOtp(Request $request)
+    public function recoverySendOtp(Request $request): JsonResponse
     {
         $request->validate([
             'email' => 'required|email',
             'recovery_email' => 'required|email',
+            'challenge_token' => 'required|string',
         ]);
 
-        $user = User::where('email', $request->email)->first();
+        $user = $this->resolveRecoveryUser($request);
+        if ($user instanceof JsonResponse) {
+            return $user;
+        }
 
         if (
-            ! $user ||
             ! $user->recovery_email ||
             $user->recovery_email !== $request->recovery_email ||
             ! $user->recovery_email_verified_at
@@ -450,6 +462,8 @@ class TwoFactorController extends Controller
             ['otp' => $otp, 'expires_at' => now()->addMinutes(10), 'verified_at' => null],
         );
 
+        $this->challengeService->extendChallenge($request->challenge_token, $user, '2fa', 15);
+
         Notification::route('mail', $user->recovery_email)->notify(new RecoveryOtpNotification($otp));
 
         return response()->json([
@@ -458,32 +472,45 @@ class TwoFactorController extends Controller
         ]);
     }
 
-    public function recoveryVerify(Request $request)
+    public function recoveryVerify(Request $request): JsonResponse
     {
         $request->validate([
             'email' => 'required|email',
             'otp' => 'required|digits:4',
+            'challenge_token' => 'required|string',
         ]);
 
-        $user = User::where('email', $request->email)->first();
-        $otpRecord = $user ? Otp::where('user_id', $user->id)->where('type', OtpType::RECOVERY->value)->first() : null;
+        $user = $this->resolveRecoveryUser($request);
+        if ($user instanceof JsonResponse) {
+            return $user;
+        }
 
-        $attemptKey = $user ? "otp_attempts:recovery:{$user->id}" : null;
+        if ($this->otpGuard->isLocked('2fa_recovery', $user->email)) {
+            return response()->json([
+                'status' => false,
+                'message' => $this->otpGuard->lockedMessage(),
+            ], 429);
+        }
+
+        $otpRecord = Otp::where('user_id', $user->id)->where('type', OtpType::RECOVERY->value)->first();
+        $attemptKey = "otp_attempts:recovery:{$user->id}";
 
         if ($otpRecord && (string) $otpRecord->otp === (string) $request->otp && now()->lt($otpRecord->expires_at)) {
             $otpRecord->delete();
-            if ($attemptKey) {
-                Cache::forget($attemptKey);
-            }
+            Cache::forget($attemptKey);
+            $this->otpGuard->clear('2fa_recovery', $user->email);
+            $this->challengeService->consumeChallenge($request->challenge_token, '2fa');
 
             $this->auditService->log($user, '2fa_recovery_login', [], 'warning');
 
-            return $this->sessionService->respondWithSession($user);
+            return $this->sessionService->respondWithSession($user, null, [
+                'message' => 'Recovery code verified successfully.',
+            ]);
         }
 
-        if ($otpRecord && $attemptKey) {
-            $attempts = (int) Cache::increment($attemptKey);
-            Cache::put($attemptKey, $attempts, now()->addMinutes(10));
+        if ($otpRecord) {
+            $this->otpGuard->recordFailure('2fa_recovery', $user->email);
+            $attempts = $this->otpGuard->incrementCounter($attemptKey, 600);
             if ($attempts >= 5) {
                 $otpRecord->delete();
                 Cache::forget($attemptKey);
@@ -514,12 +541,19 @@ class TwoFactorController extends Controller
         ]);
     }
 
-    public function recoveryResendOtp(Request $request)
+    public function recoveryResendOtp(Request $request): JsonResponse
     {
-        $request->validate(['email' => 'required|email']);
-        $user = User::where('email', $request->email)->first();
+        $request->validate([
+            'email' => 'required|email',
+            'challenge_token' => 'required|string',
+        ]);
 
-        if (! $user || ! $user->recovery_email_verified_at) {
+        $user = $this->resolveRecoveryUser($request);
+        if ($user instanceof JsonResponse) {
+            return $user;
+        }
+
+        if (! $user->recovery_email || ! $user->recovery_email_verified_at) {
             return response()->json(['status' => false, 'message' => 'No verified recovery email found.'], 422);
         }
 
@@ -547,9 +581,39 @@ class TwoFactorController extends Controller
             ['otp' => $otp, 'expires_at' => now()->addMinutes(10), 'verified_at' => null],
         );
 
+        $this->challengeService->extendChallenge($request->challenge_token, $user, '2fa', 15);
+
         Notification::route('mail', $user->recovery_email)->notify(new RecoveryOtpNotification($otp));
 
         return response()->json(['status' => true, 'message' => 'A new verification code has been sent.']);
+    }
+
+    /**
+     * Every 2FA recovery step must carry the challenge token that /login or /admin/login issued
+     * after the password check, so knowing only the primary email is never enough.
+     * The challenge is bound to the user and only issued by the matching portal, which keeps
+     * admin and member sign-in isolated just like verifyLogin.
+     */
+    private function resolveRecoveryUser(Request $request): User|JsonResponse
+    {
+        $user = User::where('email', $request->email)->first();
+
+        if (
+            ! $user ||
+            ! $user->two_factor_confirmed_at ||
+            ! $this->challengeService->verifyChallenge((string) $request->challenge_token, $user, '2fa')
+        ) {
+            return response()->json([
+                'status' => false,
+                'message' => 'Invalid or expired two-factor challenge. Please sign in again.',
+            ], 403);
+        }
+
+        if (($statusResponse = $this->sessionService->checkAccountStatus($user)) instanceof JsonResponse) {
+            return $statusResponse;
+        }
+
+        return $user;
     }
 
     /**

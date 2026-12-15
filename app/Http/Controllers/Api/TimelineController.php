@@ -88,7 +88,7 @@ class TimelineController extends Controller
 
         $posts = $postsQuery
             ->orderByDesc('id')
-            ->paginate($request->get('per_page', 10));
+            ->paginate(min(max((int) $request->get('per_page', 10), 1), 50));
 
         $savedPostIds = $presenter->savedPostIds($authUser, collect($posts->items())->pluck('id'));
         $presenter->primeBadges($posts->items());
@@ -190,7 +190,7 @@ class TimelineController extends Controller
                 $q->where('groups.id', $group->id);
             })
             ->latest()
-            ->paginate($request->get('per_page', 10));
+            ->paginate(min(max((int) $request->get('per_page', 10), 1), 50));
 
         $savedPostIds = $presenter->savedPostIds($user, collect($posts->items())->pluck('id'));
         $presenter->primeBadges($posts->items());

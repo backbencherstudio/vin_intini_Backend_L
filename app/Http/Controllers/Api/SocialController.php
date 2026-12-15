@@ -2,10 +2,13 @@
 
 namespace App\Http\Controllers\Api;
 
+use App\Enums\OtpType;
 use App\Http\Controllers\Controller;
 use App\Models\FcmToken;
+use App\Models\Otp;
 use App\Models\SocialAccount;
 use App\Models\User;
+use App\Services\Auth\ChallengeService;
 use App\Services\Auth\DeviceTrustService;
 use App\Services\Auth\RefreshTokenService;
 use App\Services\Auth\SessionIssuanceService;
@@ -27,6 +30,7 @@ class SocialController extends Controller
 
     public function __construct(
         protected SessionIssuanceService $sessionService,
+        protected ChallengeService $challengeService,
     ) {}
 
     public function redirect(string $provider): JsonResponse
@@ -83,8 +87,9 @@ class SocialController extends Controller
 
             if (! $stateKey) {
                 if (request()->acceptsHtml() && ! request()->expectsJson()) {
-                    return redirect("{$frontendUrl}/login?error=" . urlencode('Missing OAuth state parameter. Please try again.'));
+                    return redirect("{$frontendUrl}/login?error=".urlencode('Missing OAuth state parameter. Please try again.'));
                 }
+
                 return response()->json(['success' => false, 'message' => 'Missing OAuth state parameter.'], 422);
             }
 
@@ -102,8 +107,9 @@ class SocialController extends Controller
 
             if (! $stateData || ! is_array($stateData) || ($stateData['provider'] ?? null) !== $provider) {
                 if (request()->acceptsHtml() && ! request()->expectsJson()) {
-                    return redirect("{$frontendUrl}/login?error=" . urlencode('Login session expired or invalid. Please try again.'));
+                    return redirect("{$frontendUrl}/login?error=".urlencode('Login session expired or invalid. Please try again.'));
                 }
+
                 return response()->json(['success' => false, 'message' => 'Invalid or expired OAuth state.'], 422);
             }
 
@@ -124,8 +130,10 @@ class SocialController extends Controller
         } catch (\Exception $e) {
             if (request()->acceptsHtml() && ! request()->expectsJson()) {
                 $frontendUrl = rtrim(config('app.frontend_url'), '/');
-                return redirect("{$frontendUrl}/login?error=" . urlencode('Social login failed. Please try again.'));
+
+                return redirect("{$frontendUrl}/login?error=".urlencode('Social login failed. Please try again.'));
             }
+
             return response()->json([
                 'success' => false,
                 'message' => 'Social login failed',
@@ -249,6 +257,20 @@ class SocialController extends Controller
                     'has_password' => false,
                     'terms_accepted_at' => now(),
                 ]);
+            } elseif (! $user->trashed() && ! $user->is_verified && ! $user->hasRole('admin')) {
+                // Unverified signup: whoever registered it set a password without proving the email.
+                // The provider has now proven ownership, so verify the account and discard that
+                // unknown password so a squatter cannot sign in with it later.
+                $user->forceFill([
+                    'is_verified' => true,
+                    'email_verified_at' => now(),
+                    'password' => Str::random(64),
+                    'has_password' => false,
+                ])->save();
+
+                Otp::where('user_id', $user->id)
+                    ->where('type', OtpType::REGISTRATION->value)
+                    ->delete();
             }
 
             if (! $user->hasRole('admin')) {
@@ -272,7 +294,7 @@ class SocialController extends Controller
         if ($user->hasRole('admin')) {
             $msg = 'Administrative accounts are not permitted to log in via the user portal. Please sign in through the Admin Portal.';
             if ($platform === 'web') {
-                return redirect("{$frontendUrl}/login?error=" . urlencode($msg));
+                return redirect("{$frontendUrl}/login?error=".urlencode($msg));
             }
 
             return response()->json([
@@ -285,7 +307,8 @@ class SocialController extends Controller
             if ($platform === 'web') {
                 $responseData = $statusResponse->getData(true);
                 $msg = $responseData['message'] ?? 'Account access is restricted.';
-                return redirect("{$frontendUrl}/login?error=" . urlencode($msg));
+
+                return redirect("{$frontendUrl}/login?error=".urlencode($msg));
             }
 
             return $statusResponse;
@@ -294,6 +317,27 @@ class SocialController extends Controller
         // Register the device FCM token, mirroring the email/password login flow.
         if ($fcmToken) {
             FcmToken::assignTo($user, $fcmToken);
+        }
+
+        // Social sign-in must not bypass two-factor authentication: hand out the same
+        // challenge that /login does and let the 2FA page finish the sign-in.
+        if ($user->two_factor_confirmed_at) {
+            $challengeToken = $this->challengeService->createChallenge($user, '2fa', 5);
+
+            if ($platform === 'web') {
+                return redirect("{$frontendUrl}/two-factor?".http_build_query([
+                    'email' => $user->email,
+                    'challenge_token' => $challengeToken,
+                ]));
+            }
+
+            return response()->json([
+                'status' => '2fa_required',
+                'two_factor_enabled' => true,
+                'email' => $user->email,
+                'challenge_token' => $challengeToken,
+                'message' => 'Two-factor authentication is required. Please provide your code.',
+            ], 200);
         }
 
         if ($avatarUrl !== '' && (! $user->profile_image || preg_match('/^https?:\\/\\//i', (string) $user->profile_image) === 1)) {

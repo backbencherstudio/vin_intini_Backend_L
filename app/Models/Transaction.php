@@ -5,6 +5,8 @@ namespace App\Models;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
+use Illuminate\Database\UniqueConstraintViolationException;
+use Illuminate\Support\Facades\DB;
 
 class Transaction extends Model
 {
@@ -65,6 +67,62 @@ class Transaction extends Model
         'period_start' => 'datetime',
         'period_end' => 'datetime',
     ];
+
+    /**
+     * How far a payment has progressed: a status may only move to the same or a later stage.
+     */
+    public static function paymentStage(?string $status): int
+    {
+        return match ($status) {
+            'succeeded' => 1,
+            'partially_refunded' => 2,
+            'refunded' => 3,
+            default => 0,
+        };
+    }
+
+    /**
+     * Record a payment by its provider id, or bring the existing row up to date. Our own request
+     * and the provider's webhook can record the same payment at the same moment: the unique
+     * index lets only one row in, and the other writer then updates that row. A status never
+     * moves back to an earlier stage (a late "failed" after "succeeded", "paid" after a refund).
+     *
+     * @param  array<string, mixed>  $values
+     */
+    public static function recordForProvider(string $providerTransactionId, array $values): void
+    {
+        $values['provider_transaction_id'] = $providerTransactionId;
+
+        if (static::updateExisting($providerTransactionId, $values)) {
+            return;
+        }
+
+        try {
+            // A savepoint inside an open transaction, so the duplicate-key error does not end it.
+            DB::transaction(fn (): self => static::create($values));
+        } catch (UniqueConstraintViolationException) {
+            static::updateExisting($providerTransactionId, $values);
+        }
+    }
+
+    /**
+     * @param  array<string, mixed>  $values
+     */
+    private static function updateExisting(string $providerTransactionId, array $values): bool
+    {
+        // A locking read sees the row another writer just committed, even inside our own transaction.
+        $existing = static::query()->where('provider_transaction_id', $providerTransactionId)->lockForUpdate()->first();
+
+        if (! $existing instanceof self) {
+            return false;
+        }
+
+        if (static::paymentStage($values['status'] ?? null) >= static::paymentStage($existing->status)) {
+            $existing->update($values);
+        }
+
+        return true;
+    }
 
     /**
      * The one invoice number for this payment, the same for the member, the admin and every export.

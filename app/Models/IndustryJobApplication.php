@@ -2,13 +2,14 @@
 
 namespace App\Models;
 
+use App\Models\Concerns\GeneratesPrefixedPublicId;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 
 class IndustryJobApplication extends Model
 {
-    use HasFactory;
+    use GeneratesPrefixedPublicId, HasFactory;
 
     protected $table = 'industry_job_applications';
 
@@ -43,24 +44,14 @@ class IndustryJobApplication extends Model
     }
 
     /**
-     * Generate a job-scoped unique application ID without database looping.
+     * Generate a job-scoped unique application ID (retried until unused; suffix starts with a letter).
      * Incorporates job_id as prefix with dynamic suffix length:
-     * - 1 to 3 digit job IDs produce a clean 6-character code (e.g. 7K9M2, 429B7Q, 5008XF)
-     * - 4+ digit job IDs scale cleanly with at least 3 random chars (e.g. 10008XF -> 7 chars)
+     * - 1 to 3 digit job IDs produce a clean 6-character code (e.g. 7K9M2X, 42B97Q, 500X8F)
+     * - 4+ digit job IDs scale cleanly with at least 3 random chars (e.g. 1000X8F -> 7 chars)
      */
     public static function generateUniqueApplicationId(int $jobId): string
     {
-        $prefix = (string) $jobId;
-        $randomLength = max(3, 6 - strlen($prefix));
-        $characters = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ';
-        $charLength = strlen($characters);
-
-        $suffix = '';
-        for ($i = 0; $i < $randomLength; $i++) {
-            $suffix .= $characters[random_int(0, $charLength - 1)];
-        }
-
-        return $prefix.$suffix;
+        return static::generatePrefixedPublicId($jobId, 'application_id', 10);
     }
 
     protected $casts = [

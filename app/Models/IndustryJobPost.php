@@ -3,6 +3,7 @@
 namespace App\Models;
 
 use App\Enums\IndustryJobPostStatus;
+use App\Models\Concerns\GeneratesPrefixedPublicId;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
@@ -11,7 +12,7 @@ use Illuminate\Database\Eloquent\Relations\HasMany;
 
 class IndustryJobPost extends Model
 {
-    use HasFactory;
+    use GeneratesPrefixedPublicId, HasFactory;
 
     protected $table = 'industry_job_posts';
 
@@ -62,24 +63,14 @@ class IndustryJobPost extends Model
     }
 
     /**
-     * Generate an industry-scoped unique job ID without database looping.
+     * Generate an industry-scoped unique job ID (retried until unused; suffix starts with a letter).
      * Incorporates industry_id as prefix with dynamic suffix length:
-     * - 1 to 3 digit industry IDs produce a clean 6-character code (e.g. 47K9M2, 129B7Q, 1058XF)
-     * - 4+ digit industry IDs scale cleanly with at least 3 random chars (e.g. 10008XF -> 7 chars)
+     * - 1 to 3 digit industry IDs produce a clean 6-character code (e.g. 4K79M2, 12B97Q, 105X8F)
+     * - 4+ digit industry IDs scale cleanly with at least 3 random chars (e.g. 1000X8F -> 7 chars)
      */
     public static function generateUniqueJobId(int $industryId): string
     {
-        $prefix = (string) $industryId;
-        $randomLength = max(3, 6 - strlen($prefix));
-        $characters = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ';
-        $charLength = strlen($characters);
-
-        $suffix = '';
-        for ($i = 0; $i < $randomLength; $i++) {
-            $suffix .= $characters[random_int(0, $charLength - 1)];
-        }
-
-        return $prefix.$suffix;
+        return static::generatePrefixedPublicId($industryId, 'job_id', 20);
     }
 
     protected $casts = [
@@ -188,6 +179,6 @@ class IndustryJobPost extends Model
             return true;
         }
 
-        return $this->announcement_end_date && $this->announcement_end_date->isPast();
+        return $this->announcement_end_date && $this->announcement_end_date->copy()->endOfDay()->isPast();
     }
 }

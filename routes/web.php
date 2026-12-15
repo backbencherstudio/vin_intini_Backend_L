@@ -21,6 +21,9 @@ Route::get('/subscription-test', function (): Factory|View {
 // Security Routes when user clicks on the email link for suspicious login activities
 Route::get('/security/email-resolve/{id}', [SecuritySettingsController::class, 'resolveFromEmail'])
     ->name('security.email-resolve')->middleware('signed');
+// Trusting a device changes state, so it needs an explicit POST; mail scanners only follow GET links.
+Route::post('/security/email-resolve/{id}/trust', [SecuritySettingsController::class, 'confirmTrustFromEmail'])
+    ->name('security.email-resolve.trust')->middleware(['signed', 'throttle:10,1']);
 Route::post('/security/update-password', [SecuritySettingsController::class, 'updatePasswordFromAlert'])
     ->name('security.update-password')->middleware('signed');
 
@@ -53,6 +56,7 @@ Route::get('/storage/industries/posts/{filename}', function (string $filename) {
     ]);
 });
 
-// Sub-route files: Admin Web Panel & Web Auth
+// Sub-route files: Admin Web Panel
 require __DIR__.'/web/admin.php';
-require __DIR__.'/web/auth.php';
+// routes/web/auth.php (Laravel Breeze scaffolding) is intentionally not loaded: members register and
+// sign in through the API, its views don't exist, and its `login` name clashed with the API route.

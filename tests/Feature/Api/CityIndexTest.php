@@ -61,9 +61,16 @@ class CityIndexTest extends TestCase
             ->assertJsonPath('message', 'State not found');
     }
 
-    public function test_cities_requires_authentication(): void
+    public function test_cities_are_public(): void
     {
-        $this->getJson('/api/states/TX/cities')->assertUnauthorized();
+        // States and cities are public lookups for registration and filters (49b4096).
+        $state = State::create(['name' => 'Texas', 'code' => 'TX', 'slug' => 'texas']);
+        City::create(['state_id' => $state->id, 'name' => 'Dallas']);
+
+        $this->getJson('/api/states/TX/cities')
+            ->assertOk()
+            ->assertJsonPath('total', 1)
+            ->assertJsonPath('data.0.name', 'Dallas');
     }
 
     public function test_states_counts_active_industry_jobs(): void

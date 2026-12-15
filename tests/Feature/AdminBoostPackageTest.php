@@ -514,3 +514,25 @@ test('admin can update daily_rate, min_days, max_days from admin dashboard and c
 
     expect((float) $userResponse->json('data.custom_slider.daily_rate'))->toEqual(4.5);
 });
+
+test('admin can update newsfeed min posts and max ads per page', function (): void {
+    $this->actingAs($this->adminUser, 'api')
+        ->patchJson('/api/admin/boost-settings', [
+            'newsfeed_min_posts' => 6,
+            'newsfeed_max_ads_per_page' => 3,
+        ])
+        ->assertStatus(200)
+        ->assertJsonPath('data.newsfeed_ads.min_posts_before_ad', 6)
+        ->assertJsonPath('data.newsfeed_ads.max_ads_per_page', 3);
+
+    $this->assertDatabaseHas('integration_settings', ['key' => 'boost_newsfeed_min_posts', 'value' => '6']);
+    $this->assertDatabaseHas('integration_settings', ['key' => 'boost_newsfeed_max_ads_per_page', 'value' => '3']);
+
+    $this->actingAs($this->adminUser, 'api')
+        ->patchJson('/api/admin/boost-settings', [
+            'newsfeed_ads' => ['min_posts_before_ad' => 8, 'max_ads_per_page' => 4],
+        ])
+        ->assertStatus(200)
+        ->assertJsonPath('data.newsfeed_ads.min_posts_before_ad', 8)
+        ->assertJsonPath('data.newsfeed_ads.max_ads_per_page', 4);
+});

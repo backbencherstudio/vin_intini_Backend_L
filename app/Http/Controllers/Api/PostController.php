@@ -39,8 +39,12 @@ class PostController extends Controller
         }
 
         if ($request->visibility === 'groups') {
-            // Suspended groups accept no new posts.
-            $userGroupIds = $user->groups()->whereNull('groups.suspended_at')->pluck('groups.id')->toArray();
+            // Suspended groups accept no new posts, and banned members cannot post.
+            $userGroupIds = $user->groups()
+                ->whereNull('groups.suspended_at')
+                ->wherePivot('status', '!=', 'banned')
+                ->pluck('groups.id')
+                ->toArray();
 
             foreach ($request->group_ids as $gid) {
                 if (! in_array($gid, $userGroupIds)) {

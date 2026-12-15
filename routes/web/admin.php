@@ -16,7 +16,8 @@ use Illuminate\Support\Facades\Route;
 Route::middleware('guest:web')->group(function (): void {
     // Admin Routes (Temporary admin dashboard routes)
     Route::get('admin/login', [AdminAuthController::class, 'showLoginForm'])->name('admin.login');
-    Route::post('admin/login-submit', [AdminAuthController::class, 'adminLogin'])->name('admin.login.submit');
+    Route::post('admin/login-submit', [AdminAuthController::class, 'adminLogin'])->name('admin.login.submit')
+        ->middleware('throttle:api-login');
 });
 
 Route::group(['prefix' => 'admin', 'middleware' => ['auth:web', 'role:admin', 'active_session']], function (): void {

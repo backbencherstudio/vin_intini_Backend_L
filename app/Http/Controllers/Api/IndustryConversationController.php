@@ -374,6 +374,9 @@ class IndustryConversationController extends Controller
             ->where('id', '!=', $currentUser->id)
             ->when($blockedIds !== [], fn ($q) => $q->whereNotIn('id', $blockedIds))
             ->whereNull('deleted_at')
+            // Suspended members and members who hid their profile from search stay hidden here too.
+            ->visibleToMembers()
+            ->whereDoesntHave('profile', fn ($q) => $q->where('privacy_profile_visibility', 'nobody'))
             ->where(function ($q) use ($escaped): void {
                 $q->where('first_name', 'like', "%{$escaped}%")
                     ->orWhere('last_name', 'like', "%{$escaped}%")

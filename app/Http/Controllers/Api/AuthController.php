@@ -12,6 +12,7 @@ use App\Models\Skill;
 use App\Models\User;
 use App\Notifications\RegisterOtpNotification;
 use App\Services\Auth\ChallengeService;
+use App\Services\Auth\OtpAttemptGuard;
 use App\Services\Auth\RefreshTokenService;
 use App\Services\Auth\SessionIssuanceService;
 use App\Services\Profile\ProfileSetupChecklistService;
@@ -36,6 +37,7 @@ class AuthController extends Controller
         protected RefreshTokenService $refreshTokenService,
         protected SecurityAuditService $auditService,
         protected ProfileSetupChecklistService $setupChecklistService,
+        protected OtpAttemptGuard $otpGuard,
     ) {}
 
     public function login(Request $request)
@@ -533,7 +535,13 @@ class AuthController extends Controller
 
         $email = strtolower(trim((string) $request->email));
 
-        $existingUser = User::where('email', $email)->first();
+        // Include soft-deleted accounts: the email stays unique while an account awaits purge,
+        // so creating a new user for it would fail on the unique index.
+        $existingUser = User::withTrashed()->where('email', $email)->first();
+        if ($existingUser?->trashed()) {
+            return $this->pendingDeletionRegisterResponse();
+        }
+
         if ($existingUser && $existingUser->is_verified) {
             return response()->json([
                 'status' => false,
@@ -546,9 +554,16 @@ class AuthController extends Controller
             $role = Role::firstOrCreate(['name' => 'user', 'guard_name' => 'api']);
 
             $result = DB::transaction(function () use ($email, $request, $otp, $role) {
-                $user = User::where('email', $email)->lockForUpdate()->first();
+                $user = User::withTrashed()->where('email', $email)->lockForUpdate()->first();
 
                 if ($user) {
+                    if ($user->trashed()) {
+                        return [
+                            'code' => 409,
+                            'payload' => $this->pendingDeletionRegisterResponse()->getData(true),
+                        ];
+                    }
+
                     if ($user->is_verified) {
                         return [
                             'code' => 409,
@@ -674,10 +689,17 @@ class AuthController extends Controller
 
         $attemptKey = "otp_attempts:register:{$user->id}";
 
+        if ($this->otpGuard->isLocked('register', $user->email)) {
+            return response()->json([
+                'status' => false,
+                'message' => $this->otpGuard->lockedMessage(),
+            ], 429);
+        }
+
         if (! $otpRecord || (string) $otpRecord->otp !== (string) $request->otp) {
             if ($otpRecord) {
-                $attempts = (int) Cache::increment($attemptKey);
-                Cache::put($attemptKey, $attempts, now()->addMinutes(5));
+                $this->otpGuard->recordFailure('register', $user->email);
+                $attempts = $this->otpGuard->incrementCounter($attemptKey, 300);
                 if ($attempts >= 5) {
                     $otpRecord->delete();
                     Cache::forget($attemptKey);
@@ -704,6 +726,7 @@ class AuthController extends Controller
         }
 
         Cache::forget($attemptKey);
+        $this->otpGuard->clear('register', $user->email);
 
         return DB::transaction(function () use ($user, $otpRecord) {
             $user->forceFill([
@@ -801,5 +824,13 @@ class AuthController extends Controller
                 'message' => 'Failed to resend OTP.',
             ], 500);
         }
+    }
+
+    private function pendingDeletionRegisterResponse(): JsonResponse
+    {
+        return response()->json([
+            'status' => 'pending_deletion',
+            'message' => 'An account with this email is scheduled for deletion. Sign in with your existing password to restore it, or wait until the deletion is complete to register again.',
+        ], 409);
     }
 }

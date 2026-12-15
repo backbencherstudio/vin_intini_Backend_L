@@ -15,6 +15,7 @@ use App\Notifications\AdminCreatedJobNotification;
 use App\Notifications\JobApplicationStatusUpdatedNotification;
 use App\Notifications\JobRejectedNotification;
 use App\Notifications\JobStatusUpdatedNotification;
+use Carbon\Carbon;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -285,7 +286,7 @@ class JobManagementController extends Controller
         $status = $validated['status'] ?? 'published';
 
         if ($status === 'published' && ! empty($validated['announcement_end_date'])) {
-            $endDate = \Carbon\Carbon::parse($validated['announcement_end_date'])->endOfDay();
+            $endDate = Carbon::parse($validated['announcement_end_date'])->endOfDay();
             if ($endDate->isPast()) {
                 return response()->json([
                     'success' => false,
@@ -447,7 +448,7 @@ class JobManagementController extends Controller
             $endDateVal = array_key_exists('announcement_end_date', $validated)
                 ? $validated['announcement_end_date']
                 : $job->announcement_end_date;
-            $endDate = $endDateVal ? \Carbon\Carbon::parse($endDateVal)->endOfDay() : null;
+            $endDate = $endDateVal ? Carbon::parse($endDateVal)->endOfDay() : null;
             if ($endDate && $endDate->isPast()) {
                 return response()->json([
                     'success' => false,
@@ -513,7 +514,7 @@ class JobManagementController extends Controller
                 ], 422);
             }
 
-            $endDate = $job->announcement_end_date ? \Carbon\Carbon::parse($job->announcement_end_date)->endOfDay() : null;
+            $endDate = $job->announcement_end_date ? Carbon::parse($job->announcement_end_date)->endOfDay() : null;
             if ($endDate && $endDate->isPast()) {
                 return response()->json([
                     'success' => false,
@@ -525,7 +526,7 @@ class JobManagementController extends Controller
             }
 
             // If the job had a future start date (was scheduled) and is now manually published, make it live today
-            $startDate = $job->announcement_start_date ? \Carbon\Carbon::parse($job->announcement_start_date)->startOfDay() : null;
+            $startDate = $job->announcement_start_date ? Carbon::parse($job->announcement_start_date)->startOfDay() : null;
             if ($startDate && $startDate->isFuture() && ! array_key_exists('announcement_start_date', $validated)) {
                 $job->announcement_start_date = now()->toDateString();
             }
@@ -590,6 +591,18 @@ class JobManagementController extends Controller
     public function destroy(int|string $id): JsonResponse
     {
         $job = IndustryJobPost::findOrFail($id);
+
+        // Same rule as the member delete: a hard delete would cascade-drop applications
+        // and orphan their resume files, so archive jobs that have applications.
+        if ($job->applications()->exists()) {
+            $job->update(['status' => IndustryJobPostStatus::ARCHIVE]);
+
+            return response()->json([
+                'success' => true,
+                'message' => 'Job post has applications and has been archived to preserve candidate application records.',
+            ]);
+        }
+
         $job->delete();
 
         return response()->json([
@@ -645,7 +658,7 @@ class JobManagementController extends Controller
             $cleanSanitized = addcslashes($cleanSearch, '%_');
             $numericIdOnly = trim((string) preg_replace('/^#?APP-?/i', '', $search));
 
-            $query->where(function (Builder $q) use ($search, $sanitized, $cleanSearch, $cleanSanitized, $numericIdOnly): void {
+            $query->where(function (Builder $q) use ($sanitized, $cleanSearch, $cleanSanitized, $numericIdOnly): void {
                 $q->where('full_name', 'LIKE', "%{$sanitized}%")
                     ->orWhere('email', 'LIKE', "%{$sanitized}%")
                     ->orWhere('current_position', 'LIKE', "%{$sanitized}%")
@@ -670,6 +683,7 @@ class JobManagementController extends Controller
         $items = collect($applicants->items())->map(function ($app) {
             $arr = $app->toArray();
             $arr['resume_url'] = $app->resume_url;
+
             return $arr;
         });
 
@@ -717,9 +731,9 @@ class JobManagementController extends Controller
         $application->save();
 
         // Notify applicant if user exists
-        if ($application->applicant instanceof User) {
+        if ($application->applicant instanceof User && $application->job instanceof IndustryJobPost) {
             $application->applicant->notify(
-                new JobApplicationStatusUpdatedNotification($application, $newStatus, $admin)
+                new JobApplicationStatusUpdatedNotification($application, $application->job, $newStatus, $admin)
             );
         }
 
@@ -807,4 +821,3 @@ class JobManagementController extends Controller
         return null;
     }
 }
-

@@ -6,10 +6,12 @@ use App\Enums\AdCampaignStatus;
 use App\Enums\PlanType;
 use App\Models\AdCampaign;
 use App\Models\Comment;
+use App\Models\Education;
 use App\Models\Industry;
 use App\Models\IndustryCategory;
 use App\Models\IndustryProduct;
 use App\Models\IndustrySections;
+use App\Models\Institution;
 use App\Models\LoginActivity;
 use App\Models\Plan;
 use App\Models\Post;
@@ -141,10 +143,25 @@ class Phase3RuntimeTest extends TestCase
         $author = User::factory()->create();
         $author->delete(); // Soft-delete author
 
-        $replier = User::factory()->create();
+        $replier = User::factory()->create(['profile_image' => 'profile_photos/test.jpg']);
         $role = Role::firstOrCreate(['name' => 'user', 'guard_name' => 'api']);
         $replier->assignRole($role);
-        $replier->profile()->create(['first_name' => 'Bob', 'last_name' => 'Replier']);
+        // Commenting needs a completed setup checklist (setup_completed middleware, 4ffbd53).
+        $replier->profile()->create([
+            'interests' => ['Neuroscience'],
+            'about' => 'Bio',
+            'setup_education_completed' => true,
+            'setup_alerts_completed' => true,
+        ]);
+        Education::create([
+            'user_id' => $replier->id,
+            'institution_id' => Institution::create(['name' => 'Test University', 'type' => 'University', 'country' => 'US', 'is_verified' => true])->id,
+            'degree' => "Bachelor's Degree",
+            'field_study' => 'Neuroscience',
+            'start_month' => 'January',
+            'start_year' => '2020',
+            'is_current' => true,
+        ]);
 
         LoginActivity::create([
             'user_id' => $replier->id,
@@ -203,11 +220,11 @@ class Phase3RuntimeTest extends TestCase
             'setup_education_completed' => true,
             'setup_alerts_completed' => true,
         ]);
-        $institution = \App\Models\Institution::firstOrCreate(
+        $institution = Institution::firstOrCreate(
             ['name' => 'Test University'],
             ['type' => 'University', 'country' => 'Bangladesh', 'is_verified' => true],
         );
-        \App\Models\Education::create([
+        Education::create([
             'user_id' => $user->id,
             'institution_id' => $institution->id,
             'degree' => 'BSc',

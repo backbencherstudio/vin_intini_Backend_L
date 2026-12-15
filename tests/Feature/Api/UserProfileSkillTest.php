@@ -3,6 +3,7 @@
 namespace Tests\Feature\Api;
 
 use App\Models\Company;
+use App\Models\Connection;
 use App\Models\Education;
 use App\Models\Experience;
 use App\Models\Institution;
@@ -50,7 +51,8 @@ class UserProfileSkillTest extends TestCase
             'user_id' => $user->id,
             'country' => 'Bangladesh',
             'skills_id' => [$skillLaravel->id, $skillPhp->id],
-            'current_position_id' => $currentPosition->id,
+            // current_position_id points at companies since migration 2026_05_02_110554.
+            'current_position_id' => $company->id,
         ]);
 
         $response = $this->actingAs($user, 'api')->getJson('/api/profile');
@@ -62,9 +64,9 @@ class UserProfileSkillTest extends TestCase
             ->assertJsonPath('data.last_name', 'Ahmed')
             ->assertJsonPath('data.title', 'Designer')
             ->assertJsonPath('data.country', 'Bangladesh')
-            ->assertJsonPath('data.current_position_id', $currentPosition->id)
-            ->assertJsonPath('data.current_position.title', 'Senior Designer')
-            ->assertJsonPath('data.current_position.company_name', 'Softvence Delta')
+            ->assertJsonPath('data.current_position_id', $company->id)
+            ->assertJsonPath('data.current_position.id', $company->id)
+            ->assertJsonPath('data.current_position.name', 'Softvence Delta')
             ->assertJsonCount(2, 'data.skills')
             ->assertJsonPath('data.skills.0.name', 'Laravel')
             ->assertJsonPath('data.skills.1.name', 'PHP');
@@ -96,22 +98,25 @@ class UserProfileSkillTest extends TestCase
             'country' => 'Bangladesh',
         ]);
 
+        // The update takes a company id the member has an experience at.
+        $this->assertSame($company->id, $experience->company_id);
+
         $response = $this->actingAs($user, 'api')->putJson('/api/profile/update', [
-            'current_position_id' => $experience->id,
+            'current_position_id' => $company->id,
         ]);
 
         $response
             ->assertOk()
             ->assertJsonPath('status', 'success')
-            ->assertJsonPath('data.profile.current_position_id', $experience->id);
+            ->assertJsonPath('data.profile.current_position_id', $company->id);
 
         $showResponse = $this->actingAs($user, 'api')->getJson('/api/profile');
 
         $showResponse
             ->assertOk()
-            ->assertJsonPath('data.current_position_id', $experience->id)
-            ->assertJsonPath('data.current_position.title', 'Lead Engineer')
-            ->assertJsonPath('data.current_position.company_name', 'Acme Corp');
+            ->assertJsonPath('data.current_position_id', $company->id)
+            ->assertJsonPath('data.current_position.id', $company->id)
+            ->assertJsonPath('data.current_position.name', 'Acme Corp');
     }
 
     public function test_user_can_update_current_institute_in_profile(): void
@@ -232,9 +237,13 @@ class UserProfileSkillTest extends TestCase
 
     public function test_setup_profile_stores_skill_ids_from_skills_table(): void
     {
+        app(PermissionRegistrar::class)->forgetCachedPermissions();
+
         $user = User::factory()->create([
             'is_verified' => true,
         ]);
+        // Every member route sits behind role:user (routes/api.php).
+        $user->assignRole(Role::firstOrCreate(['name' => 'user', 'guard_name' => 'api']));
 
         $existingSkill = Skill::create(['name' => 'Laravel']);
 
@@ -246,11 +255,17 @@ class UserProfileSkillTest extends TestCase
             'profession' => 'UI, UX',
             'interests' => 'Design, Research',
             'study_category' => 'Computer Science',
-            'study_subcategory' => 'Software',
+            'field_study' => 'Software',
             'postal_code' => '1207',
             'highest_degree' => 'BSc',
             'institution' => 'ABC University',
             'graduation_year' => '2024',
+            // Onboarding education needs its dates (60ab3a5).
+            'start_month' => 'September',
+            'start_year' => 2020,
+            'is_current' => false,
+            'end_month' => 'June',
+            'end_year' => 2024,
             'about' => 'Profile setup test',
             'skills' => ['Laravel', 'Figma'],
         ]);
@@ -270,7 +285,6 @@ class UserProfileSkillTest extends TestCase
 
         $profile->update([
             'highest_degree' => 'MBA',
-            'study_subcategory' => 'Business',
             'institution' => 'Different Institute',
             'graduation_year' => '2030',
         ]);
@@ -291,10 +305,7 @@ class UserProfileSkillTest extends TestCase
         $meResponse
             ->assertOk()
             ->assertJsonPath('success', true)
-            ->assertJsonPath('user.profile.highest_degree', 'BSc')
-            ->assertJsonPath('user.profile.study_subcategory', 'Software')
-            ->assertJsonPath('user.profile.institution', 'ABC University')
-            ->assertJsonPath('user.profile.graduation_year', '2024')
+            // /me no longer exposes the onboarding degree fields; education lives in `educations` (checked above).
             ->assertJsonPath('user.profile.skills.0', 'Figma')
             ->assertJsonPath('user.profile.skills.1', 'Laravel');
     }
@@ -318,9 +329,11 @@ class UserProfileSkillTest extends TestCase
             'country' => 'Bangladesh',
         ]);
 
-        Skill::create(['name' => 'JavaScript']);
-        Skill::create(['name' => 'Laravel']);
-        Skill::create(['name' => 'PHP']);
+        // Suggestions list only admin-verified skills (f119865).
+        Skill::create(['name' => 'JavaScript', 'is_verified' => true]);
+        Skill::create(['name' => 'Laravel', 'is_verified' => true]);
+        Skill::create(['name' => 'PHP', 'is_verified' => true]);
+        Skill::create(['name' => 'Unreviewed Skill', 'is_verified' => false]);
 
         $defaultResponse = $this->actingAs($user, 'api')->getJson('/api/skill-suggestions');
 
@@ -489,15 +502,15 @@ class UserProfileSkillTest extends TestCase
         $mutual->assignRole($role);
         UserProfile::create(['user_id' => $mutual->id, 'country' => 'Bangladesh']);
 
-        \App\Models\Connection::create([
+        Connection::create([
             'sender_id' => $viewer->id,
             'receiver_id' => $mutual->id,
-            'status' => \App\Models\Connection::STATUS_ACCEPTED,
+            'status' => Connection::STATUS_ACCEPTED,
         ]);
-        \App\Models\Connection::create([
+        Connection::create([
             'sender_id' => $user->id,
             'receiver_id' => $mutual->id,
-            'status' => \App\Models\Connection::STATUS_ACCEPTED,
+            'status' => Connection::STATUS_ACCEPTED,
         ]);
 
         $publicProfile = $this->actingAs($viewer, 'api')->getJson("/api/profile/{$user->fresh()->username}");

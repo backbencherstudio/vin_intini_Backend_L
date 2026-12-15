@@ -106,7 +106,7 @@ Route::middleware('profile_completed')->group(function (): void {
     Route::get('/connections/sent-requests', [ConnectionController::class, 'sentPendingRequests']);
     Route::get('/connections/requests', [ConnectionController::class, 'requests']);
     Route::delete('/connections/{identifier}/remove', [ConnectionController::class, 'removeConnection']);
-    Route::post('/connections/request', [ConnectionController::class, 'sendRequest'])->middleware('setup_completed');
+    Route::post('/connections/request', [ConnectionController::class, 'sendRequest'])->middleware(['setup_completed', 'throttle:30,1']);
     Route::post('/connections/requests/{connectionRequest}/accept', [ConnectionController::class, 'accept'])->middleware('setup_completed');
     Route::post('/connections/requests/{connectionRequest}/ignore', [ConnectionController::class, 'ignore']);
 

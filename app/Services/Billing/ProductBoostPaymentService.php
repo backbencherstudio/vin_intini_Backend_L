@@ -13,6 +13,8 @@ use App\Models\User;
 use App\Notifications\CampaignActivatedNotification;
 use App\Services\Advertising\BoostSettingService;
 use App\Services\Advertising\ProductBoostProjection;
+use Illuminate\Database\UniqueConstraintViolationException;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
@@ -128,12 +130,8 @@ class ProductBoostPaymentService
         }
 
         $result = DB::transaction(function () use ($user, $product, $package, $durationDays, $amount, $networkType, $placements, $paymentIntent): array {
-            $baseDate = ($product->is_boosted && $product->boost_expires_at?->isFuture())
-                ? $product->boost_expires_at
-                : now();
-
-            $startsAt = now();
-            $endsAt = $baseDate->copy()->addDays($durationDays);
+            $startsAt = $this->nextBoostStart($product);
+            $endsAt = $startsAt->copy()->addDays($durationDays);
 
             $campaign = AdCampaign::create([
                 'boostable_type' => get_class($product),
@@ -291,12 +289,8 @@ class ProductBoostPaymentService
                 ];
             }
 
-            $baseDate = ($product->is_boosted && $product->boost_expires_at?->isFuture())
-                ? $product->boost_expires_at
-                : now();
-
-            $startsAt = now();
-            $endsAt = $baseDate->copy()->addDays($lockedCampaign->duration_days);
+            $startsAt = $this->nextBoostStart($product);
+            $endsAt = $startsAt->copy()->addDays($lockedCampaign->duration_days);
 
             $lockedCampaign->update([
                 'status' => AdCampaignStatus::ACTIVE,
@@ -314,19 +308,16 @@ class ProductBoostPaymentService
             $cardBrand = data_get($paymentIntent, 'payment_method.card.brand');
             $cardLast4 = data_get($paymentIntent, 'payment_method.card.last4');
 
-            Transaction::updateOrCreate(
-                ['provider_transaction_id' => $intentId],
-                [
-                    'user_id' => $lockedCampaign->user_id,
-                    'ad_campaign_id' => $lockedCampaign->id,
-                    'amount' => $lockedCampaign->amount_paid,
-                    'currency' => 'usd',
-                    'card_brand' => $cardBrand,
-                    'card_last4' => $cardLast4,
-                    'status' => 'succeeded',
-                    'paid_at' => now(),
-                ]
-            );
+            Transaction::recordForProvider((string) $intentId, [
+                'user_id' => $lockedCampaign->user_id,
+                'ad_campaign_id' => $lockedCampaign->id,
+                'amount' => $lockedCampaign->amount_paid,
+                'currency' => 'usd',
+                'card_brand' => $cardBrand,
+                'card_last4' => $cardLast4,
+                'status' => 'succeeded',
+                'paid_at' => now(),
+            ]);
 
             if ($lockedCampaign->user?->email) {
                 $lockedCampaign->user->notify(new CampaignActivatedNotification($lockedCampaign->withoutRelations()));
@@ -425,20 +416,7 @@ class ProductBoostPaymentService
         // Prevent duplicate crediting of the same store transaction
         $existing = AdCampaign::where('revenuecat_transaction_id', $transactionId)->first();
         if ($existing) {
-            if ((int) $existing->user_id !== (int) $user->id
-                || (int) $existing->boostable_id !== (int) $product->id
-                || $existing->boostable_type !== $product::class) {
-                throw ValidationException::withMessages([
-                    'revenuecat_transaction_id' => ['This transaction ID is already associated with another account or target.'],
-                ]);
-            }
-
-            return [
-                'success' => true,
-                'message' => 'This purchase has already been activated.',
-                'campaign' => $existing,
-                'product' => $this->reloadProduct($product),
-            ];
+            return $this->alreadyActivatedBoost($existing, $user, $product);
         }
 
         // Server-side verify transaction with RevenueCat: either store's product of this package is accepted.
@@ -453,62 +431,124 @@ class ProductBoostPaymentService
             ]);
         }
 
+        // One purchase has a store id and a RevenueCat id, and the app may send either: the boost is
+        // kept under the store id (the one refunds arrive with), and neither id activates it twice.
+        $purchaseIds = array_values(array_unique([...($verification['purchase_ids'] ?? []), $transactionId]));
+        $purchaseId = $purchaseIds[0];
+
+        $existing = AdCampaign::whereIn('revenuecat_transaction_id', $purchaseIds)->first();
+        if ($existing) {
+            return $this->alreadyActivatedBoost($existing, $user, $product);
+        }
+
         $networkType = $product->network_type;
         $placements = $package->resolvedPlacements();
         $durationDays = $package->duration_days;
         $amount = (float) $package->price;
 
-        $result = DB::transaction(function () use ($user, $product, $package, $transactionId, $durationDays, $amount, $networkType, $placements): array {
-            $baseDate = ($product->is_boosted && $product->boost_expires_at?->isFuture())
-                ? $product->boost_expires_at
-                : now();
+        try {
+            $result = DB::transaction(function () use ($user, $product, $package, $purchaseId, $durationDays, $amount, $networkType, $placements): array {
+                $startsAt = $this->nextBoostStart($product);
 
-            $campaign = AdCampaign::create([
-                'boostable_type' => $product::class,
-                'boostable_id' => $product->id,
-                'user_id' => $user->id,
-                'industry_id' => $product->industry_id ?? $user->industry?->id,
-                'boost_package_id' => $package->id,
-                'ad_type' => $product instanceof Publication ? 'publication' : 'product',
-                'network_type' => $networkType,
-                'placements' => $placements,
-                'amount_paid' => $amount,
-                'currency' => 'USD',
-                'duration_days' => $durationDays,
-                'starts_at' => now(),
-                'ends_at' => $baseDate->copy()->addDays($durationDays),
-                'status' => AdCampaignStatus::ACTIVE,
-                'revenuecat_transaction_id' => $transactionId,
-                'payment_platform' => 'revenuecat',
-            ]);
+                $campaign = AdCampaign::create([
+                    'boostable_type' => $product::class,
+                    'boostable_id' => $product->id,
+                    'user_id' => $user->id,
+                    'industry_id' => $product->industry_id ?? $user->industry?->id,
+                    'boost_package_id' => $package->id,
+                    'ad_type' => $product instanceof Publication ? 'publication' : 'product',
+                    'network_type' => $networkType,
+                    'placements' => $placements,
+                    'amount_paid' => $amount,
+                    'currency' => 'USD',
+                    'duration_days' => $durationDays,
+                    'starts_at' => $startsAt,
+                    'ends_at' => $startsAt->copy()->addDays($durationDays),
+                    'status' => AdCampaignStatus::ACTIVE,
+                    'revenuecat_transaction_id' => $purchaseId,
+                    'payment_platform' => 'revenuecat',
+                ]);
 
-            if ($product instanceof Publication) {
-                ProductBoostProjection::projectForPublication($product);
-            } else {
-                ProductBoostProjection::projectFor($product);
+                if ($product instanceof Publication) {
+                    ProductBoostProjection::projectForPublication($product);
+                } else {
+                    ProductBoostProjection::projectFor($product);
+                }
+
+                Transaction::create([
+                    'provider_transaction_id' => $purchaseId,
+                    'user_id' => $user->id,
+                    'ad_campaign_id' => $campaign->id,
+                    'amount' => $amount,
+                    'currency' => 'usd',
+                    'status' => 'succeeded',
+                    'paid_at' => now(),
+                ]);
+
+                return [
+                    'success' => true,
+                    'message' => 'Boost campaign activated successfully via mobile store purchase.',
+                    'campaign' => $campaign->withoutRelations(),
+                    'product' => $this->reloadProduct($product),
+                ];
+            });
+        } catch (UniqueConstraintViolationException $exception) {
+            // The same purchase was activated a moment ago under its other id (the unique index caught it).
+            $existing = AdCampaign::where('revenuecat_transaction_id', $purchaseId)->first();
+
+            if (! $existing instanceof AdCampaign) {
+                throw $exception;
             }
 
-            Transaction::create([
-                'provider_transaction_id' => $transactionId,
-                'user_id' => $user->id,
-                'ad_campaign_id' => $campaign->id,
-                'amount' => $amount,
-                'currency' => 'usd',
-                'status' => 'succeeded',
-                'paid_at' => now(),
-            ]);
-
-            return [
-                'success' => true,
-                'message' => 'Boost campaign activated successfully via mobile store purchase.',
-                'campaign' => $campaign->withoutRelations(),
-                'product' => $this->reloadProduct($product),
-            ];
-        });
+            return $this->alreadyActivatedBoost($existing, $user, $product);
+        }
 
         $user->notify(new CampaignActivatedNotification($result['campaign']));
 
         return $result;
+    }
+
+    /**
+     * The answer for a store purchase that already activated a boost: the same boost again, or a
+     * refusal when it was used for another account or another product.
+     *
+     * @return array{success: bool, message: string, campaign: AdCampaign, product: IndustryProduct|Publication}
+     *
+     * @throws ValidationException
+     */
+    private function alreadyActivatedBoost(AdCampaign $existing, User $user, IndustryProduct|Publication $product): array
+    {
+        if ((int) $existing->user_id !== (int) $user->id
+            || (int) $existing->boostable_id !== (int) $product->id
+            || $existing->boostable_type !== $product::class) {
+            throw ValidationException::withMessages([
+                'revenuecat_transaction_id' => ['This transaction ID is already associated with another account or target.'],
+            ]);
+        }
+
+        return [
+            'success' => true,
+            'message' => 'This purchase has already been activated.',
+            'campaign' => $existing,
+            'product' => $this->reloadProduct($product),
+        ];
+    }
+
+    /**
+     * When a new boost starts. One bought while another boost of the same item still runs is
+     * queued behind it, so the two never cover the same days: pausing or refunding the earlier
+     * boost then cannot leave its days covered by the later one.
+     */
+    private function nextBoostStart(IndustryProduct|Publication $product): Carbon
+    {
+        $lastEnd = AdCampaign::query()
+            ->where('boostable_type', $product::class)
+            ->where('boostable_id', $product->id)
+            ->where('status', AdCampaignStatus::ACTIVE)
+            ->where('ends_at', '>', now())
+            ->max('ends_at');
+
+        return $lastEnd ? Carbon::parse($lastEnd) : now();
     }
 
     /**

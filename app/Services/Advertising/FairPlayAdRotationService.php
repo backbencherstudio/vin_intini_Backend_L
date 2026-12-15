@@ -45,6 +45,8 @@ class FairPlayAdRotationService
             ->where('status', AdCampaignStatus::ACTIVE)
             ->whereNotNull('ends_at')
             ->where('ends_at', '>', now())
+            // A boost bought while another of the same item runs is queued: it shows from its start.
+            ->where(fn ($q) => $q->whereNull('starts_at')->orWhere('starts_at', '<=', now()))
             ->with(['boostable', 'boostPackage', 'industry:id,created_by,name,slug,logo,tagline',
                 // With closed accounts too, so that they can be recognised and left out.
                 'industry.creator' => fn ($query) => $query->withTrashed(),

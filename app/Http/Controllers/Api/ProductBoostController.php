@@ -609,6 +609,14 @@ class ProductBoostController extends Controller
             return $authError;
         }
 
+        $isAdmin = method_exists($user, 'hasRole') && ($user->hasRole('admin') || $user->hasRole('super-admin'));
+        if ($campaign->paused_by_admin_at !== null && ! $isAdmin) {
+            return response()->json([
+                'success' => false,
+                'message' => 'This campaign was paused by an administrator and can only be resumed by the MindUnite team. Please contact support.',
+            ], 403);
+        }
+
         if (! $campaign->resume()) {
             return response()->json([
                 'success' => false,

@@ -58,6 +58,22 @@ class CleanExpiredBoosts extends Command
             }
         }
 
+        // 1b. A queued boost (bought while another boost of the same item ran) that has started
+        // since the last run, after a gap (the earlier boost was paused): show it in the feeds.
+        AdCampaign::where('status', AdCampaignStatus::ACTIVE)
+            ->whereNotNull('starts_at')
+            ->whereBetween('starts_at', [$now->copy()->subHours(3), $now])
+            ->where('ends_at', '>', $now)
+            ->with(['boostable'])
+            ->get()
+            ->each(function (AdCampaign $campaign): void {
+                if ($campaign->boostable instanceof IndustryProduct) {
+                    ProductBoostProjection::projectFor($campaign->boostable);
+                } elseif ($campaign->boostable instanceof Publication) {
+                    ProductBoostProjection::projectForPublication($campaign->boostable);
+                }
+            });
+
         // 2. Clear expired free new release perks on products
         $expiredNewReleasesCount = IndustryProduct::where('is_new_release', true)
             ->whereNotNull('new_release_expires_at')

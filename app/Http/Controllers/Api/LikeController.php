@@ -18,6 +18,7 @@ use App\Notifications\ReplyLikedNotification;
 use App\Services\Social\VerifiedBadges;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 
 class LikeController extends Controller
@@ -73,7 +74,7 @@ class LikeController extends Controller
             }
         }
 
-        if ($post->isCompanyPost() && ! $post->isVisibleTo($user)) {
+        if (! $post->canBeSeenBy($user)) {
             return response()->json([
                 'success' => false,
                 'message' => 'You are not allowed to interact with this post',
@@ -107,7 +108,9 @@ class LikeController extends Controller
 
             DB::commit();
 
-            if ($post->user_id !== $user->id && $post->user && ! $post->user->trashed()) {
+            // One alert per liker and post: unlike-then-like must not ring the author's bell again.
+            $alertKey = "post-like-alert:{$post->id}:{$user->id}";
+            if ($post->user_id !== $user->id && $post->user && ! $post->user->trashed() && Cache::add($alertKey, true, now()->addMonth())) {
                 $post->user->notify(new PostLikedNotification($user, $post));
             }
 
@@ -132,7 +135,7 @@ class LikeController extends Controller
 
         $post = Post::with('industryLink')->findOrFail($postId);
 
-        if ($post->isCompanyPost() && ! $post->isVisibleTo(auth('api')->user())) {
+        if (! $post->canBeSeenBy(auth('api')->user())) {
             return response()->json([
                 'success' => false,
                 'message' => 'You are not allowed to view likes on this post',
@@ -436,7 +439,7 @@ class LikeController extends Controller
 
         $post = Post::with('industryLink')->find($postId);
 
-        if ($post && $post->isCompanyPost() && ! $post->isVisibleTo($user)) {
+        if ($post && ! $post->canBeSeenBy($user)) {
             return response()->json([
                 'success' => false,
                 'message' => 'You are not allowed to interact with this post',

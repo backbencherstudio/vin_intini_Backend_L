@@ -221,12 +221,29 @@ class IndustryController extends Controller
             ->exists();
 
         $viewerId = auth('api')->id() ?? auth()->id();
-        IndustryProfileView::create([
-            'industry_id' => $industry->id,
-            'user_id' => $viewerId,
-            'ip_address' => request()->ip(),
-        ]);
-        $industry->increment('views_count');
+
+        // One visit per viewer (user, or IP for guests) per day, never the owner,
+        // so analytics rows and views_count stay meaningful.
+        if ($viewerId === null || (int) $viewerId !== (int) $industry->created_by) {
+            $ip = request()->ip();
+            $alreadyViewedToday = IndustryProfileView::where('industry_id', $industry->id)
+                ->when(
+                    $viewerId !== null,
+                    fn ($query) => $query->where('user_id', $viewerId),
+                    fn ($query) => $query->whereNull('user_id')->where('ip_address', $ip)
+                )
+                ->where('created_at', '>=', today())
+                ->exists();
+
+            if (! $alreadyViewedToday) {
+                IndustryProfileView::create([
+                    'industry_id' => $industry->id,
+                    'user_id' => $viewerId,
+                    'ip_address' => $ip,
+                ]);
+                $industry->increment('views_count');
+            }
+        }
 
         $existingConversation = null;
         if ($viewerId && $viewerId !== (int) $industry->created_by) {

@@ -37,6 +37,16 @@ class ChallengeService
     }
 
     /**
+     * Push a valid challenge's expiry out, e.g. while the user waits for an emailed recovery code.
+     */
+    public function extendChallenge(string $token, User $user, string $purpose = '2fa', int $ttlMinutes = 15): void
+    {
+        if ($this->verifyChallenge($token, $user, $purpose)) {
+            Cache::put("challenge:{$purpose}:{$token}", $user->id, now()->addMinutes($ttlMinutes));
+        }
+    }
+
+    /**
      * Consume (invalidate) a purpose-bound challenge token.
      */
     public function consumeChallenge(string $token, string $purpose = '2fa'): void

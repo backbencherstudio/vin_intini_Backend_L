@@ -96,4 +96,26 @@ class RegisterTest extends TestCase
         $this->assertNotNull($otpRecord);
         $this->assertTrue($otpRecord->expires_at->greaterThan(now()));
     }
+
+    public function test_register_with_an_email_pending_deletion_returns_conflict(): void
+    {
+        Notification::fake();
+
+        $user = User::factory()->create([
+            'email' => 'leaving@example.com',
+            'is_verified' => true,
+        ]);
+        $user->delete();
+
+        $this->postJson('/api/register', [
+            'email' => 'leaving@example.com',
+            'password' => 'secret123',
+            'terms' => true,
+        ])->assertStatus(409)
+            ->assertJsonPath('status', 'pending_deletion');
+
+        $this->assertSoftDeleted('users', ['id' => $user->id]);
+        $this->assertSame(1, User::withTrashed()->where('email', 'leaving@example.com')->count());
+        Notification::assertNothingSent();
+    }
 }

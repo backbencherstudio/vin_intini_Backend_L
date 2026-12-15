@@ -16,6 +16,7 @@ use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Pagination\Cursor;
 use Illuminate\Support\Collection;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 
@@ -604,8 +605,12 @@ class ConnectionController extends Controller
             // Notify the target user about the new connection request
             $targetUser->notify(new ConnectionRequestReceivedNotification($result['connection'], $currentUser));
 
-            // Optionally, send an email notification for the connection request
-            $targetUser->notify(new ConnectionRequestEmailNotification($currentUser, $targetUser, $result['connection']));
+            // One email per sender and receiver a week: a request, withdraw, request loop must not
+            // flood someone's inbox (the in-app notification above still arrives).
+            $emailKey = "connection-request-email:{$currentUser->id}:{$targetUser->id}";
+            if (Cache::add($emailKey, true, now()->addWeek())) {
+                $targetUser->notify(new ConnectionRequestEmailNotification($currentUser, $targetUser, $result['connection']));
+            }
         }
 
         return response()->json([
@@ -709,29 +714,13 @@ class ConnectionController extends Controller
             ], 422);
         }
 
-        // 1. Check if $identifier is a numeric Connection record ID involving currentUser
+        // Always the other member (username or user id). A numeric value used to be tried as a
+        // connection row id first, so removing user #42 could delete an unrelated connection
+        // whose row id happened to be 42.
         $rawIdentifier = trim((string) $identifier);
-        $connection = ctype_digit($rawIdentifier)
-            ? Connection::query()
-                ->where('id', (int) $rawIdentifier)
-                ->where(function ($query) use ($currentUser): void {
-                    $query->where('sender_id', $currentUser->id)
-                        ->orWhere('receiver_id', $currentUser->id);
-                })
-                ->first()
-            : null;
-
-        if ($connection) {
-            $targetUserId = $connection->sender_id === $currentUser->id
-                ? $connection->receiver_id
-                : $connection->sender_id;
-            $user = User::withTrashed()->find($targetUserId);
-        } else {
-            // 2. Otherwise look up User safely by username or numeric ID
-            $user = User::withTrashed()
-                ->byIdentifier($rawIdentifier)
-                ->first();
-        }
+        $user = User::withTrashed()
+            ->byIdentifier($rawIdentifier)
+            ->first();
 
         if (! $user) {
             return response()->json([

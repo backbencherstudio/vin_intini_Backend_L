@@ -218,11 +218,14 @@ class IndustryCompanyPostTest extends TestCase
             UploadedFile::fake()->image('old.jpg'),
         ]);
 
-        $oldPath = PostMedia::sole()->file_path;
+        $oldMedia = PostMedia::sole();
+        $oldPath = $oldMedia->file_path;
 
+        // New media is added; the old file goes only when it is removed explicitly.
         $this->actingAs($owner, 'api')
             ->postJson("/api/industry/post/update/{$postId}", [
                 'media' => [UploadedFile::fake()->image('new.jpg')],
+                'remove_media_ids' => [$oldMedia->id],
             ])
             ->assertOk();
 

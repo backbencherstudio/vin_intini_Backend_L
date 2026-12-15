@@ -1165,8 +1165,9 @@ class SubscriptionController extends Controller
             return;
         }
 
-        Transaction::updateOrCreate(
-            ['provider_transaction_id' => $paymentIntent->id],
+        // The invoice.paid webhook may record this payment at the same moment: see recordForProvider.
+        Transaction::recordForProvider(
+            (string) $paymentIntent->id,
             [
                 'user_id' => $user->id,
                 'plan_id' => $plan->id,

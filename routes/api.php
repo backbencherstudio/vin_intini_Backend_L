@@ -12,7 +12,7 @@ use App\Http\Controllers\Api\StripeWebhookController;
 use Illuminate\Support\Facades\Route;
 
 // Public Static & Information Pages
-Route::post('/contact-submit', [ContactUsController::class, 'store']);
+Route::post('/contact-submit', [ContactUsController::class, 'store'])->middleware('throttle:5,1');
 Route::get('/pages/{slug}', [PagesController::class, 'getPageData']);
 Route::get('/partners', [IndustryApiController::class, 'getAllPartners']);
 

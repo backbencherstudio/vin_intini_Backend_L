@@ -13,6 +13,7 @@ use App\Models\User;
 use App\Models\UserFollow;
 use App\Models\UserProfile;
 use App\Notifications\ConnectionRequestAcceptedNotification;
+use App\Notifications\ConnectionRequestEmailNotification;
 use App\Notifications\ConnectionRequestReceivedNotification;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Event;
@@ -80,7 +81,9 @@ class UserConnectionFlowTest extends TestCase
             }
         );
 
-        Notification::assertCount(1);
+        // The receiver also gets the mail-only connection-request email (6250e1f).
+        Notification::assertSentTo($receiver, ConnectionRequestEmailNotification::class);
+        Notification::assertCount(2);
     }
 
     public function test_connection_request_notification_skips_broadcast_when_pusher_credentials_are_missing(): void
@@ -251,7 +254,7 @@ class UserConnectionFlowTest extends TestCase
             ->assertJsonPath('status', 'success')
             ->assertJsonPath('total_followers', 1)
             ->assertJsonPath('total', 1)
-            ->assertJsonPath('limit', 1)
+            ->assertJsonPath('limit', 10) // page size, not item count (cbf97e7)
             ->assertJsonPath('current_page', 1)
             ->assertJsonPath('total_page', 1)
             ->assertJsonPath('last_page', 1)
@@ -294,7 +297,7 @@ class UserConnectionFlowTest extends TestCase
             ->assertJsonPath('status', 'success')
             ->assertJsonPath('total_following', 2)
             ->assertJsonPath('total', 2)
-            ->assertJsonPath('limit', 2)
+            ->assertJsonPath('limit', 10)
             ->assertJsonPath('current_page', 1)
             ->assertJsonPath('total_page', 1)
             ->assertJsonPath('last_page', 1)
@@ -422,7 +425,7 @@ class UserConnectionFlowTest extends TestCase
             ->assertJsonCount(1, 'data')
             ->assertJsonPath('data.0.user.id', $matchingSender->id)
             ->assertJsonPath('total', 1)
-            ->assertJsonPath('limit', 1)
+            ->assertJsonPath('limit', 10)
             ->assertJsonPath('current_page', 1)
             ->assertJsonPath('total_page', 1)
             ->assertJsonPath('last_page', 1)
@@ -440,7 +443,7 @@ class UserConnectionFlowTest extends TestCase
             ->assertJsonPath('status', 'success')
             ->assertJsonCount(0, 'data')
             ->assertJsonPath('total', 0)
-            ->assertJsonPath('limit', 0)
+            ->assertJsonPath('limit', 10)
             ->assertJsonPath('current_page', 1)
             ->assertJsonPath('total_page', 0)
             ->assertJsonPath('last_page', 0)
@@ -687,19 +690,12 @@ class UserConnectionFlowTest extends TestCase
         $this->assertFalse($suggestions->contains(fn (array $item): bool => (int) $item['user']['id'] === $userWithoutProfile->id));
         $this->assertTrue($suggestions->contains(fn (array $item): bool => (int) $item['user']['id'] === $unverifiedWithProfile->id));
 
-        $pendingSentItem = $suggestions->first(fn (array $item): bool => (int) $item['user']['id'] === $pendingSentUser->id);
-        $this->assertNotNull($pendingSentItem);
-        $this->assertSame('pending_sent', $pendingSentItem['state']);
-        $this->assertSame('Pending', $pendingSentItem['action_label']);
-        $this->assertSame($pendingSentRequest->id, $pendingSentItem['pending_request_id']);
-        $this->assertFalse($pendingSentItem['is_connectable']);
-
-        $pendingReceivedItem = $suggestions->first(fn (array $item): bool => (int) $item['user']['id'] === $pendingReceivedUser->id);
-        $this->assertNotNull($pendingReceivedItem);
-        $this->assertSame('pending_received', $pendingReceivedItem['state']);
-        $this->assertSame('Accept', $pendingReceivedItem['action_label']);
-        $this->assertSame($pendingReceivedRequest->id, $pendingReceivedItem['pending_request_id']);
-        $this->assertFalse($pendingReceivedItem['is_connectable']);
+        // Members with a pending request either way are left out of suggestions (ab25c7f);
+        // they appear under sent requests / received requests instead.
+        $this->assertFalse($suggestions->contains(fn (array $item): bool => (int) $item['user']['id'] === $pendingSentUser->id));
+        $this->assertFalse($suggestions->contains(fn (array $item): bool => (int) $item['user']['id'] === $pendingReceivedUser->id));
+        $this->assertNotNull($pendingSentRequest->id);
+        $this->assertNotNull($pendingReceivedRequest->id);
 
         $newSuggestionItem = $suggestions->first(fn (array $item): bool => (int) $item['user']['id'] === $newSuggestionUser->id);
         $this->assertNotNull($newSuggestionItem);

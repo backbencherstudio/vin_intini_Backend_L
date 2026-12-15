@@ -2,11 +2,13 @@
 
 namespace App\Services\Billing;
 
+use App\Models\AdCampaign;
 use App\Models\Plan;
 use App\Models\Subscription;
 use App\Models\Transaction;
 use App\Models\User;
 use App\Notifications\SubscriptionUpdateNotification as Update;
+use App\Services\Advertising\BoostQueue;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Log;
 use Stripe\Exception\InvalidRequestException;
@@ -74,6 +76,15 @@ class RevenueCatWebhookService
             return;
         }
 
+        // A retried delivery older than what we already applied, or one from before the plan was
+        // refunded or ended, must not open it again: the payment is still recorded.
+        $existing = $this->findSubscriptionByProviderId($event);
+        if ($existing instanceof Subscription && $this->isStaleEvent($existing, $event, reopens: true)) {
+            $this->recordTransaction($event, $existing, 'succeeded');
+
+            return;
+        }
+
         $isTrial = ($event['period_type'] ?? null) === 'TRIAL' || ! empty($event['is_trial_period']);
         $subscription = $this->upsertSubscription($event, $user, $isTrial ? 'trialing' : 'active');
 
@@ -87,6 +98,13 @@ class RevenueCatWebhookService
     {
         $user = $this->resolveUser($event, $payload);
         if (! $user instanceof User) {
+            return;
+        }
+
+        $existing = $this->findSubscriptionByProviderId($event);
+        if ($existing instanceof Subscription && $this->isStaleEvent($existing, $event, reopens: true)) {
+            $this->recordTransaction($event, $existing, 'succeeded');
+
             return;
         }
 
@@ -119,17 +137,17 @@ class RevenueCatWebhookService
         }
 
         $subscription = $this->findSubscription($event);
-        if (! $subscription instanceof Subscription) {
+        if (! $subscription instanceof Subscription || $this->isStaleEvent($subscription, $event)) {
             return;
         }
 
         // CANCELLATION means auto-renew was turned off: the member keeps what they paid for
         // until it expires, and EXPIRATION ends it.
-        $subscription->update([
+        $subscription->update($this->withEventTime($event, [
             'cancel_at_period_end' => true,
             'canceled_at' => now(),
             'ends_at' => $this->fromTimestamp($event['expiration_at_ms'] ?? $event['expiration_at'] ?? $event['cancel_at'] ?? null) ?? $subscription->current_period_end,
-        ]);
+        ]));
 
         $this->notifier->cancellationScheduled($subscription, Update::BY_STORE);
     }
@@ -137,15 +155,15 @@ class RevenueCatWebhookService
     private function handleUncancellation(array $event): void
     {
         $subscription = $this->findSubscription($event);
-        if (! $subscription instanceof Subscription) {
+        if (! $subscription instanceof Subscription || $this->isStaleEvent($subscription, $event, reopens: true)) {
             return;
         }
 
-        $subscription->update([
+        $subscription->update($this->withEventTime($event, [
             'cancel_at_period_end' => false,
             'canceled_at' => null,
             'ends_at' => null,
-        ]);
+        ]));
 
         $this->notifier->resumed($subscription, Update::BY_STORE);
     }
@@ -173,15 +191,15 @@ class RevenueCatWebhookService
     private function handleBillingIssue(array $event): void
     {
         $subscription = $this->findSubscription($event);
-        if (! $subscription instanceof Subscription) {
+        if (! $subscription instanceof Subscription || $this->isStaleEvent($subscription, $event, reopens: true)) {
             return;
         }
 
-        $subscription->update([
+        $subscription->update($this->withEventTime($event, [
             'status' => 'past_due',
             // The app keeps the plan through the store's grace period, so the website does too.
             'store_grace_ends_at' => $this->fromTimestamp($event['grace_period_expiration_at_ms'] ?? null),
-        ]);
+        ]));
 
         $this->notifier->paymentFailed($subscription, (string) ($event['id'] ?? $event['transaction_id'] ?? ''));
     }
@@ -203,8 +221,17 @@ class RevenueCatWebhookService
         ]);
 
         if ($transaction?->ad_campaign_id !== null) {
-            // A boost bought in the app and refunded by the store stops showing.
-            $transaction->adCampaign?->cancelForRefund();
+            // A boost bought in the app and refunded by the store stops showing; boosts queued behind it move up.
+            $campaign = $transaction->adCampaign;
+
+            if ($campaign instanceof AdCampaign) {
+                $startsAt = $campaign->starts_at?->copy();
+                $endsAt = $campaign->ends_at?->copy();
+
+                if ($campaign->cancelForRefund()) {
+                    BoostQueue::closeGapAfterRefund($campaign, $startsAt, $endsAt);
+                }
+            }
 
             return;
         }
@@ -212,23 +239,25 @@ class RevenueCatWebhookService
         $subscription = $this->findSubscription($event);
         $endedNow = false;
 
-        if ($subscription instanceof Subscription && ! in_array($subscription->status, ['canceled', 'expired'], true)) {
+        if ($subscription instanceof Subscription
+            && ! in_array($subscription->status, ['canceled', 'expired'], true)
+            && ! $this->isStaleEvent($subscription, $event)) {
             $accessEndsAt = $this->fromTimestamp($event['expiration_at_ms'] ?? null);
 
             if ($accessEndsAt instanceof Carbon && $accessEndsAt->isFuture()) {
-                $subscription->update([
+                $subscription->update($this->withEventTime($event, [
                     'cancel_at_period_end' => true,
                     'canceled_at' => now(),
                     'ends_at' => $accessEndsAt,
-                ]);
+                ]));
             } else {
                 $wasLive = $subscription->grantsAccess() || in_array($subscription->status, ['past_due', 'paused'], true);
-                $subscription->update([
+                $subscription->update($this->withEventTime($event, [
                     'status' => 'canceled',
                     'cancel_at_period_end' => false,
                     'canceled_at' => now(),
                     'ends_at' => now(),
-                ]);
+                ]));
                 $endedNow = $wasLive;
             }
         }
@@ -256,14 +285,15 @@ class RevenueCatWebhookService
         $subscription = $this->findSubscription($event);
         $expiresAt = $this->fromTimestamp($event['expiration_at_ms'] ?? null);
 
-        if ($subscription instanceof Subscription && $expiresAt instanceof Carbon && $expiresAt->isFuture()) {
-            $subscription->update([
+        if ($subscription instanceof Subscription && $expiresAt instanceof Carbon && $expiresAt->isFuture()
+            && ! $this->isStaleEvent($subscription, $event)) {
+            $subscription->update($this->withEventTime($event, [
                 'status' => 'active',
                 'current_period_end' => $expiresAt,
                 'cancel_at_period_end' => false,
                 'canceled_at' => null,
                 'ends_at' => null,
-            ]);
+            ]));
         }
     }
 
@@ -273,11 +303,11 @@ class RevenueCatWebhookService
         $subscription = $this->findSubscription($event);
         $expiresAt = $this->fromTimestamp($event['expiration_at_ms'] ?? $event['expiration_at'] ?? $event['period_end'] ?? null);
 
-        if (! $subscription instanceof Subscription || ! $expiresAt instanceof Carbon) {
+        if (! $subscription instanceof Subscription || ! $expiresAt instanceof Carbon || $this->isStaleEvent($subscription, $event)) {
             return;
         }
 
-        $changes = ['current_period_end' => $expiresAt];
+        $changes = $this->withEventTime($event, ['current_period_end' => $expiresAt]);
 
         // A member who turned off auto-renew keeps the plan until the new end.
         if ($subscription->cancel_at_period_end) {
@@ -290,7 +320,7 @@ class RevenueCatWebhookService
     private function handleExpiration(array $event): void
     {
         $subscription = $this->findSubscription($event);
-        if (! $subscription instanceof Subscription) {
+        if (! $subscription instanceof Subscription || $this->isStaleEvent($subscription, $event)) {
             return;
         }
 
@@ -299,17 +329,17 @@ class RevenueCatWebhookService
 
         // A Google Play pause has started: the plan comes back with the RENEWAL when it resumes.
         if ($reason === 'SUBSCRIPTION_PAUSED') {
-            $subscription->update(['status' => 'paused', 'ends_at' => $endsAt]);
+            $subscription->update($this->withEventTime($event, ['status' => 'paused', 'ends_at' => $endsAt]));
 
             return;
         }
 
         $wasLive = ! in_array($subscription->status, ['expired', 'canceled'], true);
 
-        $subscription->update([
+        $subscription->update($this->withEventTime($event, [
             'status' => 'expired',
             'ends_at' => $endsAt,
-        ]);
+        ]));
 
         if ($wasLive) {
             $this->notifier->ended($subscription, $reason === 'BILLING_ERROR'
@@ -444,6 +474,7 @@ class RevenueCatWebhookService
                 'cancel_at_period_end' => false,
                 'canceled_at' => null,
                 'ends_at' => null,
+                ...$this->withEventTime($event, []),
             ],
         );
     }
@@ -461,6 +492,12 @@ class RevenueCatWebhookService
         $localCurrency = strtolower((string) ($event['currency'] ?? Transaction::REPORTING_CURRENCY));
         $purchasedAtMs = $event['purchased_at_ms'] ?? $event['event_timestamp_ms'] ?? null;
 
+        // A retried purchase or renewal event must not turn a refunded payment back into a paid one.
+        $existing = Transaction::where('provider_transaction_id', $transactionId)->first();
+        if ($existing instanceof Transaction && Transaction::paymentStage($status) < Transaction::paymentStage($existing->status)) {
+            return $existing;
+        }
+
         return Transaction::updateOrCreate(
             ['provider_transaction_id' => $transactionId],
             [
@@ -477,6 +514,66 @@ class RevenueCatWebhookService
                 'paid_at' => is_numeric($purchasedAtMs) ? Carbon::createFromTimestampMs((int) $purchasedAtMs) : now(),
             ],
         );
+    }
+
+    /**
+     * When RevenueCat created the event. RevenueCat retries failed deliveries and the queue may
+     * run events side by side, so they can be handled out of order.
+     */
+    private function eventTime(array $event): ?Carbon
+    {
+        $milliseconds = $event['event_timestamp_ms'] ?? null;
+
+        return is_numeric($milliseconds) ? Carbon::createFromTimestampMs((int) $milliseconds) : null;
+    }
+
+    /**
+     * An event older than the last one applied to this subscription must not undo what the newer
+     * one did. With $reopens, an event that would make the plan live again is also stale when it
+     * is from before the plan was refunded, canceled or expired.
+     */
+    private function isStaleEvent(Subscription $subscription, array $event, bool $reopens = false): bool
+    {
+        $eventAt = $this->eventTime($event);
+
+        if (! $eventAt instanceof Carbon) {
+            return false;
+        }
+
+        // Whole seconds: the column keeps no milliseconds.
+        if ($subscription->store_event_at !== null && $eventAt->getTimestamp() < $subscription->store_event_at->getTimestamp()) {
+            return true;
+        }
+
+        if (! $reopens || ! in_array($subscription->status, ['canceled', 'expired'], true)) {
+            return false;
+        }
+
+        $endedAt = collect([$subscription->ends_at, $subscription->canceled_at])->filter()->max();
+
+        return $endedAt !== null && $eventAt->lessThanOrEqualTo($endedAt);
+    }
+
+    /**
+     * The changes, plus the time of the event they come from (see isStaleEvent).
+     *
+     * @param  array<string, mixed>  $changes
+     * @return array<string, mixed>
+     */
+    private function withEventTime(array $event, array $changes): array
+    {
+        $eventAt = $this->eventTime($event);
+
+        return $eventAt instanceof Carbon ? [...$changes, 'store_event_at' => $eventAt] : $changes;
+    }
+
+    private function findSubscriptionByProviderId(array $event): ?Subscription
+    {
+        $providerId = $event['original_transaction_id'] ?? $event['transaction_id'] ?? null;
+
+        return $providerId
+            ? Subscription::where('provider_subscription_id', $providerId)->where('platform', 'revenuecat')->first()
+            : null;
     }
 
     private function findSubscription(array $event): ?Subscription

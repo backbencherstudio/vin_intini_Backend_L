@@ -48,6 +48,16 @@ class NotificationController extends Controller
             });
         }
 
+        // Alerts from members who were since suspended or deleted are not shown: their name,
+        // photo and profile link would lead nowhere (the rows come back if they are restored).
+        $hiddenSenderIds = User::hiddenMemberIds();
+        if ($hiddenSenderIds !== []) {
+            $query->where(function ($senderQuery) use ($hiddenSenderIds): void {
+                $senderQuery->whereNull('data->sender_id')
+                    ->orWhereNotIn('data->sender_id', $hiddenSenderIds);
+            });
+        }
+
         // Stats calculation (current filter onujayi exact unread count)
         $statsQuery = clone $query;
         $unreadCount = (clone $statsQuery)->whereNull('read_at')->count();

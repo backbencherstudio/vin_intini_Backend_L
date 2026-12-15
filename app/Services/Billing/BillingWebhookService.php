@@ -2,10 +2,12 @@
 
 namespace App\Services\Billing;
 
+use App\Models\AdCampaign;
 use App\Models\Plan;
 use App\Models\Subscription;
 use App\Models\Transaction;
 use App\Notifications\SubscriptionUpdateNotification as Update;
+use App\Services\Advertising\BoostQueue;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Log;
 use Stripe\Exception\ApiErrorException;
@@ -40,8 +42,10 @@ class BillingWebhookService
         $priceId = $this->normalizeId(data_get($stripeSubscription, 'items.data.0.price.id')) ?? $plan->stripe_price_id;
         $productId = $this->normalizeId(data_get($stripeSubscription, 'items.data.0.price.product')) ?? $plan->stripe_product_id;
 
+        // latest_invoice is only an id now (it is not expanded): data_get then finds nothing.
+        $invoicePaymentIntent = data_get($stripeSubscription, 'latest_invoice.payment_intent');
         $paymentIntent = $session->payment_intent
-            ?? $stripeSubscription?->latest_invoice?->payment_intent
+            ?? (is_object($invoicePaymentIntent) ? $invoicePaymentIntent : null)
             ?? $this->stripe->findPaymentIntentBySession($session->id, (string) $session->customer);
 
         [$periodStart, $periodEnd] = $this->stripe->periodDatesFromSubscription($stripeSubscription);
@@ -239,7 +243,25 @@ class BillingWebhookService
 
         // A boost paid back in full stops showing; a partial refund keeps it running.
         if ($transaction->ad_campaign_id !== null && $refundStatus === 'refunded') {
-            $transaction->adCampaign?->cancelForRefund();
+            $this->cancelBoostForRefund($transaction->adCampaign);
+        }
+    }
+
+    /**
+     * The boost stops showing now, and any boost of the same item queued behind it moves up into
+     * the days it gave back.
+     */
+    private function cancelBoostForRefund(?AdCampaign $campaign): void
+    {
+        if (! $campaign instanceof AdCampaign) {
+            return;
+        }
+
+        $startsAt = $campaign->starts_at?->copy();
+        $endsAt = $campaign->ends_at?->copy();
+
+        if ($campaign->cancelForRefund()) {
+            BoostQueue::closeGapAfterRefund($campaign, $startsAt, $endsAt);
         }
     }
 
@@ -563,31 +585,10 @@ class BillingWebhookService
             return;
         }
 
-        $existing = Transaction::where('provider_transaction_id', $providerTransactionId)->first();
-
         // Stripe does not deliver events in order and retries failed deliveries, so a late
-        // "payment failed" can arrive after the payment went through, or "paid" after a refund.
-        if ($existing && $this->transactionStage($data['status'] ?? null) < $this->transactionStage($existing->status)) {
-            return;
-        }
-
-        Transaction::updateOrCreate(
-            ['provider_transaction_id' => $providerTransactionId],
-            $data,
-        );
-    }
-
-    /**
-     * How far a payment has progressed: a status may only move to the same or a later stage.
-     */
-    private function transactionStage(?string $status): int
-    {
-        return match ($status) {
-            'succeeded' => 1,
-            'partially_refunded' => 2,
-            'refunded' => 3,
-            default => 0,
-        };
+        // "payment failed" can arrive after the payment went through, or "paid" after a refund:
+        // the status only moves forward (see Transaction::recordForProvider).
+        Transaction::recordForProvider((string) $providerTransactionId, $data);
     }
 
     private function priceIdFromSession(StripeObject $session): ?string

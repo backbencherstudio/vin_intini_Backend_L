@@ -815,6 +815,15 @@ class GroupController extends Controller
             ], 403);
         }
 
+        // A ban is kept: leaving would delete it and let the member join again.
+        $isBanned = $group->users()->where('users.id', auth()->id())->wherePivot('status', 'banned')->exists();
+        if ($isBanned) {
+            return response()->json([
+                'status' => 'error',
+                'message' => 'You have been removed from this group.',
+            ], 403);
+        }
+
         $group->members()->detach(auth()->id());
 
         return response()->json([
@@ -1025,16 +1034,8 @@ class GroupController extends Controller
 
     private function canInviteToGroup(Group $group, int $userId): bool
     {
-        if ($group->type === 'private') {
-            return $group->creator_id === $userId
-                || $group->members()
-                    ->where('user_id', $userId)
-                    ->wherePivot('role', 'admin')
-                    ->exists();
-        }
-
-        return $group->creator_id === $userId
-            || $group->members()->where('user_id', $userId)->exists();
+        // One rule for who sees the invite list and who may send invitations.
+        return $this->membershipService->canInviteToGroup($group, $userId);
     }
 
     private function pendingInvitationUserIds(int $groupId): Collection
@@ -1073,8 +1074,12 @@ class GroupController extends Controller
             ->values();
     }
 
-    public function toggleNotificationStatus(Request $request, $groupId)
+    public function toggleNotificationStatus(Request $request, $groupId): JsonResponse
     {
+        $validated = $request->validate([
+            'notification_status' => ['sometimes', 'boolean'],
+        ]);
+
         $user = $request->user();
 
         $groupUser = GroupUser::query()
@@ -1082,8 +1087,11 @@ class GroupController extends Controller
             ->where('group_id', $groupId)
             ->firstOrFail();
 
+        // Set the value the member chose; with no value sent, keep the old toggle behaviour.
         $groupUser->update([
-            'notification_status' => ! $groupUser->notification_status,
+            'notification_status' => array_key_exists('notification_status', $validated)
+                ? (bool) $validated['notification_status']
+                : ! $groupUser->notification_status,
         ]);
 
         return response()->json([

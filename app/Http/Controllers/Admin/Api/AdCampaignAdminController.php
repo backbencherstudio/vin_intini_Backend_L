@@ -191,7 +191,16 @@ class AdCampaignAdminController extends Controller
             ], 422);
         }
 
-        $paused = DB::transaction(fn (): bool => $campaign->pause());
+        $paused = DB::transaction(function () use ($campaign): bool {
+            if (! $campaign->pause()) {
+                return false;
+            }
+
+            // Locks the advertiser out of resuming; cleared by AdCampaign::resume().
+            $campaign->update(['paused_by_admin_at' => now()]);
+
+            return true;
+        });
 
         if (! $paused) {
             return response()->json([

@@ -30,7 +30,8 @@ class ContactUsController extends Controller
             ], 422);
         }
 
-        $contact = ContactUs::create($request->all());
+        // Only validated fields: status, admin_note and replied_at are for admins to set.
+        $contact = ContactUs::create($validator->validated());
 
         // Notification to admin
         Notification::route('mail', 'contact@mindunite.com')->notify(new ContactUsNotification($contact));

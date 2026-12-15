@@ -54,7 +54,8 @@ class AdminAuthController extends Controller
 
             Auth::guard('web')->logout();
 
-            return back()->withErrors(['email' => 'You do not have permission to access the admin panel.']);
+            // Same message as a wrong password, so this form cannot be used to confirm member credentials.
+            return back()->withErrors(['email' => 'Invalid credentials.']);
         }
 
         $user = User::where('email', $request->email)->first();

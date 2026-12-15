@@ -59,11 +59,15 @@ class UpdateBoostSettingsRequest extends FormRequest
             'newsfeed_ads_enabled' => ['nullable', 'boolean'],
             'newsfeed_first_slot' => ['nullable', 'integer', 'min:1', 'max:50'],
             'newsfeed_interval' => ['nullable', 'integer', 'min:1', 'max:50'],
+            'newsfeed_min_posts' => ['nullable', 'integer', 'min:1', 'max:50'],
+            'newsfeed_max_ads_per_page' => ['nullable', 'integer', 'min:1', 'max:50'],
             'max_daily_impressions_per_user' => ['nullable', 'integer', 'min:1', 'max:100'],
             'newsfeed_ads' => ['nullable', 'array'],
             'newsfeed_ads.enabled' => ['nullable', 'boolean'],
             'newsfeed_ads.first_ad_slot' => ['nullable', 'integer', 'min:1', 'max:50'],
             'newsfeed_ads.ad_interval' => ['nullable', 'integer', 'min:1', 'max:50'],
+            'newsfeed_ads.min_posts_before_ad' => ['nullable', 'integer', 'min:1', 'max:50'],
+            'newsfeed_ads.max_ads_per_page' => ['nullable', 'integer', 'min:1', 'max:50'],
             'newsfeed_ads.max_daily_impressions_per_user' => ['nullable', 'integer', 'min:1', 'max:100'],
         ];
     }

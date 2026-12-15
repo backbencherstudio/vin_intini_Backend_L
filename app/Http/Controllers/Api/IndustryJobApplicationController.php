@@ -185,7 +185,7 @@ class IndustryJobApplicationController extends Controller
         }
 
         // JIT auto-sync: Check if deadline has passed
-        if ($jobPost->announcement_end_date && $jobPost->announcement_end_date->isPast()) {
+        if ($jobPost->announcement_end_date && $jobPost->announcement_end_date->copy()->endOfDay()->isPast()) {
             if ($jobPost->status === IndustryJobPostStatus::PUBLISHED) {
                 $jobPost->update(['status' => IndustryJobPostStatus::EXPIRED]);
             }

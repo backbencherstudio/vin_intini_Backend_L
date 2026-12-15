@@ -15,10 +15,13 @@ use App\Models\UserProfile;
 use App\Services\Auth\DeviceTrustService;
 use App\Services\Auth\RefreshTokenService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Http\Request;
 use Illuminate\Routing\Middleware\ThrottleRequests;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Notification;
 use Illuminate\Support\Facades\Queue;
+use Illuminate\Support\Str;
+use PragmaRX\Google2FA\Google2FA;
 use Spatie\Permission\Models\Role;
 use Spatie\Permission\PermissionRegistrar;
 use Tests\TestCase;
@@ -44,7 +47,7 @@ class EnterpriseSecurityTest extends TestCase
             ->assertHeader('X-Content-Type-Options', 'nosniff')
             ->assertHeader('X-Frame-Options', 'DENY')
             ->assertHeader('Referrer-Policy', 'strict-origin-when-cross-origin')
-            ->assertHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()')
+            ->assertHeader('Permissions-Policy', 'camera=(), microphone=(self), geolocation=()') // microphone=(self) for voice messages (78cdd83)
             ->assertHeader('X-XSS-Protection', '0')
             ->assertHeader('Cross-Origin-Opener-Policy', 'same-origin-allow-popups');
     }
@@ -133,7 +136,7 @@ class EnterpriseSecurityTest extends TestCase
     public function test_https_auth_cookies_use_cross_site_samesite_none_and_secure_flags(): void
     {
         $user = User::factory()->create(['is_verified' => true]);
-        $request = \Illuminate\Http\Request::create('https://api.example.com/api/login', 'POST', [], [], [], [
+        $request = Request::create('https://api.example.com/api/login', 'POST', [], [], [], [
             'HTTPS' => 'on',
             'HTTP_USER_AGENT' => 'Mozilla/5.0',
         ]);
@@ -390,21 +393,21 @@ class EnterpriseSecurityTest extends TestCase
 
         $oldRotated = RefreshToken::create([
             'user_id' => $user->id,
-            'family_id' => (string) \Illuminate\Support\Str::uuid(),
+            'family_id' => (string) Str::uuid(),
             'token_hash' => hash('sha256', 'old-rotated'),
             'expires_at' => now()->addDays(15),
             'rotated_at' => now()->subDays(15),
         ]);
         $recentRotated = RefreshToken::create([
             'user_id' => $user->id,
-            'family_id' => (string) \Illuminate\Support\Str::uuid(),
+            'family_id' => (string) Str::uuid(),
             'token_hash' => hash('sha256', 'recent-rotated'),
             'expires_at' => now()->addDays(25),
             'rotated_at' => now()->subDays(5),
         ]);
         $activeToken = RefreshToken::create([
             'user_id' => $user->id,
-            'family_id' => (string) \Illuminate\Support\Str::uuid(),
+            'family_id' => (string) Str::uuid(),
             'token_hash' => hash('sha256', 'active-token'),
             'expires_at' => now()->addDays(29),
         ]);
@@ -418,7 +421,7 @@ class EnterpriseSecurityTest extends TestCase
 
     public function test_2fa_challenge_survives_single_typo_and_locks_out_after_five_failed_attempts(): void
     {
-        $google2fa = new \PragmaRX\Google2FA\Google2FA;
+        $google2fa = new Google2FA;
         $secret = $google2fa->generateSecretKey();
 
         /** @var User $user */

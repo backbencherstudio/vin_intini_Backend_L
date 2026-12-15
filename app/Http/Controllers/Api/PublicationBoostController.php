@@ -260,6 +260,8 @@ class PublicationBoostController extends Controller
                     'message' => 'Additional 3D-Secure authentication is required.',
                     'data' => [
                         'requires_action' => true,
+                        // The same key the product boost and the web app use; client_secret is kept for older app builds.
+                        'payment_intent_client_secret' => $result['client_secret'],
                         'client_secret' => $result['client_secret'],
                         'campaign' => new AdCampaignResource($result['campaign']),
                     ],

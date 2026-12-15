@@ -53,11 +53,12 @@ class MeCompanyPageFlagTest extends TestCase
 
         $response = $this->actingAs($user, 'api')->getJson('/api/me');
 
+        // A lapsed period no longer grants access (016dd98, 0c8065b).
         $response
             ->assertOk()
             ->assertJsonPath('industry.can_create_company_page', false)
             ->assertJsonPath('industry.has_company', false)
-            ->assertJsonPath('subscription.is_subscribed', true);
+            ->assertJsonPath('subscription.is_subscribed', false);
     }
 
     public function test_me_reports_can_create_company_page_as_false_when_the_plan_lacks_the_feature(): void
@@ -136,7 +137,8 @@ class MeCompanyPageFlagTest extends TestCase
             ->assertJsonPath('industry.has_company', true)
             ->assertJsonPath('industry.total_followers', 2)
             ->assertJsonPath('industry.company.followers_count', 2)
-            ->assertJsonPath('industry.company.total_followers', 2);
+            // company.total_followers was dropped as a duplicate of followers_count (1a61c33).
+            ->assertJsonMissingPath('industry.company.total_followers');
     }
 
     private function makeUser(): User

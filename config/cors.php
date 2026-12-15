@@ -31,18 +31,17 @@ return [
 
     'allowed_methods' => ['*'],
 
-    'allowed_origins' => array_values(array_unique(array_merge([
-        'https://mindunite.com',
-        'https://www.mindunite.com',
-        'https://mindunite.softvenceomegaforce.cloud',
-        'https://vini.softvenceomegaforce.cloud',
-        'http://localhost:3000',
-        'http://127.0.0.1:3000',
-    ], $dynamicOrigins))),
+    // Production accepts only the origins configured through FRONTEND_URL / CORS_ALLOWED_ORIGINS.
+    // Localhost is allowed only for local development and tests; no wildcard patterns, because
+    // credentials are supported and any matching subdomain could make authenticated requests.
+    'allowed_origins' => array_values(array_unique(array_merge(
+        in_array(env('APP_ENV', 'production'), ['local', 'testing'], true)
+            ? ['http://localhost:3000', 'http://127.0.0.1:3000']
+            : [],
+        $dynamicOrigins,
+    ))),
 
-    'allowed_origins_patterns' => [
-        '#^https?://.*\.softvenceomegaforce\.cloud$#',
-    ],
+    'allowed_origins_patterns' => [],
 
     'allowed_headers' => ['*'],
 

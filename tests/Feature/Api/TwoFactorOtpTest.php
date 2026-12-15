@@ -6,6 +6,7 @@ use App\Enums\OtpType;
 use App\Models\Otp;
 use App\Models\User;
 use App\Notifications\RecoveryOtpNotification;
+use App\Services\Auth\ChallengeService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Notification;
 use Spatie\Permission\Models\Role;
@@ -76,12 +77,17 @@ class TwoFactorOtpTest extends TestCase
             'email' => 'account@example.com',
             'recovery_email' => 'backup@example.com',
             'recovery_email_verified_at' => now(),
+            'two_factor_confirmed_at' => now(),
         ]);
         $user->assignRole('user');
+
+        // Recovery is only reachable with the challenge that /login issues after the password check.
+        $challengeToken = app(ChallengeService::class)->createChallenge($user, '2fa', 5);
 
         $sendResponse = $this->postJson('/api/2fa/recovery-send-otp', [
             'email' => $user->email,
             'recovery_email' => $user->recovery_email,
+            'challenge_token' => $challengeToken,
         ]);
 
         $sendResponse->assertOk()
@@ -99,6 +105,7 @@ class TwoFactorOtpTest extends TestCase
         $verifyResponse = $this->postJson('/api/2fa/recovery-verify', [
             'email' => $user->email,
             'otp' => (string) $otpRecord->otp,
+            'challenge_token' => $challengeToken,
         ]);
 
         $verifyResponse->assertOk()

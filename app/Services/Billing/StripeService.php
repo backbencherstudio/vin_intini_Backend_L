@@ -359,10 +359,11 @@ class StripeService
 
     public function retrieveSession(string $sessionId): Session
     {
+        // An invoice has no payment_intent since API 2025-03-31 (the version our webhook uses), and
+        // asking Stripe to expand a field that does not exist fails the whole request.
         return $this->client()->checkout->sessions->retrieve($sessionId, [
             'expand' => [
                 'subscription',
-                'subscription.latest_invoice.payment_intent.payment_method',
                 'payment_intent',
                 'payment_intent.payment_method',
             ],

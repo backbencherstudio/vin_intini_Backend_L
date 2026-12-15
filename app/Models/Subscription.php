@@ -33,6 +33,7 @@ class Subscription extends Model
         'payment_failed_at',
         'store_grace_ends_at',
         'stripe_event_at',
+        'store_event_at',
         'granted_by',
         'grant_note',
     ];
@@ -46,6 +47,7 @@ class Subscription extends Model
         'payment_failed_at' => 'datetime',
         'store_grace_ends_at' => 'datetime',
         'stripe_event_at' => 'datetime',
+        'store_event_at' => 'datetime',
     ];
 
     protected static function booted(): void
