@@ -205,7 +205,8 @@ class UserExperienceController extends Controller
             return null;
         }
 
-        $months = $startDate->diffInMonths($endDate);
+        // Carbon 3 returns a float; count whole months only.
+        $months = (int) $startDate->diffInMonths($endDate);
         $years = intdiv($months, 12);
         $remainingMonths = $months % 12;
         $parts = [];
