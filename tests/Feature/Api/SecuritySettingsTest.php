@@ -2,10 +2,10 @@
 
 namespace Tests\Feature\Api;
 
+use App\Http\Middleware\ThrottleRequestsPerRoute;
 use App\Models\LoginActivity;
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
-use Illuminate\Routing\Middleware\ThrottleRequests;
 use Spatie\Permission\Models\Role;
 use Spatie\Permission\PermissionRegistrar;
 use Tests\TestCase;
@@ -24,7 +24,7 @@ class SecuritySettingsTest extends TestCase
     {
         parent::setUp();
 
-        $this->withoutMiddleware(ThrottleRequests::class);
+        $this->withoutMiddleware(ThrottleRequestsPerRoute::class);
 
         app(PermissionRegistrar::class)->forgetCachedPermissions();
         Role::firstOrCreate(['name' => 'user', 'guard_name' => 'api']);

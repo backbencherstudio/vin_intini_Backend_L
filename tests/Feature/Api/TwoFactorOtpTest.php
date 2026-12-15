@@ -69,6 +69,32 @@ class TwoFactorOtpTest extends TestCase
         ]);
     }
 
+    public function test_recovery_steps_do_not_use_up_each_others_rate_limit(): void
+    {
+        Notification::fake();
+
+        $user = User::factory()->create([
+            'email' => 'limits@example.com',
+            'recovery_email' => 'backup@example.com',
+            'recovery_email_verified_at' => now(),
+            'two_factor_confirmed_at' => now(),
+        ]);
+        $user->assignRole('user');
+        $challengeToken = app(ChallengeService::class)->createChallenge($user, '2fa', 5);
+        $payload = ['email' => $user->email, 'challenge_token' => $challengeToken];
+
+        // What happened on live: two recovery-init calls, then one wrong recovery email.
+        $this->postJson('/api/2fa/recovery-init', $payload);
+        $this->postJson('/api/2fa/recovery-init', $payload);
+        $this->postJson('/api/2fa/recovery-send-otp', [...$payload, 'recovery_email' => 'wrong@example.com'])->assertStatus(422);
+
+        $this->postJson('/api/2fa/recovery-send-otp', [...$payload, 'recovery_email' => $user->recovery_email])->assertOk();
+
+        // The route's own limit (3 a minute) still holds.
+        $this->postJson('/api/2fa/recovery-send-otp', [...$payload, 'recovery_email' => $user->recovery_email])->assertOk();
+        $this->postJson('/api/2fa/recovery-send-otp', [...$payload, 'recovery_email' => $user->recovery_email])->assertTooManyRequests();
+    }
+
     public function test_user_can_receive_and_verify_recovery_otp(): void
     {
         Notification::fake();

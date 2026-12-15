@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Tests\Feature\Api;
 
 use App\Enums\OtpType;
+use App\Http\Middleware\ThrottleRequestsPerRoute;
 use App\Jobs\SendLoginAlertEmailJob;
 use App\Models\LoginActivity;
 use App\Models\Otp;
@@ -16,7 +17,6 @@ use App\Services\Auth\DeviceTrustService;
 use App\Services\Auth\RefreshTokenService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\Request;
-use Illuminate\Routing\Middleware\ThrottleRequests;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Notification;
 use Illuminate\Support\Facades\Queue;
@@ -34,7 +34,7 @@ class EnterpriseSecurityTest extends TestCase
     {
         parent::setUp();
 
-        $this->withoutMiddleware(ThrottleRequests::class);
+        $this->withoutMiddleware(ThrottleRequestsPerRoute::class);
         app(PermissionRegistrar::class)->forgetCachedPermissions();
         Role::firstOrCreate(['name' => 'user', 'guard_name' => 'api']);
     }

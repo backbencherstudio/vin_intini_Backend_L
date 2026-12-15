@@ -3,13 +3,13 @@
 namespace Tests\Feature\Api;
 
 use App\Enums\OtpType;
+use App\Http\Middleware\ThrottleRequestsPerRoute;
 use App\Models\Otp;
 use App\Models\User;
 use App\Notifications\RecoveryOtpNotification;
 use App\Services\Auth\ChallengeService;
 use App\Services\Auth\OtpAttemptGuard;
 use Illuminate\Foundation\Testing\RefreshDatabase;
-use Illuminate\Routing\Middleware\ThrottleRequests;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Notification;
 use Spatie\Permission\Models\Role;
@@ -178,7 +178,7 @@ class TwoFactorRecoverySecurityTest extends TestCase
 
     public function test_recovery_verify_locks_the_email_after_the_failure_budget_even_across_new_codes(): void
     {
-        $this->withoutMiddleware(ThrottleRequests::class);
+        $this->withoutMiddleware(ThrottleRequestsPerRoute::class);
         $user = $this->makeTwoFactorUser();
         $challenge = app(ChallengeService::class)->createChallenge($user, '2fa', 15);
 

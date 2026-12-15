@@ -3,11 +3,11 @@
 namespace Tests\Feature\Api;
 
 use App\Enums\OtpType;
+use App\Http\Middleware\ThrottleRequestsPerRoute;
 use App\Models\Otp;
 use App\Models\User;
 use App\Services\Auth\OtpAttemptGuard;
 use Illuminate\Foundation\Testing\RefreshDatabase;
-use Illuminate\Routing\Middleware\ThrottleRequests;
 use Illuminate\Support\Facades\Hash;
 use Spatie\Permission\Models\Role;
 use Spatie\Permission\PermissionRegistrar;
@@ -53,7 +53,7 @@ class OtpBruteForceProtectionTest extends TestCase
 
     public function test_forgot_password_verify_locks_the_email_after_the_failure_budget_across_new_codes(): void
     {
-        $this->withoutMiddleware(ThrottleRequests::class);
+        $this->withoutMiddleware(ThrottleRequestsPerRoute::class);
         $user = User::factory()->create(['email' => 'reset-budget@example.com']);
 
         for ($i = 0; $i < OtpAttemptGuard::MAX_FAILURES_PER_HOUR; $i++) {
@@ -79,7 +79,7 @@ class OtpBruteForceProtectionTest extends TestCase
 
     public function test_register_verify_otp_locks_the_email_after_the_failure_budget_across_new_codes(): void
     {
-        $this->withoutMiddleware(ThrottleRequests::class);
+        $this->withoutMiddleware(ThrottleRequestsPerRoute::class);
         $user = User::factory()->create([
             'email' => 'register-budget@example.com',
             'is_verified' => false,
@@ -118,7 +118,7 @@ class OtpBruteForceProtectionTest extends TestCase
 
     public function test_successful_verification_clears_the_failure_budget(): void
     {
-        $this->withoutMiddleware(ThrottleRequests::class);
+        $this->withoutMiddleware(ThrottleRequestsPerRoute::class);
         $guard = app(OtpAttemptGuard::class);
         $user = User::factory()->create(['email' => 'reset-clear@example.com']);
 
