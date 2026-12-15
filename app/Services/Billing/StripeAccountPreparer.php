@@ -165,7 +165,8 @@ class StripeAccountPreparer
             return;
         }
 
-        $mode = str_starts_with((string) config('services.stripe.secret'), 'sk_live_') ? 'live' : 'test';
+        // Restricted keys (rk_live_) are live too, not only secret keys (sk_live_).
+        $mode = preg_match('/^(sk|rk)_live_/', (string) config('services.stripe.secret')) === 1 ? 'live' : 'test';
 
         Notification::send($admins, new AdminBillingAlertNotification(
             event: $result['ready'] ? 'stripe_ready' : 'stripe_setup_problem',

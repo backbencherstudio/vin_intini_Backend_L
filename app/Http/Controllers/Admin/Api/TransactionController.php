@@ -637,7 +637,7 @@ class TransactionController extends Controller
             return null;
         }
 
-        $mode = str_starts_with((string) config('services.stripe.secret'), 'sk_test_') ? 'test/' : '';
+        $mode = preg_match('/^(sk|rk)_test_/', (string) config('services.stripe.secret')) === 1 ? 'test/' : '';
 
         return "https://dashboard.stripe.com/{$mode}payments/{$id}";
     }

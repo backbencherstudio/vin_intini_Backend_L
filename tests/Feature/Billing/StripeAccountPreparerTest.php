@@ -152,6 +152,23 @@ class StripeAccountPreparerTest extends TestCase
         Notification::assertSentTo($admin, AdminBillingAlertNotification::class, fn ($notification): bool => $notification->event === 'stripe_setup_problem');
     }
 
+    public function test_a_restricted_live_key_is_reported_as_live_mode(): void
+    {
+        config(['services.stripe.secret' => 'rk_live_restricted']);
+        $admin = User::factory()->create();
+        $admin->assignRole(Role::create(['name' => 'admin', 'guard_name' => 'api']));
+        $this->storeWebhookSecret();
+
+        $this->mock(StripeService::class, function (MockInterface $mock): void {
+            $mock->shouldReceive('webhookEndpoints')->once()->andReturn([$this->endpoint()]);
+        });
+
+        app(StripeAccountPreparer::class)->prepare();
+
+        Notification::assertSentTo($admin, AdminBillingAlertNotification::class, fn ($notification): bool => $notification->event === 'stripe_ready'
+            && $notification->details['stripe_mode'] === 'live');
+    }
+
     public function test_saving_a_new_secret_key_sets_up_the_account_once(): void
     {
         Queue::fake();
