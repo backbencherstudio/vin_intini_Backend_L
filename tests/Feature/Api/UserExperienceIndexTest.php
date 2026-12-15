@@ -16,6 +16,30 @@ class UserExperienceIndexTest extends TestCase
 {
     use RefreshDatabase;
 
+    public function test_a_duration_with_part_of_a_month_raises_no_deprecation(): void
+    {
+        // Carbon 3 returns months as a float (13.47 here); intdiv() on it is deprecated.
+        $this->withoutDeprecationHandling();
+        Carbon::setTestNow(Carbon::parse('2026-04-15 12:00:00'));
+
+        app(PermissionRegistrar::class)->forgetCachedPermissions();
+        $user = User::factory()->create();
+        $user->assignRole(Role::create(['name' => 'user', 'guard_name' => 'api']));
+        UserProfile::create(['user_id' => $user->id]);
+
+        Experience::factory()->create([
+            'user_id' => $user->id,
+            'company_id' => Company::factory()->create()->id,
+            'start_date' => Carbon::parse('2025-03-01'),
+            'end_date' => null,
+            'is_current' => true,
+        ]);
+
+        $this->actingAs($user, 'api')->getJson('/api/experience/list')
+            ->assertOk()
+            ->assertJsonPath('data.0.experiences.0.duration', '1 year 1 month');
+    }
+
     public function test_user_experiences_are_grouped_by_company(): void
     {
         Carbon::setTestNow(Carbon::parse('2026-04-12 00:00:00'));
