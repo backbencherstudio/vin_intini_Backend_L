@@ -6,8 +6,11 @@ use App\Models\Plan;
 use App\Models\Subscription;
 use App\Models\Transaction;
 use App\Models\User;
-use App\Services\StripeService;
+use App\Services\Billing\StripeService;
+use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Notification;
 use Illuminate\Testing\TestResponse;
 use Mockery\MockInterface;
 use Stripe\Checkout\Session;
@@ -70,7 +73,7 @@ class StripeWebhookTest extends TestCase
             'data' => ['object' => $sessionData],
         ]);
 
-        $this->mock(StripeService::class, function (MockInterface $mock) use ($event, $sessionData) {
+        $this->mock(StripeService::class, function (MockInterface $mock) use ($event, $sessionData): void {
             $mock->shouldReceive('periodDatesFromSubscription')->passthru();
             $mock->shouldReceive('constructEvent')->once()->andReturn($event);
             $mock->shouldReceive('retrieveSession')->once()->andReturn(
@@ -132,7 +135,7 @@ class StripeWebhookTest extends TestCase
             'data' => ['object' => $sessionData],
         ]);
 
-        $this->mock(StripeService::class, function (MockInterface $mock) use ($event, $sessionData) {
+        $this->mock(StripeService::class, function (MockInterface $mock) use ($event, $sessionData): void {
             $mock->shouldReceive('constructEvent')->once()->andReturn($event);
             $mock->shouldReceive('periodDatesFromSubscription')->passthru();
             $mock->shouldReceive('retrieveSession')->once()->andReturn(
@@ -184,7 +187,7 @@ class StripeWebhookTest extends TestCase
             'data' => ['object' => $sessionData],
         ]);
 
-        $this->mock(StripeService::class, function (MockInterface $mock) use ($event, $sessionData) {
+        $this->mock(StripeService::class, function (MockInterface $mock) use ($event, $sessionData): void {
             $mock->shouldReceive('periodDatesFromSubscription')->passthru();
             $mock->shouldReceive('constructEvent')->once()->andReturn($event);
             $mock->shouldReceive('retrieveSession')->once()->andReturn(
@@ -232,7 +235,7 @@ class StripeWebhookTest extends TestCase
             'data' => ['object' => $sessionData],
         ]);
 
-        $this->mock(StripeService::class, function (MockInterface $mock) use ($event, $sessionData) {
+        $this->mock(StripeService::class, function (MockInterface $mock) use ($event, $sessionData): void {
             $mock->shouldReceive('periodDatesFromSubscription')->passthru();
             $mock->shouldReceive('constructEvent')->once()->andReturn($event);
             $mock->shouldReceive('retrieveSession')->once()->andReturn(
@@ -296,7 +299,7 @@ class StripeWebhookTest extends TestCase
             ],
         ]);
 
-        $this->mock(StripeService::class, function (MockInterface $mock) use ($event) {
+        $this->mock(StripeService::class, function (MockInterface $mock) use ($event): void {
             $mock->shouldReceive('periodDatesFromSubscription')->passthru();
             $mock->shouldReceive('constructEvent')->once()->andReturn($event);
         });
@@ -333,7 +336,7 @@ class StripeWebhookTest extends TestCase
             ],
         ]);
 
-        $this->mock(StripeService::class, function (MockInterface $mock) use ($event) {
+        $this->mock(StripeService::class, function (MockInterface $mock) use ($event): void {
             $mock->shouldReceive('periodDatesFromSubscription')->passthru();
             $mock->shouldReceive('constructEvent')->once()->andReturn($event);
         });
@@ -370,7 +373,7 @@ class StripeWebhookTest extends TestCase
             ],
         ]);
 
-        $this->mock(StripeService::class, function (MockInterface $mock) use ($event) {
+        $this->mock(StripeService::class, function (MockInterface $mock) use ($event): void {
             $mock->shouldReceive('periodDatesFromSubscription')->passthru();
             $mock->shouldReceive('constructEvent')->once()->andReturn($event);
         });
@@ -419,7 +422,7 @@ class StripeWebhookTest extends TestCase
             ],
         ]);
 
-        $this->mock(StripeService::class, function (MockInterface $mock) use ($event, $sessionData) {
+        $this->mock(StripeService::class, function (MockInterface $mock) use ($event, $sessionData): void {
             $mock->shouldReceive('periodDatesFromSubscription')->passthru();
             $mock->shouldReceive('constructEvent')->once()->andReturn($event);
             $mock->shouldReceive('retrieveSession')->once()->with('cs_4')->andReturn(
@@ -482,9 +485,10 @@ class StripeWebhookTest extends TestCase
             ],
         ]);
 
-        $this->mock(StripeService::class, function (MockInterface $mock) use ($event) {
+        $this->mock(StripeService::class, function (MockInterface $mock) use ($event): void {
             $mock->shouldReceive('periodDatesFromSubscription')->passthru();
             $mock->shouldReceive('constructEvent')->once()->andReturn($event);
+            $mock->shouldReceive('paymentIntentIdForInvoice')->once()->with('in_5')->andReturnNull();
             $mock->shouldReceive('findPaymentIntentBySession')->once()
                 ->with('in_5', 'cus_1')
                 ->andReturn(null);
@@ -525,7 +529,7 @@ class StripeWebhookTest extends TestCase
             ],
         ]);
 
-        $this->mock(StripeService::class, function (MockInterface $mock) use ($event) {
+        $this->mock(StripeService::class, function (MockInterface $mock) use ($event): void {
             $mock->shouldReceive('periodDatesFromSubscription')->passthru();
             $mock->shouldReceive('constructEvent')->once()->andReturn($event);
             $mock->shouldReceive('retrievePaymentIntent')->once()->with('pi_6')->andReturn(
@@ -588,9 +592,11 @@ class StripeWebhookTest extends TestCase
             ],
         ]);
 
-        $this->mock(StripeService::class, function (MockInterface $mock) use ($event) {
+        $this->mock(StripeService::class, function (MockInterface $mock) use ($event): void {
             $mock->shouldReceive('periodDatesFromSubscription')->passthru();
             $mock->shouldReceive('constructEvent')->once()->andReturn($event);
+            // A full refund of the current payment ends the plan: Stripe must not bill again.
+            $mock->shouldReceive('cancelSubscriptionNow')->once()->with('sub_1');
         });
 
         $this->postWebhook([])->assertOk();
@@ -600,6 +606,8 @@ class StripeWebhookTest extends TestCase
             'status' => 'refunded',
             'refunded_amount' => 5.00,
         ]);
+        $this->assertSame('canceled', $subscription->fresh()->status);
+        $this->assertFalse($this->user->fresh()->hasActiveSubscription());
     }
 
     public function test_invoice_paid_creates_renewal_transaction(): void
@@ -628,7 +636,7 @@ class StripeWebhookTest extends TestCase
             ],
         ]);
 
-        $this->mock(StripeService::class, function (MockInterface $mock) use ($event) {
+        $this->mock(StripeService::class, function (MockInterface $mock) use ($event): void {
             $mock->shouldReceive('periodDatesFromSubscription')->passthru();
             $mock->shouldReceive('constructEvent')->once()->andReturn($event);
             $mock->shouldReceive('retrievePaymentIntent')->once()->andReturn(
@@ -649,9 +657,379 @@ class StripeWebhookTest extends TestCase
         ]);
     }
 
+    public function test_renewal_invoice_extends_to_the_paid_period_not_the_invoice_period(): void
+    {
+        $paidUntil = now()->addDays(5);
+        $subscription = Subscription::create([
+            'user_id' => $this->user->id,
+            'plan_id' => $this->plan->id,
+            'platform' => 'stripe',
+            'provider_subscription_id' => 'sub_1',
+            'status' => 'active',
+            'current_period_start' => now()->subDays(25),
+            'current_period_end' => $paidUntil,
+        ]);
+
+        // On a renewal invoice, invoice.period_* is the period that just ended.
+        $event = $this->invoicePaidEvent('in_renew', [
+            'period_start' => now()->subDays(25)->timestamp,
+            'period_end' => $paidUntil->timestamp,
+            'lines' => ['data' => [[
+                'period' => ['start' => $paidUntil->timestamp, 'end' => $paidUntil->copy()->addMonth()->timestamp],
+            ]]],
+        ]);
+
+        $this->mockWebhookEvent($event);
+
+        $this->postWebhook([])->assertOk();
+
+        $this->assertSame(
+            $paidUntil->copy()->addMonth()->timestamp,
+            $subscription->fresh()->current_period_end->timestamp,
+        );
+    }
+
+    public function test_invoice_paid_records_the_billed_period_and_when_it_was_paid(): void
+    {
+        $this->activeSubscription();
+        $paidAt = now()->subHours(5)->startOfSecond();
+        $periodStart = now()->subHours(5)->startOfSecond();
+        $periodEnd = $periodStart->copy()->addMonth();
+
+        $this->mockWebhookEvent($this->invoicePaidEvent('in_period', [
+            'status_transitions' => ['paid_at' => $paidAt->timestamp],
+            'lines' => ['data' => [['period' => ['start' => $periodStart->timestamp, 'end' => $periodEnd->timestamp]]]],
+        ]));
+
+        $this->postWebhook([])->assertOk();
+
+        $transaction = Transaction::where('provider_transaction_id', 'pi_in_period')->firstOrFail();
+        $this->assertSame('in_period', $transaction->provider_invoice_id);
+        $this->assertSame($paidAt->timestamp, $transaction->paid_at->timestamp);
+        $this->assertSame($periodStart->timestamp, $transaction->period_start->timestamp);
+        $this->assertSame($periodEnd->timestamp, $transaction->period_end->timestamp);
+    }
+
+    public function test_invoice_paid_finds_the_payment_intent_through_invoice_payments(): void
+    {
+        $this->activeSubscription(['provider_customer_id' => 'cus_1']);
+
+        $event = $this->invoicePaidEvent('in_dahlia', []);
+        $event->data->object->payment_intent = null;
+
+        $this->mock(StripeService::class, function (MockInterface $mock) use ($event): void {
+            $mock->shouldReceive('periodDatesFromSubscription')->passthru();
+            $mock->shouldReceive('constructEvent')->once()->andReturn($event);
+            $mock->shouldReceive('paymentIntentIdForInvoice')->once()->with('in_dahlia')->andReturn('pi_real');
+            $mock->shouldReceive('retrievePaymentIntent')->once()->with('pi_real')->andReturn(PaymentIntent::constructFrom([
+                'id' => 'pi_real',
+                'payment_method' => ['card' => ['brand' => 'visa', 'last4' => '4242']],
+            ]));
+            $mock->shouldNotReceive('findPaymentIntentBySession');
+        });
+
+        $this->postWebhook([])->assertOk();
+
+        $this->assertDatabaseHas('transactions', ['provider_transaction_id' => 'pi_real', 'card_last4' => '4242']);
+        $this->assertDatabaseMissing('transactions', ['provider_transaction_id' => 'inv_in_dahlia']);
+    }
+
+    public function test_an_older_invoice_never_moves_the_paid_up_date_backwards(): void
+    {
+        $paidUntil = now()->addMonths(2);
+        $subscription = Subscription::create([
+            'user_id' => $this->user->id,
+            'plan_id' => $this->plan->id,
+            'platform' => 'stripe',
+            'provider_subscription_id' => 'sub_1',
+            'status' => 'active',
+            'current_period_start' => now()->addMonth(),
+            'current_period_end' => $paidUntil,
+        ]);
+
+        $this->mockWebhookEvent($this->invoicePaidEvent('in_old', [
+            'lines' => ['data' => [['period' => ['start' => now()->timestamp, 'end' => now()->addMonth()->timestamp]]]],
+        ]));
+
+        $this->postWebhook([])->assertOk();
+
+        $this->assertSame($paidUntil->timestamp, $subscription->fresh()->current_period_end->timestamp);
+    }
+
+    public function test_a_late_invoice_does_not_revive_an_ended_subscription(): void
+    {
+        $subscription = Subscription::create([
+            'user_id' => $this->user->id,
+            'plan_id' => $this->plan->id,
+            'platform' => 'stripe',
+            'provider_subscription_id' => 'sub_1',
+            'status' => 'canceled',
+            'ends_at' => now()->subDay(),
+        ]);
+
+        $this->mockWebhookEvent($this->invoicePaidEvent('in_late', [
+            'lines' => ['data' => [['period' => ['start' => now()->timestamp, 'end' => now()->addMonth()->timestamp]]]],
+        ]));
+
+        $this->postWebhook([])->assertOk();
+
+        $this->assertSame('canceled', $subscription->fresh()->status);
+    }
+
+    public function test_partial_refund_keeps_the_rest_as_revenue(): void
+    {
+        Transaction::create([
+            'provider_transaction_id' => 'pi_1',
+            'user_id' => $this->user->id,
+            'plan_id' => $this->plan->id,
+            'amount' => 9.99,
+            'status' => 'succeeded',
+            'paid_at' => now(),
+        ]);
+
+        $event = Event::constructFrom([
+            'id' => 'evt_partial',
+            'type' => 'charge.refunded',
+            'data' => ['object' => ['id' => 'ch_1', 'payment_intent' => 'pi_1', 'amount' => 999, 'amount_refunded' => 300, 'currency' => 'usd']],
+        ]);
+
+        $this->mockWebhookEvent($event);
+
+        $this->postWebhook([])->assertOk();
+
+        $this->assertDatabaseHas('transactions', ['provider_transaction_id' => 'pi_1', 'status' => 'partially_refunded', 'refunded_amount' => 3.00]);
+        $this->assertEqualsWithDelta(6.99, (float) Transaction::earning()->sum(DB::raw(Transaction::NET_AMOUNT)), 0.001);
+    }
+
+    public function test_webhook_is_refused_when_no_secret_is_configured(): void
+    {
+        config(['services.stripe.webhook_secret' => null]);
+
+        $payload = json_encode(['id' => 'evt_forged', 'type' => 'invoice.paid', 'data' => ['object' => []]]);
+        $timestamp = time();
+        // Signed with an empty key: what an attacker could do if the secret were missing.
+        $signature = hash_hmac('sha256', "{$timestamp}.{$payload}", '');
+
+        $this->call('POST', '/api/webhooks/stripe', [], [], [], [
+            'CONTENT_TYPE' => 'application/json',
+            'HTTP_STRIPE_SIGNATURE' => "t={$timestamp},v1={$signature}",
+        ], $payload)->assertStatus(400);
+    }
+
+    public function test_failed_renewal_makes_the_member_past_due(): void
+    {
+        $subscription = $this->activeSubscription();
+
+        $this->mockWebhookEvent($this->invoiceFailedEvent('subscription_cycle'));
+
+        $this->postWebhook([])->assertOk();
+
+        $this->assertSame('past_due', $subscription->fresh()->status);
+        $this->assertDatabaseHas('transactions', ['provider_transaction_id' => 'pi_failed', 'status' => 'failed']);
+    }
+
+    public function test_first_invoice_waiting_for_3d_secure_is_not_past_due(): void
+    {
+        $subscription = $this->activeSubscription(['status' => 'incomplete']);
+
+        $this->mockWebhookEvent($this->invoiceFailedEvent('subscription_create'));
+
+        $this->postWebhook([])->assertOk();
+
+        $this->assertSame('incomplete', $subscription->fresh()->status);
+    }
+
+    public function test_a_late_failure_event_does_not_undo_a_payment_that_went_through(): void
+    {
+        $subscription = $this->activeSubscription();
+        Transaction::create([
+            'provider_transaction_id' => 'pi_failed',
+            'user_id' => $this->user->id,
+            'plan_id' => $this->plan->id,
+            'subscription_id' => $subscription->id,
+            'amount' => 9.99,
+            'status' => 'succeeded',
+            'paid_at' => now(),
+        ]);
+
+        $this->mockWebhookEvent($this->invoiceFailedEvent('subscription_cycle'));
+
+        $this->postWebhook([])->assertOk();
+
+        $this->assertSame('active', $subscription->fresh()->status);
+        $this->assertDatabaseHas('transactions', ['provider_transaction_id' => 'pi_failed', 'status' => 'succeeded']);
+    }
+
+    public function test_a_late_paid_event_does_not_undo_a_refund(): void
+    {
+        $subscription = $this->activeSubscription();
+        Transaction::create([
+            'provider_transaction_id' => 'pi_in_refunded',
+            'user_id' => $this->user->id,
+            'plan_id' => $this->plan->id,
+            'subscription_id' => $subscription->id,
+            'amount' => 9.99,
+            'status' => 'refunded',
+            'refunded_amount' => 9.99,
+            'paid_at' => now(),
+        ]);
+
+        $this->mockWebhookEvent($this->invoicePaidEvent('in_refunded', [
+            'lines' => ['data' => [['period' => ['start' => now()->timestamp, 'end' => now()->addMonth()->timestamp]]]],
+        ]));
+
+        $this->postWebhook([])->assertOk();
+
+        $this->assertDatabaseHas('transactions', ['provider_transaction_id' => 'pi_in_refunded', 'status' => 'refunded', 'refunded_amount' => 9.99]);
+    }
+
+    public function test_a_late_update_from_before_the_end_does_not_reopen_an_ended_subscription(): void
+    {
+        $subscription = $this->activeSubscription();
+        $endedAt = now()->subMinutes(5);
+
+        $this->mockWebhookEvents(
+            $this->subscriptionEvent('customer.subscription.deleted', $endedAt->timestamp, [
+                'status' => 'canceled', 'canceled_at' => $endedAt->timestamp, 'ended_at' => $endedAt->timestamp,
+            ]),
+            // A delivery of an older "updated" event, retried after the end.
+            $this->subscriptionEvent('customer.subscription.updated', $endedAt->copy()->subMinutes(10)->timestamp, [
+                'status' => 'active', 'cancel_at_period_end' => false,
+            ]),
+        );
+        $this->postWebhook([])->assertOk();
+        $this->postWebhook([])->assertOk();
+
+        $this->assertSame('canceled', $subscription->fresh()->status);
+        $this->assertFalse($subscription->fresh()->grantsAccess());
+    }
+
+    public function test_a_late_update_does_not_reopen_a_subscription_we_ended_ourselves(): void
+    {
+        // Ended by us (a new checkout or a closed account), before any Stripe event was applied.
+        $subscription = $this->activeSubscription(['status' => 'canceled', 'canceled_at' => now(), 'ends_at' => now()]);
+
+        $this->mockWebhookEvents($this->subscriptionEvent('customer.subscription.updated', now()->subMinutes(3)->timestamp, [
+            'status' => 'past_due', 'cancel_at_period_end' => false,
+        ]));
+        $this->postWebhook([])->assertOk();
+
+        $this->assertSame('canceled', $subscription->fresh()->status);
+    }
+
+    public function test_an_older_update_arriving_after_a_newer_one_is_ignored(): void
+    {
+        Notification::fake();
+        $subscription = $this->activeSubscription();
+        $cancelAt = now()->subMinutes(2)->timestamp;
+        $resumeAt = now()->subMinute()->timestamp;
+
+        // The resume is delivered first, the cancel just before it arrives late.
+        $this->mockWebhookEvents(
+            $this->subscriptionEvent('customer.subscription.updated', $resumeAt, ['cancel_at_period_end' => false]),
+            $this->subscriptionEvent('customer.subscription.updated', $cancelAt, ['cancel_at_period_end' => true]),
+        );
+        $this->postWebhook([])->assertOk();
+        $this->postWebhook([])->assertOk();
+
+        $this->assertFalse($subscription->fresh()->cancel_at_period_end, 'Stripe will renew: the plan must not show as canceling');
+        Notification::assertNothingSent();
+    }
+
+    private function mockWebhookEvents(Event ...$events): void
+    {
+        $this->mock(StripeService::class, function (MockInterface $mock) use ($events): void {
+            $mock->shouldReceive('periodDatesFromSubscription')->passthru();
+            $mock->shouldReceive('constructEvent')->times(count($events))->andReturn(...$events);
+        });
+    }
+
+    /**
+     * @param  array<string, mixed>  $subscription
+     */
+    private function subscriptionEvent(string $type, int $createdAt, array $subscription): Event
+    {
+        return Event::constructFrom([
+            'id' => 'evt_'.$type.'_'.$createdAt,
+            'type' => $type,
+            'created' => $createdAt,
+            'data' => ['object' => array_merge([
+                'id' => 'sub_1',
+                'object' => 'subscription',
+                'status' => 'active',
+                'cancel_at_period_end' => false,
+                'items' => ['data' => [[
+                    'current_period_start' => now()->subMonth()->timestamp,
+                    'current_period_end' => now()->addMonth()->timestamp,
+                ]]],
+            ], $subscription)],
+        ]);
+    }
+
+    /**
+     * @param  array<string, mixed>  $attributes
+     */
+    private function activeSubscription(array $attributes = []): Subscription
+    {
+        return Subscription::create(array_merge([
+            'user_id' => $this->user->id,
+            'plan_id' => $this->plan->id,
+            'platform' => 'stripe',
+            'provider_subscription_id' => 'sub_1',
+            'status' => 'active',
+            'current_period_start' => now()->subMonth(),
+            'current_period_end' => now()->addDay(),
+        ], $attributes));
+    }
+
+    private function invoiceFailedEvent(string $billingReason): Event
+    {
+        return Event::constructFrom([
+            'id' => 'evt_failed_'.$billingReason,
+            'type' => 'invoice.payment_failed',
+            'data' => ['object' => [
+                'id' => 'in_failed',
+                'subscription' => 'sub_1',
+                'payment_intent' => 'pi_failed',
+                'billing_reason' => $billingReason,
+                'amount_due' => 999,
+                'currency' => 'usd',
+            ]],
+        ]);
+    }
+
+    /**
+     * @param  array<string, mixed>  $invoice
+     */
+    private function invoicePaidEvent(string $id, array $invoice): Event
+    {
+        return Event::constructFrom([
+            'id' => 'evt_'.$id,
+            'type' => 'invoice.paid',
+            'data' => ['object' => array_merge([
+                'id' => $id,
+                'subscription' => 'sub_1',
+                'payment_intent' => 'pi_'.$id,
+                'amount_paid' => 999,
+                'currency' => 'usd',
+                'period_start' => now()->subMonth()->timestamp,
+                'period_end' => now()->addMinute()->timestamp,
+            ], $invoice)],
+        ]);
+    }
+
+    private function mockWebhookEvent(Event $event): void
+    {
+        $this->mock(StripeService::class, function (MockInterface $mock) use ($event): void {
+            $mock->shouldReceive('periodDatesFromSubscription')->passthru();
+            $mock->shouldReceive('constructEvent')->once()->andReturn($event);
+            $mock->shouldReceive('retrievePaymentIntent')->andReturnUsing(fn (string $id): PaymentIntent => PaymentIntent::constructFrom(['id' => $id]));
+        });
+    }
+
     public function test_webhook_rejects_invalid_signature(): void
     {
-        $this->mock(StripeService::class, function (MockInterface $mock) {
+        $this->mock(StripeService::class, function (MockInterface $mock): void {
             $mock->shouldReceive('periodDatesFromSubscription')->passthru();
             $mock->shouldReceive('constructEvent')->once()->andThrow(
                 new SignatureVerificationException('Signature verification failed'),
@@ -659,5 +1037,70 @@ class StripeWebhookTest extends TestCase
         });
 
         $this->postWebhook([])->assertStatus(400);
+    }
+
+    public function test_checkout_completed_with_an_unexpanded_latest_invoice_does_not_fail(): void
+    {
+        // Since API 2025-03-31 an invoice has no payment_intent, so latest_invoice comes back as an id only.
+        $sessionData = [
+            'id' => 'cs_plain_invoice',
+            'client_reference_id' => (string) $this->user->id,
+            'metadata' => ['user_id' => (string) $this->user->id, 'plan_id' => (string) $this->plan->id],
+            'customer' => 'cus_plain',
+            'currency' => 'usd',
+            'amount_total' => 999,
+            'payment_intent' => null,
+            'subscription' => [
+                'id' => 'sub_plain_invoice',
+                'latest_invoice' => 'in_plain',
+                'current_period_start' => now()->timestamp,
+                'current_period_end' => now()->addMonth()->timestamp,
+                'cancel_at_period_end' => false,
+                'items' => ['data' => [['price' => ['id' => 'price_1', 'product' => 'prod_1']]]],
+            ],
+        ];
+
+        $this->mock(StripeService::class, function (MockInterface $mock) use ($sessionData): void {
+            $mock->shouldReceive('periodDatesFromSubscription')->passthru();
+            $mock->shouldReceive('constructEvent')->once()->andReturn(Event::constructFrom([
+                'id' => 'evt_plain_invoice',
+                'type' => 'checkout.session.completed',
+                'data' => ['object' => $sessionData],
+            ]));
+            $mock->shouldReceive('retrieveSession')->once()->andReturn(Session::constructFrom($sessionData));
+            $mock->shouldReceive('findPaymentIntentBySession')->once()->with('cs_plain_invoice', 'cus_plain')->andReturnNull();
+        });
+
+        $this->postWebhook([])->assertOk();
+
+        $this->assertDatabaseHas('subscriptions', ['provider_subscription_id' => 'sub_plain_invoice', 'status' => 'active']);
+    }
+
+    public function test_a_payment_recorded_by_checkout_and_by_the_webhook_stays_one_row_and_never_goes_back(): void
+    {
+        $subscription = Subscription::create([
+            'user_id' => $this->user->id, 'plan_id' => $this->plan->id, 'platform' => 'stripe',
+            'provider_subscription_id' => 'sub_once', 'status' => 'active',
+            'current_period_start' => now(), 'current_period_end' => now()->addMonth(),
+        ]);
+
+        // invoice.paid got there first.
+        Transaction::recordForProvider('pi_once', [
+            'user_id' => $this->user->id, 'plan_id' => $this->plan->id, 'subscription_id' => $subscription->id,
+            'amount' => 9.99, 'currency' => 'usd', 'status' => 'succeeded', 'paid_at' => now(),
+        ]);
+
+        // Then our checkout writes what it saw before the 3D Secure step finished.
+        DB::transaction(fn () => Transaction::recordForProvider('pi_once', [
+            'user_id' => $this->user->id, 'plan_id' => $this->plan->id, 'subscription_id' => $subscription->id,
+            'amount' => 9.99, 'currency' => 'usd', 'status' => 'pending', 'paid_at' => null,
+        ]));
+
+        $this->assertSame(1, Transaction::where('provider_transaction_id', 'pi_once')->count());
+        $this->assertDatabaseHas('transactions', ['provider_transaction_id' => 'pi_once', 'status' => 'succeeded']);
+
+        // The database itself refuses a second row for the same payment.
+        $this->expectException(UniqueConstraintViolationException::class);
+        Transaction::create(['provider_transaction_id' => 'pi_once', 'user_id' => $this->user->id, 'amount' => 9.99, 'currency' => 'usd', 'status' => 'succeeded']);
     }
 }

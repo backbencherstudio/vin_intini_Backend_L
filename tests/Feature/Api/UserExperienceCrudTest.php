@@ -30,11 +30,12 @@ class UserExperienceCrudTest extends TestCase
 
         UserProfile::create(['user_id' => $user->id]);
 
-        Company::factory()->create(['name' => 'Acme Corp']);
-        Company::factory()->create(['name' => 'Bongo Labs']);
-        Company::factory()->create(['name' => 'Zen Tech']);
+        Company::factory()->create(['name' => 'Acme Corp', 'is_verified' => true]);
+        Company::factory()->create(['name' => 'Bongo Labs', 'is_verified' => true]);
+        Company::factory()->create(['name' => 'Zen Tech', 'is_verified' => true]);
 
-        $response = $this->actingAs($user, 'api')->getJson('/api/experience/company-suggestions');
+        // Suggestions moved to /api/*-suggestions (3bf8680) and list only verified records (f119865).
+        $response = $this->actingAs($user, 'api')->getJson('/api/company-suggestions');
 
         $response
             ->assertOk()
@@ -59,11 +60,11 @@ class UserExperienceCrudTest extends TestCase
 
         UserProfile::create(['user_id' => $user->id]);
 
-        Company::factory()->create(['name' => 'Softvence Delta']);
-        Company::factory()->create(['name' => 'Softvence Studio']);
-        Company::factory()->create(['name' => 'Beta Works']);
+        Company::factory()->create(['name' => 'Softvence Delta', 'is_verified' => true]);
+        Company::factory()->create(['name' => 'Softvence Studio', 'is_verified' => true]);
+        Company::factory()->create(['name' => 'Beta Works', 'is_verified' => true]);
 
-        $response = $this->actingAs($user, 'api')->getJson('/api/experience/company-suggestions?search=softv');
+        $response = $this->actingAs($user, 'api')->getJson('/api/company-suggestions?search=softv');
 
         $response
             ->assertOk()
@@ -87,11 +88,11 @@ class UserExperienceCrudTest extends TestCase
 
         UserProfile::create(['user_id' => $user->id]);
 
-        Skill::create(['name' => 'JavaScript']);
-        Skill::create(['name' => 'Laravel']);
-        Skill::create(['name' => 'PHP']);
+        Skill::create(['name' => 'JavaScript', 'is_verified' => true]);
+        Skill::create(['name' => 'Laravel', 'is_verified' => true]);
+        Skill::create(['name' => 'PHP', 'is_verified' => true]);
 
-        $defaultResponse = $this->actingAs($user, 'api')->getJson('/api/experience/skill-suggestions');
+        $defaultResponse = $this->actingAs($user, 'api')->getJson('/api/skill-suggestions');
 
         $defaultResponse
             ->assertOk()
@@ -101,7 +102,7 @@ class UserExperienceCrudTest extends TestCase
             ->assertJsonPath('data.1.name', 'Laravel')
             ->assertJsonPath('data.2.name', 'PHP');
 
-        $searchResponse = $this->actingAs($user, 'api')->getJson('/api/experience/skill-suggestions?search=lar');
+        $searchResponse = $this->actingAs($user, 'api')->getJson('/api/skill-suggestions?search=lar');
 
         $searchResponse
             ->assertOk()

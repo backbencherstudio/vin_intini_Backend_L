@@ -20,6 +20,7 @@ class IntegrationSettingSeeder extends Seeder
 
             // Apple OAuth
             'apple_client_id' => 'Apple OAuth',
+            'apple_client_id_ios' => 'Apple OAuth',
             'apple_team_id' => 'Apple OAuth',
             'apple_key_id' => 'Apple OAuth',
             'apple_private_key' => 'Apple OAuth',
@@ -33,7 +34,6 @@ class IntegrationSettingSeeder extends Seeder
             // RevenueCat
             'revenuecat_api_key' => 'RevenueCat',
             'revenuecat_project_id' => 'RevenueCat',
-            'revenuecat_app_id' => 'RevenueCat',
             'revenuecat_app_id_ios' => 'RevenueCat',
             'revenuecat_app_id_android' => 'RevenueCat',
             'revenuecat_webhook_secret' => 'RevenueCat',
@@ -49,6 +49,21 @@ class IntegrationSettingSeeder extends Seeder
             'mail_encryption' => 'Mail',
             'mail_from_address' => 'Mail',
             'mail_from_name' => 'Mail',
+
+            // Pusher
+            'pusher_app_id' => 'Pusher',
+            'pusher_app_key' => 'Pusher',
+            'pusher_app_secret' => 'Pusher',
+            'pusher_app_cluster' => 'Pusher',
+
+            // Reverb (Self-Hosted WebSockets)
+            'broadcast_driver' => 'Reverb',
+            'reverb_app_id' => 'Reverb',
+            'reverb_app_key' => 'Reverb',
+            'reverb_app_secret' => 'Reverb',
+            'reverb_host' => 'Reverb',
+            'reverb_port' => 'Reverb',
+            'reverb_scheme' => 'Reverb',
         ];
 
         foreach ($settings as $key => $section) {

@@ -5,10 +5,15 @@ namespace Tests\Feature\Api;
 use App\Events\ConnectionRemoved;
 use App\Models\Connection;
 use App\Models\Conversation;
+use App\Models\Education;
+use App\Models\Institution;
+use App\Models\Plan;
+use App\Models\Subscription;
 use App\Models\User;
 use App\Models\UserFollow;
 use App\Models\UserProfile;
 use App\Notifications\ConnectionRequestAcceptedNotification;
+use App\Notifications\ConnectionRequestEmailNotification;
 use App\Notifications\ConnectionRequestReceivedNotification;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Event;
@@ -76,7 +81,9 @@ class UserConnectionFlowTest extends TestCase
             }
         );
 
-        Notification::assertCount(1);
+        // The receiver also gets the mail-only connection-request email (6250e1f).
+        Notification::assertSentTo($receiver, ConnectionRequestEmailNotification::class);
+        Notification::assertCount(2);
     }
 
     public function test_connection_request_notification_skips_broadcast_when_pusher_credentials_are_missing(): void
@@ -91,9 +98,9 @@ class UserConnectionFlowTest extends TestCase
         ]);
 
         config()->set('broadcasting.default', 'pusher');
-        config()->set('broadcasting.connections.pusher.app_id', null);
-        config()->set('broadcasting.connections.pusher.key', null);
-        config()->set('broadcasting.connections.pusher.secret', null);
+        config()->set('broadcasting.connections.pusher.app_id');
+        config()->set('broadcasting.connections.pusher.key');
+        config()->set('broadcasting.connections.pusher.secret');
 
         $notification = new ConnectionRequestReceivedNotification($connectionRequest, $sender);
 
@@ -228,6 +235,16 @@ class UserConnectionFlowTest extends TestCase
             'following_id' => $mutualUser->id,
         ]);
 
+        // "Mutual connection" means connected to both, not followed by both.
+        foreach ([$firstUser, $secondUser] as $member) {
+            Connection::create([
+                'sender_id' => $member->id,
+                'receiver_id' => $mutualUser->id,
+                'status' => Connection::STATUS_ACCEPTED,
+                'responded_at' => now(),
+            ]);
+        }
+
         $followersResponse = $this->actingAs($firstUser, 'api')->getJson('/api/connections/followers');
 
         $followersResponse
@@ -237,7 +254,7 @@ class UserConnectionFlowTest extends TestCase
             ->assertJsonPath('status', 'success')
             ->assertJsonPath('total_followers', 1)
             ->assertJsonPath('total', 1)
-            ->assertJsonPath('limit', 1)
+            ->assertJsonPath('limit', 10) // page size, not item count (cbf97e7)
             ->assertJsonPath('current_page', 1)
             ->assertJsonPath('total_page', 1)
             ->assertJsonPath('last_page', 1)
@@ -280,7 +297,7 @@ class UserConnectionFlowTest extends TestCase
             ->assertJsonPath('status', 'success')
             ->assertJsonPath('total_following', 2)
             ->assertJsonPath('total', 2)
-            ->assertJsonPath('limit', 2)
+            ->assertJsonPath('limit', 10)
             ->assertJsonPath('current_page', 1)
             ->assertJsonPath('total_page', 1)
             ->assertJsonPath('last_page', 1)
@@ -311,9 +328,7 @@ class UserConnectionFlowTest extends TestCase
             ->assertJsonCount(0, 'data');
 
         $followingItems = collect($followingResponse->json('data'));
-        $followedItem = $followingItems->first(function (array $item) use ($secondUser): bool {
-            return (int) $item['user']['id'] === $secondUser->id;
-        });
+        $followedItem = $followingItems->first(fn (array $item): bool => (int) $item['user']['id'] === $secondUser->id);
 
         $this->assertNotNull($followedItem);
         $this->assertTrue($followedItem['is_followed_back']);
@@ -410,7 +425,7 @@ class UserConnectionFlowTest extends TestCase
             ->assertJsonCount(1, 'data')
             ->assertJsonPath('data.0.user.id', $matchingSender->id)
             ->assertJsonPath('total', 1)
-            ->assertJsonPath('limit', 1)
+            ->assertJsonPath('limit', 10)
             ->assertJsonPath('current_page', 1)
             ->assertJsonPath('total_page', 1)
             ->assertJsonPath('last_page', 1)
@@ -428,7 +443,7 @@ class UserConnectionFlowTest extends TestCase
             ->assertJsonPath('status', 'success')
             ->assertJsonCount(0, 'data')
             ->assertJsonPath('total', 0)
-            ->assertJsonPath('limit', 0)
+            ->assertJsonPath('limit', 10)
             ->assertJsonPath('current_page', 1)
             ->assertJsonPath('total_page', 0)
             ->assertJsonPath('last_page', 0)
@@ -473,14 +488,12 @@ class UserConnectionFlowTest extends TestCase
             ->assertJsonPath('data.is_connected', false)
             ->assertJsonPath('data.is_following', false);
 
-        Event::assertDispatched(ConnectionRemoved::class, function (ConnectionRemoved $event) use ($conversation, $firstUser, $secondUser): bool {
-            return $event->conversation->id === $conversation->id
-                && $event->removedUser->id === $secondUser->id
-                && $event->removedById === $firstUser->id
-                && collect($event->broadcastOn())->contains(
-                    fn ($channel) => $channel->name === 'private-conversation.'.$conversation->id
-                );
-        });
+        Event::assertDispatched(ConnectionRemoved::class, fn (ConnectionRemoved $event): bool => $event->conversation->id === $conversation->id
+            && $event->removedUser->id === $secondUser->id
+            && $event->removedById === $firstUser->id
+            && collect($event->broadcastOn())->contains(
+                fn ($channel): bool => $channel->name === 'private-conversation.'.$conversation->id
+            ));
 
         $this->assertDatabaseMissing('connections', [
             'id' => $connectionRequest->id,
@@ -574,6 +587,54 @@ class UserConnectionFlowTest extends TestCase
             ->assertJsonPath('filters.sort', 'az');
     }
 
+    public function test_connection_list_marks_premium_connections(): void
+    {
+        $currentUser = $this->makeUser('Current', 'User');
+
+        $premiumConnection = $this->makeUser('Alice', 'Premium');
+        $freeConnection = $this->makeUser('Bob', 'Free');
+
+        Connection::create([
+            'sender_id' => $currentUser->id,
+            'receiver_id' => $premiumConnection->id,
+            'status' => Connection::STATUS_ACCEPTED,
+            'responded_at' => now(),
+        ]);
+
+        Connection::create([
+            'sender_id' => $currentUser->id,
+            'receiver_id' => $freeConnection->id,
+            'status' => Connection::STATUS_ACCEPTED,
+            'responded_at' => now(),
+        ]);
+
+        Subscription::create([
+            'user_id' => $premiumConnection->id,
+            'plan_id' => Plan::create([
+                'name' => 'Premium',
+                'billing_rate' => 29.99,
+                'billing_cycle' => 'monthly',
+                'status' => 'active',
+                'features' => ['search_profiles'],
+            ])->id,
+            'platform' => 'stripe',
+            'provider_subscription_id' => 'sub_premium',
+            'status' => 'active',
+        ]);
+
+        $response = $this->actingAs($currentUser, 'api')->getJson('/api/connections?sort=az');
+
+        $response->assertOk();
+
+        $alice = collect($response->json('data'))
+            ->first(fn (array $item): bool => $item['user']['id'] === $premiumConnection->id);
+        $bob = collect($response->json('data'))
+            ->first(fn (array $item): bool => $item['user']['id'] === $freeConnection->id);
+
+        $this->assertSame(true, $alice['user']['has_premium']);
+        $this->assertSame(false, $bob['user']['has_premium']);
+    }
+
     public function test_user_can_view_connection_suggestions_with_pending_states(): void
     {
         $currentUser = $this->makeUser('Current', 'User');
@@ -625,30 +686,381 @@ class UserConnectionFlowTest extends TestCase
 
         $suggestions = collect($response->json('data'));
 
-        $this->assertFalse($suggestions->contains(fn (array $item) => (int) $item['user']['id'] === $connectedUser->id));
-        $this->assertFalse($suggestions->contains(fn (array $item) => (int) $item['user']['id'] === $userWithoutProfile->id));
-        $this->assertTrue($suggestions->contains(fn (array $item) => (int) $item['user']['id'] === $unverifiedWithProfile->id));
+        $this->assertFalse($suggestions->contains(fn (array $item): bool => (int) $item['user']['id'] === $connectedUser->id));
+        $this->assertFalse($suggestions->contains(fn (array $item): bool => (int) $item['user']['id'] === $userWithoutProfile->id));
+        $this->assertTrue($suggestions->contains(fn (array $item): bool => (int) $item['user']['id'] === $unverifiedWithProfile->id));
 
-        $pendingSentItem = $suggestions->first(fn (array $item) => (int) $item['user']['id'] === $pendingSentUser->id);
-        $this->assertNotNull($pendingSentItem);
-        $this->assertSame('pending_sent', $pendingSentItem['state']);
-        $this->assertSame('Pending', $pendingSentItem['action_label']);
-        $this->assertSame($pendingSentRequest->id, $pendingSentItem['pending_request_id']);
-        $this->assertFalse($pendingSentItem['is_connectable']);
+        // Members with a pending request either way are left out of suggestions (ab25c7f);
+        // they appear under sent requests / received requests instead.
+        $this->assertFalse($suggestions->contains(fn (array $item): bool => (int) $item['user']['id'] === $pendingSentUser->id));
+        $this->assertFalse($suggestions->contains(fn (array $item): bool => (int) $item['user']['id'] === $pendingReceivedUser->id));
+        $this->assertNotNull($pendingSentRequest->id);
+        $this->assertNotNull($pendingReceivedRequest->id);
 
-        $pendingReceivedItem = $suggestions->first(fn (array $item) => (int) $item['user']['id'] === $pendingReceivedUser->id);
-        $this->assertNotNull($pendingReceivedItem);
-        $this->assertSame('pending_received', $pendingReceivedItem['state']);
-        $this->assertSame('Accept', $pendingReceivedItem['action_label']);
-        $this->assertSame($pendingReceivedRequest->id, $pendingReceivedItem['pending_request_id']);
-        $this->assertFalse($pendingReceivedItem['is_connectable']);
-
-        $newSuggestionItem = $suggestions->first(fn (array $item) => (int) $item['user']['id'] === $newSuggestionUser->id);
+        $newSuggestionItem = $suggestions->first(fn (array $item): bool => (int) $item['user']['id'] === $newSuggestionUser->id);
         $this->assertNotNull($newSuggestionItem);
         $this->assertSame('not_connected', $newSuggestionItem['state']);
         $this->assertSame('Connect', $newSuggestionItem['action_label']);
         $this->assertNull($newSuggestionItem['pending_request_id']);
         $this->assertTrue($newSuggestionItem['is_connectable']);
+    }
+
+    public function test_connections_followers_and_following_support_cursor_pagination(): void
+    {
+        $currentUser = $this->makeUser('Current', 'User');
+        $names = [
+            ['Alpha', 'One'],
+            ['Bravo', 'Two'],
+            ['Charlie', 'Three'],
+            ['Delta', 'Four'],
+            ['Echo', 'Five'],
+        ];
+
+        $createdIds = [];
+        foreach ($names as $index => [$first, $last]) {
+            $other = $this->makeUser($first, $last);
+            $createdIds[] = $other->id;
+
+            Connection::create([
+                'sender_id' => $currentUser->id,
+                'receiver_id' => $other->id,
+                'status' => Connection::STATUS_ACCEPTED,
+                'responded_at' => now()->subMinutes(10 - $index),
+            ]);
+
+            UserFollow::create([
+                'follower_id' => $other->id,
+                'following_id' => $currentUser->id,
+            ]);
+
+            UserFollow::create([
+                'follower_id' => $currentUser->id,
+                'following_id' => $other->id,
+            ]);
+        }
+
+        // 1. /api/connections with cursor pagination (sorted A-Z)
+        $connP1 = $this->actingAs($currentUser, 'api')
+            ->getJson('/api/connections?limit=2&sort=az')
+            ->assertOk()
+            ->assertJsonCount(2, 'data')
+            ->assertJsonPath('total', 5)
+            ->assertJsonPath('pagination.per_page', 2)
+            ->assertJsonPath('pagination.has_more_pages', true);
+
+        $connCursor1 = $connP1->json('pagination.next_cursor');
+        $this->assertNotEmpty($connCursor1);
+
+        $connP2 = $this->actingAs($currentUser, 'api')
+            ->getJson('/api/connections?limit=2&sort=az&cursor='.$connCursor1)
+            ->assertOk()
+            ->assertJsonCount(2, 'data')
+            ->assertJsonPath('pagination.has_more_pages', true);
+
+        $connCursor2 = $connP2->json('pagination.next_cursor');
+        $this->assertNotEmpty($connCursor2);
+
+        $connP3 = $this->actingAs($currentUser, 'api')
+            ->getJson('/api/connections?limit=2&sort=az&cursor='.$connCursor2)
+            ->assertOk()
+            ->assertJsonCount(1, 'data')
+            ->assertJsonPath('pagination.has_more_pages', false)
+            ->assertJsonPath('pagination.next_cursor', null);
+
+        $connUserIds = array_merge(
+            array_column(array_column($connP1->json('data'), 'user'), 'id'),
+            array_column(array_column($connP2->json('data'), 'user'), 'id'),
+            array_column(array_column($connP3->json('data'), 'user'), 'id'),
+        );
+        $this->assertSame($createdIds, $connUserIds);
+
+        // 2. /api/connections/followers with cursor pagination
+        $folP1 = $this->actingAs($currentUser, 'api')
+            ->getJson('/api/connections/followers?limit=2')
+            ->assertOk()
+            ->assertJsonCount(2, 'data')
+            ->assertJsonPath('total', 5)
+            ->assertJsonPath('pagination.has_more_pages', true);
+
+        $folP2 = $this->actingAs($currentUser, 'api')
+            ->getJson('/api/connections/followers?limit=2&cursor='.$folP1->json('pagination.next_cursor'))
+            ->assertOk()
+            ->assertJsonCount(2, 'data')
+            ->assertJsonPath('pagination.has_more_pages', true);
+
+        $folP3 = $this->actingAs($currentUser, 'api')
+            ->getJson('/api/connections/followers?limit=2&cursor='.$folP2->json('pagination.next_cursor'))
+            ->assertOk()
+            ->assertJsonCount(1, 'data')
+            ->assertJsonPath('pagination.has_more_pages', false)
+            ->assertJsonPath('pagination.next_cursor', null);
+
+        $followerUserIds = array_merge(
+            array_column(array_column($folP1->json('data'), 'user'), 'id'),
+            array_column(array_column($folP2->json('data'), 'user'), 'id'),
+            array_column(array_column($folP3->json('data'), 'user'), 'id'),
+        );
+        $this->assertSame(array_reverse($createdIds), $followerUserIds);
+
+        // 3. /api/connections/following with cursor pagination
+        $ingP1 = $this->actingAs($currentUser, 'api')
+            ->getJson('/api/connections/following?limit=2')
+            ->assertOk()
+            ->assertJsonCount(2, 'data')
+            ->assertJsonPath('total', 5)
+            ->assertJsonPath('pagination.has_more_pages', true);
+
+        $ingP2 = $this->actingAs($currentUser, 'api')
+            ->getJson('/api/connections/following?limit=2&cursor='.$ingP1->json('pagination.next_cursor'))
+            ->assertOk()
+            ->assertJsonCount(2, 'data')
+            ->assertJsonPath('pagination.has_more_pages', true);
+
+        $ingP3 = $this->actingAs($currentUser, 'api')
+            ->getJson('/api/connections/following?limit=2&cursor='.$ingP2->json('pagination.next_cursor'))
+            ->assertOk()
+            ->assertJsonCount(1, 'data')
+            ->assertJsonPath('pagination.has_more_pages', false)
+            ->assertJsonPath('pagination.next_cursor', null);
+
+        $followingUserIds = array_merge(
+            array_column(array_column($ingP1->json('data'), 'user'), 'id'),
+            array_column(array_column($ingP2->json('data'), 'user'), 'id'),
+            array_column(array_column($ingP3->json('data'), 'user'), 'id'),
+        );
+        $this->assertSame(array_reverse($createdIds), $followingUserIds);
+    }
+
+    public function test_requests_sent_requests_and_suggestions_support_cursor_pagination(): void
+    {
+        $currentUser = $this->makeUser('Current', 'User');
+
+        $senderIds = [];
+        $sentIds = [];
+        $suggestionIds = [];
+
+        for ($i = 1; $i <= 5; $i++) {
+            $sender = $this->makeUser("Sender{$i}", 'Test');
+            $senderIds[] = $sender->id;
+            Connection::create([
+                'sender_id' => $sender->id,
+                'receiver_id' => $currentUser->id,
+                'status' => Connection::STATUS_PENDING,
+                'responded_at' => now()->subMinutes(10 - $i),
+            ]);
+
+            $recipient = $this->makeUser("Recipient{$i}", 'Test');
+            $sentIds[] = $recipient->id;
+            Connection::create([
+                'sender_id' => $currentUser->id,
+                'receiver_id' => $recipient->id,
+                'status' => Connection::STATUS_PENDING,
+            ]);
+
+            $candidate = $this->makeUser("Candidate{$i}", 'Suggest');
+            $suggestionIds[] = $candidate->id;
+        }
+
+        // 1. /api/connections/requests with cursor pagination
+        $reqP1 = $this->actingAs($currentUser, 'api')
+            ->getJson('/api/connections/requests?limit=2')
+            ->assertOk()
+            ->assertJsonCount(2, 'data')
+            ->assertJsonPath('total', 5)
+            ->assertJsonPath('pagination.has_more_pages', true);
+        $reqP2 = $this->actingAs($currentUser, 'api')
+            ->getJson('/api/connections/requests?limit=2&cursor='.$reqP1->json('pagination.next_cursor'))
+            ->assertOk()
+            ->assertJsonCount(2, 'data')
+            ->assertJsonPath('pagination.has_more_pages', true);
+        $reqP3 = $this->actingAs($currentUser, 'api')
+            ->getJson('/api/connections/requests?limit=2&cursor='.$reqP2->json('pagination.next_cursor'))
+            ->assertOk()
+            ->assertJsonCount(1, 'data')
+            ->assertJsonPath('pagination.has_more_pages', false)
+            ->assertJsonPath('pagination.next_cursor', null);
+        $returnedReqUserIds = array_merge(
+            array_column(array_column($reqP1->json('data'), 'user'), 'id'),
+            array_column(array_column($reqP2->json('data'), 'user'), 'id'),
+            array_column(array_column($reqP3->json('data'), 'user'), 'id'),
+        );
+        $this->assertSame(array_reverse($senderIds), $returnedReqUserIds);
+
+        // 2. /api/connections/sent-requests with cursor pagination
+        $sentP1 = $this->actingAs($currentUser, 'api')
+            ->getJson('/api/connections/sent-requests?limit=2')
+            ->assertOk()
+            ->assertJsonCount(2, 'data')
+            ->assertJsonPath('total', 5)
+            ->assertJsonPath('pagination.has_more_pages', true);
+        $sentP2 = $this->actingAs($currentUser, 'api')
+            ->getJson('/api/connections/sent-requests?limit=2&cursor='.$sentP1->json('pagination.next_cursor'))
+            ->assertOk()
+            ->assertJsonCount(2, 'data')
+            ->assertJsonPath('pagination.has_more_pages', true);
+        $sentP3 = $this->actingAs($currentUser, 'api')
+            ->getJson('/api/connections/sent-requests?limit=2&cursor='.$sentP2->json('pagination.next_cursor'))
+            ->assertOk()
+            ->assertJsonCount(1, 'data')
+            ->assertJsonPath('pagination.has_more_pages', false)
+            ->assertJsonPath('pagination.next_cursor', null);
+        $returnedSentUserIds = array_merge(
+            array_column(array_column($sentP1->json('data'), 'user'), 'id'),
+            array_column(array_column($sentP2->json('data'), 'user'), 'id'),
+            array_column(array_column($sentP3->json('data'), 'user'), 'id'),
+        );
+        $this->assertSame(array_reverse($sentIds), $returnedSentUserIds);
+
+        // 3. /api/connections/suggestions with cursor pagination
+        $sugP1 = $this->actingAs($currentUser, 'api')
+            ->getJson('/api/connections/suggestions?per_page=2')
+            ->assertOk()
+            ->assertJsonCount(2, 'data')
+            ->assertJsonPath('total', 5)
+            ->assertJsonPath('pagination.has_more_pages', true);
+        $sugP2 = $this->actingAs($currentUser, 'api')
+            ->getJson('/api/connections/suggestions?per_page=2&cursor='.$sugP1->json('pagination.next_cursor'))
+            ->assertOk()
+            ->assertJsonCount(2, 'data')
+            ->assertJsonPath('pagination.has_more_pages', true);
+        $sugP3 = $this->actingAs($currentUser, 'api')
+            ->getJson('/api/connections/suggestions?per_page=2&cursor='.$sugP2->json('pagination.next_cursor'))
+            ->assertOk()
+            ->assertJsonCount(1, 'data')
+            ->assertJsonPath('pagination.has_more_pages', false)
+            ->assertJsonPath('pagination.next_cursor', null);
+        $returnedSugUserIds = array_merge(
+            array_column(array_column($sugP1->json('data'), 'user'), 'id'),
+            array_column(array_column($sugP2->json('data'), 'user'), 'id'),
+            array_column(array_column($sugP3->json('data'), 'user'), 'id'),
+        );
+        $this->assertSame(array_reverse($suggestionIds), $returnedSugUserIds);
+    }
+
+    public function test_sent_requests_include_mutual_connections_and_sent_since(): void
+    {
+        $currentUser = $this->makeUser('Current', 'User');
+        $mutualFriend = $this->makeUser('Mutual', 'Friend');
+        $recipient = $this->makeUser('Pending', 'Recipient');
+
+        Connection::create([
+            'sender_id' => $currentUser->id,
+            'receiver_id' => $mutualFriend->id,
+            'status' => Connection::STATUS_ACCEPTED,
+            'responded_at' => now()->subDays(5),
+        ]);
+
+        Connection::create([
+            'sender_id' => $mutualFriend->id,
+            'receiver_id' => $recipient->id,
+            'status' => Connection::STATUS_ACCEPTED,
+            'responded_at' => now()->subDays(3),
+        ]);
+
+        $sentConnection = Connection::create([
+            'sender_id' => $currentUser->id,
+            'receiver_id' => $recipient->id,
+            'status' => Connection::STATUS_PENDING,
+        ]);
+
+        $response = $this->actingAs($currentUser, 'api')
+            ->getJson('/api/connections/sent-requests')
+            ->assertOk()
+            ->assertJsonCount(1, 'data')
+            ->assertJsonPath('data.0.user.id', $recipient->id)
+            ->assertJsonPath('data.0.sent_since', $sentConnection->created_at->format('d M, Y'))
+            ->assertJsonPath('data.0.mutual_connections_count', 1)
+            ->assertJsonPath('data.0.mutual_connections.0.id', $mutualFriend->id);
+
+        $this->assertNotEmpty($response->json('data.0.requested_at'));
+    }
+
+    public function test_received_requests_include_mutual_connections_and_profession_title_fallback(): void
+    {
+        $currentUser = $this->makeUser('Current', 'User');
+        $mutualFriend = $this->makeUser('Mutual', 'Friend');
+
+        $sender = User::factory()->create([
+            'is_verified' => true,
+            'first_name' => 'Marcus',
+            'last_name' => 'Thorne',
+            'title' => null,
+        ]);
+        UserProfile::create([
+            'user_id' => $sender->id,
+            'profession' => ['Behavioral Health Specialist', 'Academic Lecturer'],
+        ]);
+
+        Connection::create([
+            'sender_id' => $currentUser->id,
+            'receiver_id' => $mutualFriend->id,
+            'status' => Connection::STATUS_ACCEPTED,
+            'responded_at' => now()->subDays(5),
+        ]);
+
+        Connection::create([
+            'sender_id' => $mutualFriend->id,
+            'receiver_id' => $sender->id,
+            'status' => Connection::STATUS_ACCEPTED,
+            'responded_at' => now()->subDays(3),
+        ]);
+
+        $receivedConnection = Connection::create([
+            'sender_id' => $sender->id,
+            'receiver_id' => $currentUser->id,
+            'status' => Connection::STATUS_PENDING,
+        ]);
+
+        $this->actingAs($currentUser, 'api')
+            ->getJson('/api/connections/requests')
+            ->assertOk()
+            ->assertJsonCount(1, 'data')
+            ->assertJsonPath('data.0.user.id', $sender->id)
+            ->assertJsonPath('data.0.user.title', 'Behavioral Health Specialist | Academic Lecturer')
+            ->assertJsonPath('data.0.sent_since', $receivedConnection->created_at->format('d M, Y'))
+            ->assertJsonPath('data.0.mutual_connections_count', 1)
+            ->assertJsonPath('data.0.mutual_connections.0.id', $mutualFriend->id);
+    }
+
+    public function test_auto_accepting_reverse_pending_request_notifies_original_sender(): void
+    {
+        Notification::fake();
+
+        config()->set('broadcasting.default', 'reverb');
+        config()->set('broadcasting.connections.reverb.app_id', '100001');
+        config()->set('broadcasting.connections.reverb.key', 'test-reverb-key');
+        config()->set('broadcasting.connections.reverb.secret', 'test-reverb-secret');
+
+        $originalSender = $this->makeUser('Original', 'Sender');
+        $acceptor = $this->makeUser('Current', 'Acceptor');
+
+        Connection::create([
+            'sender_id' => $originalSender->id,
+            'receiver_id' => $acceptor->id,
+            'status' => Connection::STATUS_PENDING,
+        ]);
+
+        $response = $this->actingAs($acceptor, 'api')->postJson('/api/connections/request', [
+            'user_id' => $originalSender->id,
+        ]);
+
+        $response
+            ->assertOk()
+            ->assertJsonPath('status', 'success')
+            ->assertJsonPath('message', 'Connection request accepted successfully.');
+
+        Notification::assertSentTo(
+            $originalSender,
+            ConnectionRequestAcceptedNotification::class,
+            function (ConnectionRequestAcceptedNotification $notification, array $channels) use ($originalSender, $acceptor): bool {
+                $this->assertContains('database', $channels);
+                $this->assertContains('broadcast', $channels);
+                $this->assertSame($acceptor->id, $notification->acceptor->id);
+                $this->assertSame($originalSender->id, $notification->connectionRequest->sender_id);
+
+                return true;
+            }
+        );
     }
 
     private function makeUser(?string $firstName = null, ?string $lastName = null): User
@@ -665,11 +1077,29 @@ class UserConnectionFlowTest extends TestCase
             'first_name' => $firstName ?? fake()->firstName(),
             'last_name' => $lastName ?? fake()->lastName(),
             'title' => fake()->jobTitle(),
+            'profile_image' => 'profile_photos/test.jpg',
         ]);
 
         $user->assignRole($role);
         UserProfile::create([
             'user_id' => $user->id,
+            'interests' => ['Neuroscience'],
+            'about' => 'Test bio',
+            'setup_education_completed' => true,
+            'setup_alerts_completed' => true,
+        ]);
+        $institution = Institution::firstOrCreate(
+            ['name' => 'Test University'],
+            ['type' => 'University', 'country' => 'Bangladesh', 'is_verified' => true],
+        );
+        Education::create([
+            'user_id' => $user->id,
+            'institution_id' => $institution->id,
+            'degree' => "Bachelor's Degree",
+            'field_study' => 'Neuroscience',
+            'start_month' => 'January',
+            'start_year' => '2020',
+            'is_current' => true,
         ]);
 
         return $user;

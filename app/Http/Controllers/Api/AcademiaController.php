@@ -2,22 +2,49 @@
 
 namespace App\Http\Controllers\Api;
 
+use App\Enums\IndustryJobPostStatus;
 use App\Http\Controllers\Controller;
+use App\Http\Resources\PostBaccalaureateCategoryResource;
+use App\Http\Resources\PostBaccalaureateProgramResource;
 use App\Http\Resources\StateResource;
+use App\Models\AcademiaPostBaccalaureateCategory;
 use App\Models\State;
+use Carbon\Carbon;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 
 class AcademiaController extends Controller
 {
-    public function getStates(): JsonResponse
+    public function getStates(Request $request): JsonResponse
     {
+        $today = Carbon::today()->toDateString();
+
         $states = State::withCount([
             'universities',
             'residencies',
             'facilities',
-            'jobs',
-        ])->get();
+            'postBaccalaureatePrograms',
+            'industryJobPosts as jobs_count' => function ($query) use ($today): void {
+                $query->where('status', IndustryJobPostStatus::PUBLISHED)
+                    ->where(function ($q) use ($today): void {
+                        $q->whereNull('announcement_start_date')
+                            ->orWhere('announcement_start_date', '<=', $today);
+                    })
+                    ->where(function ($q) use ($today): void {
+                        $q->whereNull('announcement_end_date')
+                            ->orWhere('announcement_end_date', '>=', $today);
+                    });
+            },
+        ])
+            ->when($request->filled('search'), function ($query) use ($request): void {
+                $search = $request->input('search');
+                $query->where(function ($q) use ($search): void {
+                    $q->where('name', 'LIKE', "%{$search}%")
+                        ->orWhere('code', 'LIKE', "%{$search}%");
+                });
+            })
+            ->orderBy('name')
+            ->get();
 
         return response()->json([
             'success' => true,
@@ -27,8 +54,27 @@ class AcademiaController extends Controller
 
     public function getStateDetails($code): JsonResponse
     {
+        $today = Carbon::today()->toDateString();
+
         $state = State::where('code', $code)
-            ->with(['universities', 'residencies', 'facilities', 'jobs'])
+            ->with(['universities', 'residencies', 'facilities', 'postBaccalaureatePrograms.categories'])
+            ->withCount([
+                'universities',
+                'residencies',
+                'facilities',
+                'postBaccalaureatePrograms',
+                'industryJobPosts as jobs_count' => function ($query) use ($today): void {
+                    $query->where('status', IndustryJobPostStatus::PUBLISHED)
+                        ->where(function ($q) use ($today): void {
+                            $q->whereNull('announcement_start_date')
+                                ->orWhere('announcement_start_date', '<=', $today);
+                        })
+                        ->where(function ($q) use ($today): void {
+                            $q->whereNull('announcement_end_date')
+                                ->orWhere('announcement_end_date', '>=', $today);
+                        });
+                },
+            ])
             ->firstOrFail();
 
         return response()->json([
@@ -60,16 +106,12 @@ class AcademiaController extends Controller
         }
 
         if ($degreeFilter !== 'All' && ! empty($degreeFilter)) {
-            $query->where(function ($q) use ($degreeFilter) {
+            $query->where(function ($q) use ($degreeFilter): void {
                 $q->whereJsonContains('psychology_degrees', $degreeFilter)
                     ->orWhereJsonContains('counseling_degrees', $degreeFilter)
                     ->orWhereJsonContains('neuroscience_degrees', $degreeFilter);
             });
         }
-
-        // if ($degreeFilter !== 'All' && !empty($degreeFilter)) {
-        //     $query->whereJsonContains('psychology_degrees', $degreeFilter);
-        // }
 
         // alphabetical order
         $query->orderBy('academia_universities.name', $sortOrder);
@@ -124,7 +166,15 @@ class AcademiaController extends Controller
         }
 
         if ($degreeFilter !== 'All' && ! empty($degreeFilter)) {
-            $query->whereJsonContains('degree_types', $degreeFilter);
+            if (in_array(strtolower($degreeFilter), ['residency', 'residencies', 'md-do'], true)) {
+                $query->where(function ($q): void {
+                    $q->whereJsonContains('degree_types', 'Residency')
+                        ->orWhereJsonContains('degree_types', 'Residencies')
+                        ->orWhereJsonContains('degree_types', 'MD-DO');
+                });
+            } else {
+                $query->whereJsonContains('degree_types', $degreeFilter);
+            }
         }
 
         // alphabetical order
@@ -135,6 +185,15 @@ class AcademiaController extends Controller
         $paginator->getCollection()->transform(function ($residency) use ($state) {
             $residency->state_name = $state->name;
             $residency->state_code = $state->code;
+
+            if (is_array($residency->degree_types)) {
+                $residency->degree_types = array_values(array_unique(array_map(
+                    static fn ($deg) => is_string($deg) && in_array(strtolower(trim($deg)), ['md-do', 'residencies'], true)
+                        ? 'Residency'
+                        : $deg,
+                    $residency->degree_types
+                )));
+            }
 
             return $residency;
         });
@@ -180,13 +239,9 @@ class AcademiaController extends Controller
 
         $query = $state->facilities();
 
-        $query->when($type, function ($q) use ($type) {
-            return $q->where('type', $type);
-        });
+        $query->when($type, fn ($q) => $q->where('type', $type));
 
-        $query->when($search !== '', function ($q) use ($search) {
-            return $q->where('academia_facilities.name', 'like', '%'.$search.'%');
-        });
+        $query->when($search !== '', fn ($q) => $q->where('academia_facilities.name', 'like', '%'.$search.'%'));
 
         // alphabetical order
         $query->orderBy('academia_facilities.name', $sortOrder);
@@ -240,7 +295,7 @@ class AcademiaController extends Controller
 
         $baseQuery = $state->jobs();
         if ($search !== '') {
-            $baseQuery->where(function ($q) use ($search) {
+            $baseQuery->where(function ($q) use ($search): void {
                 $q->where('title', 'like', "%$search%")
                     ->orWhere('company_name', 'like', "%$search%");
             });
@@ -282,6 +337,122 @@ class AcademiaController extends Controller
                 'search' => $search !== '' ? $search : null,
                 'sort' => $sortOrder,
             ],
+        ], 200);
+    }
+
+    public function getCities(Request $request, string $code): JsonResponse
+    {
+        $state = State::where('code', $code)->first();
+
+        if (! $state) {
+            return response()->json([
+                'status' => 'error',
+                'message' => 'State not found',
+            ], 404);
+        }
+
+        $cities = $state->cities()
+            ->when($request->filled('search'), function ($query) use ($request): void {
+                $query->where('name', 'LIKE', '%'.$request->input('search').'%');
+            })
+            ->orderBy('name')
+            ->get(['id', 'name']);
+
+        return response()->json([
+            'success' => true,
+            'message' => 'Cities retrieved successfully.',
+            'data' => $cities,
+            'total' => $cities->count(),
+            'state' => [
+                'id' => $state->id,
+                'name' => $state->name,
+                'code' => $state->code,
+            ],
+        ], 200);
+    }
+
+    public function getPostBaccalaureatePrograms(Request $request, string $code): JsonResponse
+    {
+        $categoryFilter = trim((string) $request->query('category', $request->query('degree', 'All')));
+        $search = trim((string) $request->query('search', ''));
+        $perPage = max(1, min($request->integer('limit', $request->integer('per_page', 15)), 100));
+        $sortOrder = strtolower((string) $request->query('sort', 'asc')) === 'desc' ? 'desc' : 'asc';
+
+        $state = State::where('code', $code)->first();
+
+        if (! $state) {
+            return response()->json([
+                'status' => 'error',
+                'message' => 'State not found',
+            ], 404);
+        }
+
+        $query = $state->postBaccalaureatePrograms()
+            ->with(['state', 'categories']);
+
+        if ($search !== '') {
+            $query->where(function ($q) use ($search): void {
+                $q->where('academia_post_baccalaureate_programs.program_name', 'like', '%'.$search.'%')
+                    ->orWhere('academia_post_baccalaureate_programs.location', 'like', '%'.$search.'%')
+                    ->orWhereHas('categories', function ($catQuery) use ($search): void {
+                        $catQuery->where('academia_post_baccalaureate_categories.name', 'like', '%'.$search.'%');
+                    });
+            });
+        }
+
+        if ($categoryFilter !== '' && strcasecmp($categoryFilter, 'All') !== 0) {
+            $query->whereHas('categories', function ($catQuery) use ($categoryFilter): void {
+                if (ctype_digit($categoryFilter)) {
+                    $catQuery->where('academia_post_baccalaureate_categories.id', (int) $categoryFilter);
+                } else {
+                    $catQuery->where('academia_post_baccalaureate_categories.name', $categoryFilter);
+                }
+            });
+        }
+
+        $query->orderBy('academia_post_baccalaureate_programs.program_name', $sortOrder)
+            ->orderBy('academia_post_baccalaureate_programs.id', $sortOrder);
+
+        $paginator = $query->paginate($perPage);
+
+        $categories = AcademiaPostBaccalaureateCategory::query()
+            ->active()
+            ->ordered()
+            ->get();
+
+        return response()->json([
+            'success' => true,
+            'message' => 'Post-baccalaureate programs retrieved successfully.',
+            'status' => 'success',
+            'data' => PostBaccalaureateProgramResource::collection($paginator->items())->resolve($request),
+            'categories' => PostBaccalaureateCategoryResource::collection($categories)->resolve($request),
+            'stats' => [
+                'total_programs' => $paginator->total(),
+            ],
+            'total' => $paginator->total(),
+            'limit' => $paginator->perPage(),
+            'current_page' => $paginator->currentPage(),
+            'total_page' => $paginator->lastPage(),
+            'last_page' => $paginator->lastPage(),
+            'filters' => [
+                'applied_category' => $categoryFilter,
+                'search' => $search !== '' ? $search : null,
+                'sort' => $sortOrder,
+            ],
+        ], 200);
+    }
+
+    public function getPostBaccalaureateCategories(Request $request): JsonResponse
+    {
+        $categories = AcademiaPostBaccalaureateCategory::query()
+            ->active()
+            ->ordered()
+            ->get();
+
+        return response()->json([
+            'success' => true,
+            'message' => 'Post-baccalaureate categories retrieved successfully.',
+            'data' => PostBaccalaureateCategoryResource::collection($categories)->resolve($request),
         ], 200);
     }
 }

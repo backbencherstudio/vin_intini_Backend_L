@@ -51,10 +51,10 @@ class WestVirginiaDataSeeder extends Seeder
         }
 
         $residencies = [
-            ['name' => 'Charleston Area Medical Center/CAMC Institute for Academic Medicine', 'loc' => 'Charleston', 'deg' => ['MD-DO']],
-            ['name' => 'West Virginia University', 'loc' => 'Morgantown', 'deg' => ['MD-DO']],
-            ['name' => 'Marshall University School of Medicine', 'loc' => 'Huntington', 'deg' => ['MD-DO']],
-            ['name' => 'Marshall Community Health Consortium', 'loc' => 'Pt. Pleasant', 'deg' => ['MD-DO']],
+            ['name' => 'Charleston Area Medical Center/CAMC Institute for Academic Medicine', 'loc' => 'Charleston', 'deg' => ['Residency']],
+            ['name' => 'West Virginia University', 'loc' => 'Morgantown', 'deg' => ['Residency']],
+            ['name' => 'Marshall University School of Medicine', 'loc' => 'Huntington', 'deg' => ['Residency']],
+            ['name' => 'Marshall Community Health Consortium', 'loc' => 'Pt. Pleasant', 'deg' => ['Residency']],
             ['name' => 'Marshall University School of Medicine', 'loc' => 'Huntington', 'deg' => ['MD-PhD']],
             ['name' => 'West Virginia University School of Medicine', 'loc' => 'Morgantown', 'deg' => ['MD-PhD']],
         ];

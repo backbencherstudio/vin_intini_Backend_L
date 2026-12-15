@@ -4,6 +4,7 @@ namespace App\Jobs;
 
 use App\Models\LoginActivity;
 use App\Models\User;
+use App\Services\Security\SecurityAuditService;
 use Illuminate\Bus\Queueable;
 use Illuminate\Foundation\Bus\Dispatchable;
 use Illuminate\Queue\InteractsWithQueue;
@@ -15,32 +16,18 @@ class LogLoginJob
 {
     use Dispatchable, InteractsWithQueue, Queueable, SerializesModels;
 
-    protected $userId;
+    public function __construct(
+        protected $userId,
+        protected $ip,
+        protected $userAgent,
+        protected $tokenId = null,
+        protected $status = 'Successful',
+        protected $customDevice = null,
+        protected $customPlatform = null,
+        protected $deviceTokenHash = null,
+    ) {}
 
-    protected $ip;
-
-    protected $userAgent;
-
-    protected $tokenId;
-
-    protected $status;
-
-    protected $customDevice;
-
-    protected $customPlatform;
-
-    public function __construct($userId, $ip, $userAgent, $tokenId = null, $status = 'Successful', $customDevice = null, $customPlatform = null)
-    {
-        $this->userId = $userId;
-        $this->ip = $ip;
-        $this->userAgent = $userAgent;
-        $this->tokenId = $tokenId;
-        $this->status = $status;
-        $this->customDevice = $customDevice;
-        $this->customPlatform = $customPlatform;
-    }
-
-    public function handle()
+    public function handle(): void
     {
         $agent = new Agent;
         $agent->setUserAgent($this->userAgent);
@@ -48,12 +35,12 @@ class LogLoginJob
         $platform = $agent->platform();
 
         if ($this->customDevice) {
-            $device = $this->customDevice . ($this->customPlatform ? ' (' . $this->customPlatform . ')' : '');
+            $device = $this->customDevice.($this->customPlatform ? ' ('.$this->customPlatform.')' : '');
             $browser = 'Native Mobile App';
         } else {
             if ($agent->isPhone() || $agent->isTablet()) {
                 $brand = $agent->device();
-                $device = ($brand && $brand != 'WebKit') ? $brand . ' (' . $platform . ')' : $platform;
+                $device = ($brand && $brand != 'WebKit') ? $brand.' ('.$platform.')' : $platform;
             } else {
                 $device = $platform ?: 'Unknown Device';
             }
@@ -61,27 +48,61 @@ class LogLoginJob
         }
 
         $loc = Location::get($this->ip);
-        $locationName = $loc ? $loc->cityName . ', ' . $loc->countryName : 'Unknown';
+        $locationName = $loc ? $loc->cityName.', '.$loc->countryName : 'Unknown';
 
         $user = User::find($this->userId);
-        if (!$user) {
+        if (! $user) {
             return;
         }
 
-        $isNewUser = $user->created_at->gt(now()->subMinutes(5));
-
-        $isAlreadyTrusted = LoginActivity::where('user_id', $this->userId)
+        $hasPriorSuccessfulLogin = LoginActivity::where('user_id', $this->userId)
             ->where('status', 'Successful')
-            ->where('device', $device)
-            ->where('location', $locationName)
-            ->where('is_trusted', true)
             ->exists();
 
-        $shouldBeTrusted = ($isNewUser || $isAlreadyTrusted);
+        $isFirstLogin = ! $hasPriorSuccessfulLogin;
+
+        if (is_string($this->deviceTokenHash) && $this->deviceTokenHash !== '') {
+            $isAlreadyTrusted = LoginActivity::where('user_id', $this->userId)
+                ->where('status', 'Successful')
+                ->where('device_token_hash', $this->deviceTokenHash)
+                ->where('is_trusted', true)
+                ->where('is_resolved', true)
+                ->exists();
+        } else {
+            $isAlreadyTrusted = LoginActivity::where('user_id', $this->userId)
+                ->where('status', 'Successful')
+                ->whereNull('device_token_hash')
+                ->where('device', $device)
+                ->where('browser', $browser)
+                ->where('location', $locationName)
+                ->where('is_trusted', true)
+                ->where('is_resolved', true)
+                ->exists();
+        }
+
+        $shouldBeTrusted = ($isFirstLogin || $isAlreadyTrusted);
+
+        // Deactivate previous active sessions for the exact same recognized device
+        if ($this->status === 'Successful') {
+            $sameDeviceQuery = LoginActivity::where('user_id', $this->userId)
+                ->where('status', 'Successful')
+                ->where('is_active', true);
+
+            if (is_string($this->deviceTokenHash) && $this->deviceTokenHash !== '') {
+                $sameDeviceQuery->where('device_token_hash', $this->deviceTokenHash);
+            } else {
+                $sameDeviceQuery->whereNull('device_token_hash')
+                    ->where('device', $device)
+                    ->where('browser', $browser);
+            }
+
+            $sameDeviceQuery->update(['is_active' => false]);
+        }
 
         $activity = LoginActivity::create([
             'user_id' => $this->userId,
             'token_id' => $this->tokenId,
+            'device_token_hash' => $this->deviceTokenHash,
             'device' => $device ?: 'Unknown Device',
             'browser' => $browser ?: 'Unknown Browser',
             'ip_address' => $this->ip,
@@ -93,73 +114,20 @@ class LogLoginJob
             'is_resolved' => $shouldBeTrusted,
         ]);
 
-        if ($this->status === 'Successful') {
-            if (!$shouldBeTrusted) {
-                SendLoginAlertEmailJob::dispatch($activity);
-            }
+        app(SecurityAuditService::class)->log(
+            $user,
+            $this->status === 'Successful' ? 'login_success' : 'login_failed',
+            [
+                'device' => $activity->device,
+                'browser' => $activity->browser,
+                'location' => $locationName,
+                'trusted' => $shouldBeTrusted,
+            ],
+            $this->status === 'Successful' ? ($shouldBeTrusted ? 'info' : 'warning') : 'warning',
+        );
+
+        if ($this->status === 'Successful' && ! $shouldBeTrusted) {
+            SendLoginAlertEmailJob::dispatch($activity);
         }
     }
-
-    // public function handle()
-    // {
-    //     $agent = new Agent;
-    //     $agent->setUserAgent($this->userAgent);
-
-    //     $platform = $agent->platform();
-    //     $browser = $agent->browser();
-
-    //     if ($this->customDevice) {
-    //         $device = $this->customDevice.($this->customPlatform ? ' ('.$this->customPlatform.')' : '');
-    //         $browser = 'Native Mobile App';
-    //     } else {
-    //         if ($agent->isPhone() || $agent->isTablet()) {
-    //             $brand = $agent->device();
-    //             $device = ($brand && $brand != 'WebKit') ? $brand.' ('.$platform.')' : $platform;
-    //         } else {
-    //             $device = $platform ?: 'Unknown Device';
-    //         }
-    //         $browser = $agent->browser() ?: 'Unknown Browser';
-    //     }
-
-    //     // if ($agent->isPhone() || $agent->isTablet()) {
-    //     //     $brand = $agent->device();
-    //     //     $device = ($brand && $brand != 'WebKit') ? $brand . ' (' . $platform . ')' : $platform;
-    //     // } else {
-    //     //     $device = $platform;
-    //     // }
-
-    //     $loc = Location::get($this->ip);
-    //     $locationName = $loc ? $loc->cityName.', '.$loc->countryName : 'Unknown';
-
-    //     $activity = LoginActivity::create([
-    //         'user_id' => $this->userId,
-    //         'token_id' => $this->tokenId,
-    //         'device' => $device ?: 'Unknown Device',
-    //         'browser' => $browser ?: 'Unknown Browser',
-    //         'ip_address' => $this->ip,
-    //         'location' => $locationName,
-    //         'login_at' => now(),
-    //         'status' => $this->status,
-    //         'is_active' => ($this->status === 'Successful'),
-    //         'is_trusted' => User::find($this->userId)?->created_at->gt(now()->subMinutes(5)) ? true : false,
-    //     ]);
-
-    //     // base on the status, send an email alert if it's a successful login
-    //     if ($this->status === 'Successful') {
-    //         $user = User::find($this->userId);
-
-    //         if ($user && $user->created_at->lt(now()->subMinutes(5))) {
-    //             $seenBefore = LoginActivity::where('user_id', $user->id)
-    //                 ->where('status', 'Successful')
-    //                 ->where('location', $locationName)
-    //                 ->where('device', $device)
-    //                 ->where('is_trusted', true)
-    //                 ->exists();
-
-    //             if (! $seenBefore) {
-    //                 SendLoginAlertEmailJob::dispatch($activity);
-    //             }
-    //         }
-    //     }
-    // }
 }

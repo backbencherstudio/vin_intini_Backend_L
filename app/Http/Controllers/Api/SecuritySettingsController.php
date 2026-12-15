@@ -2,19 +2,30 @@
 
 namespace App\Http\Controllers\Api;
 
+use App\Enums\OtpType;
 use App\Http\Controllers\Controller;
+use App\Models\DeletedAccountLog;
 use App\Models\LoginActivity;
+use App\Models\Otp;
+use App\Models\SecurityAuditLog;
 use App\Models\User;
+use App\Notifications\AccountDeletionRequestedNotification;
+use App\Services\Account\AccountClosureBillingService;
+use App\Services\Auth\DeviceTrustService;
+use App\Services\Auth\RefreshTokenService;
+use App\Services\Auth\SessionIssuanceService;
+use App\Services\Security\SecurityAuditService;
 use Carbon\Carbon;
+use Illuminate\Auth\Events\Login;
+use Illuminate\Contracts\View\Factory;
+use Illuminate\Contracts\View\View;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\URL;
 use Illuminate\Validation\Rules\Password;
-use App\Models\DeletedAccountLog;
-use App\Mail\AccountDeletionRequestedMail;
-use Illuminate\Support\Facades\Mail;
-use Tymon\JWTAuth\Facades\JWTAuth;
 
 class SecuritySettingsController extends Controller
 {
@@ -38,13 +49,18 @@ class SecuritySettingsController extends Controller
         $suspiciousId = null;
         $canResolveFromHere = true;
 
+        $trustedCombinations = LoginActivity::where('user_id', $user->id)
+            ->where('status', 'Successful')
+            ->where('is_trusted', true)
+            ->select('device', 'location')
+            ->distinct()
+            ->get()
+            ->map(fn ($item): string => $item->device.'|'.$item->location)
+            ->toArray();
+
         foreach ($unresolvedLogins as $login) {
-            $seenBefore = LoginActivity::where('user_id', $user->id)
-                ->where('status', 'Successful')
-                ->where('location', $login->location)
-                ->where('device', $login->device)
-                ->where('is_trusted', true)
-                ->exists();
+            $currentCombo = $login->device.'|'.$login->location;
+            $seenBefore = in_array($currentCombo, $trustedCombinations);
 
             if (! $seenBefore) {
                 $isSuspicious = true;
@@ -73,7 +89,10 @@ class SecuritySettingsController extends Controller
             $canResolveFromHere = true;
         }
 
-        $score = 20;
+        $score = 10;
+        if ($user->has_password) {
+            $score += 10;
+        }
         if ($is2faEnabled) {
             $score += 40;
         }
@@ -94,9 +113,14 @@ class SecuritySettingsController extends Controller
         if (! $user->two_factor_confirmed_at) {
             $backupCodesCountText = 'Enable 2FA to generate backup codes';
         } else {
-            $recoveryCodes = $user->two_factor_recovery_codes
-                ? json_decode(decrypt($user->two_factor_recovery_codes), true)
-                : [];
+            $recoveryCodes = [];
+            if ($user->two_factor_recovery_codes) {
+                try {
+                    $recoveryCodes = json_decode(decrypt($user->two_factor_recovery_codes), true) ?: [];
+                } catch (\Throwable) {
+                    $recoveryCodes = [];
+                }
+            }
 
             $remaining = count($recoveryCodes);
             $used = 10 - $remaining;
@@ -110,6 +134,11 @@ class SecuritySettingsController extends Controller
             ->where('updated_at', '>=', now()->subMinutes($rollingMinutes))
             ->count();
 
+        $currentActivity = $currentTokenId
+            ? LoginActivity::where('user_id', $user->id)->where('token_id', $currentTokenId)->first()
+            : null;
+        $isCurrentSessionTrusted = $currentActivity ? (bool) $currentActivity->is_trusted : (! $currentTokenId);
+
         return response()->json([
             'success' => true,
             'data' => [
@@ -119,19 +148,20 @@ class SecuritySettingsController extends Controller
                     'last_checked' => now()->toISOString(),
                 ],
                 'has_password' => (bool) $user->has_password,
-                'password_strength' => 'Strong',
+                'password_strength' => $user->has_password ? 'Strong' : 'Not set',
                 'two_factor_auth' => $is2faEnabled ? 'Enabled' : 'Disabled',
                 // 'active_sessions' => LoginActivity::where('user_id', $user->id)->where('is_active', true)->count() . ' active devices',
-                'active_sessions' => $activeCount . ' active devices',
+                'active_sessions' => $activeCount.' active devices',
                 'account_recovery' => $isRecoveryVerified ? 'Email verified' : 'Not verified',
                 'login_activity' => $suspiciousStatus,
                 // 'suspicious_id' => $suspiciousId,
                 'is_suspicious' => $isSuspicious,
-                'can_resolve_from_here' => $canResolveFromHere,
-                'two_factor_enabled' => $user->two_factor_confirmed_at ? true : false,
+                'can_resolve_from_here' => $canResolveFromHere && $isCurrentSessionTrusted,
+                'is_current_session_trusted' => $isCurrentSessionTrusted,
+                'two_factor_enabled' => (bool) $user->two_factor_confirmed_at,
                 'backup_codes_count' => $backupCodesCountText,
                 'recovery_email' => $user->recovery_email,
-                'recovery_email_verified' => $user->recovery_email_verified_at ? true : false,
+                'recovery_email_verified' => (bool) $user->recovery_email_verified_at,
             ],
         ]);
     }
@@ -153,15 +183,15 @@ class SecuritySettingsController extends Controller
             ->select('device', 'location')
             ->distinct()
             ->get()
-            ->map(fn($item) => $item->device . '|' . $item->location)
+            ->map(fn ($item): string => $item->device.'|'.$item->location)
             ->toArray();
 
         $suspiciousList = [];
 
         foreach ($unresolvedLogins as $login) {
-            $currentCombo = $login->device . '|' . $login->location;
+            $currentCombo = $login->device.'|'.$login->location;
 
-            if (!in_array($currentCombo, $trustedCombinations)) {
+            if (! in_array($currentCombo, $trustedCombinations)) {
 
                 $isMobile = ($login->browser === 'Native Mobile App');
 
@@ -172,7 +202,7 @@ class SecuritySettingsController extends Controller
                     'location' => $login->location,
                     'ip_address' => $login->ip_address,
                     'is_mobile' => $isMobile,
-                    'login_at' => Carbon::parse($login->login_at)->toISOString(),
+                    'login_at' => $login->login_at ? Carbon::parse($login->login_at)->toISOString() : null,
                     'warning_message' => "Unrecognized login from {$login->location}",
                 ];
             }
@@ -200,7 +230,7 @@ class SecuritySettingsController extends Controller
             ->orderBy('updated_at', 'desc')
             ->get();
 
-        $items = $sessions->map(function ($activity) use ($currentTokenId) {
+        $items = $sessions->map(function ($activity) use ($currentTokenId): array {
             $isCurrent = $activity->token_id === $currentTokenId;
 
             $isMobile = ($activity->browser === 'Native Mobile App');
@@ -238,7 +268,7 @@ class SecuritySettingsController extends Controller
             ->select('device', 'location')
             ->distinct()
             ->get()
-            ->map(fn($item) => $item->device . '|' . $item->location)
+            ->map(fn ($item): string => $item->device.'|'.$item->location)
             ->toArray();
 
         $paginator = LoginActivity::where('user_id', $user->id)
@@ -251,26 +281,26 @@ class SecuritySettingsController extends Controller
             ELSE 5
             END ASC
         ", [$currentTokenId])
-                ->orderBy('login_at', 'desc')
-                ->paginate($perPage);
+            ->orderBy('login_at', 'desc')
+            ->paginate($perPage);
 
-        $items = collect($paginator->items())->map(function ($activity) use ($currentTokenId, $trustedCombinations) {
+        $items = collect($paginator->items())->map(function ($activity) use ($currentTokenId, $trustedCombinations): array {
             $isCurrent = $activity->token_id === $currentTokenId;
             $isActive = (bool) $activity->is_active;
             $isTrusted = (bool) $activity->is_trusted;
             $isResolved = (bool) $activity->is_resolved;
 
-            $currentCombo = $activity->device . '|' . $activity->location;
+            $currentCombo = $activity->device.'|'.$activity->location;
 
             $isSuspicious = (
                 $activity->status === 'Successful' &&
-                !$isResolved &&
-                !in_array($currentCombo, $trustedCombinations)
+                ! $isResolved &&
+                ! in_array($currentCombo, $trustedCombinations)
             );
 
             $isBlocked = (
                 $activity->status === 'Blocked' ||
-                ($activity->status === 'Successful' && !$isActive && $isResolved && !$isTrusted)
+                ($activity->status === 'Successful' && ! $isActive && $isResolved && ! $isTrusted)
             );
 
             if ($isTrusted) {
@@ -336,10 +366,10 @@ class SecuritySettingsController extends Controller
             ->where('user_id', $user->id)
             ->first();
 
-        if (!$activity) {
+        if (! $activity) {
             return response()->json([
                 'success' => false,
-                'message' => 'Activity details not found.'
+                'message' => 'Activity details not found.',
             ], 404);
         }
 
@@ -381,6 +411,10 @@ class SecuritySettingsController extends Controller
 
     public function revokeSession($id): JsonResponse
     {
+        $currentTokenId = auth('api')->check()
+            ? auth('api')->payload()->get('jti')
+            : session()->getId();
+
         $session = LoginActivity::where('id', $id)
             ->where('user_id', auth()->id())
             ->where('is_active', true)
@@ -390,7 +424,20 @@ class SecuritySettingsController extends Controller
             return response()->json(['success' => false, 'message' => 'Session not found or already revoked.'], 404);
         }
 
+        if ($session->token_id === $currentTokenId) {
+            return response()->json([
+                'success' => false,
+                'message' => 'You cannot revoke your current active session.',
+            ], 403);
+        }
+
         $session->update(['is_active' => false]);
+        app(RefreshTokenService::class)->revokeForActivities([$session->id]);
+        $this->blacklistTokenIds([$session->token_id]);
+        app(SecurityAuditService::class)->log(auth()->id(), 'session_revoked', [
+            'activity_id' => $session->id,
+            'device' => $session->device,
+        ]);
 
         return response()->json([
             'success' => true,
@@ -404,10 +451,21 @@ class SecuritySettingsController extends Controller
             ? auth('api')->payload()->get('jti')
             : session()->getId();
 
-        LoginActivity::where('user_id', auth()->id())
-            ->where('token_id', '!=', $currentTokenId)
-            ->where('is_active', true)
-            ->update(['is_active' => false]);
+        $otherSessions = LoginActivity::where('user_id', auth()->id())
+            ->where(function ($query) use ($currentTokenId): void {
+                $query->where('token_id', '!=', $currentTokenId)
+                    ->orWhereNull('token_id');
+            })
+            ->where('is_active', true);
+
+        $tokenIds = (clone $otherSessions)->pluck('token_id')->all();
+        $activityIds = (clone $otherSessions)->pluck('id')->all();
+        $otherSessions->update(['is_active' => false]);
+        app(RefreshTokenService::class)->revokeForActivities($activityIds);
+        $this->blacklistTokenIds($tokenIds);
+        app(SecurityAuditService::class)->log(auth()->id(), 'sessions_signed_out_all', [
+            'count' => count($activityIds),
+        ], 'warning');
 
         return response()->json([
             'success' => true,
@@ -438,7 +496,14 @@ class SecuritySettingsController extends Controller
             ], 403);
         }
 
+        app(RefreshTokenService::class)->revokeForActivities([$activity->id]);
+
+        if ($activity->is_active && $activity->token_id) {
+            $this->blacklistTokenIds([$activity->token_id]);
+        }
+
         $activity->delete();
+        app(SecurityAuditService::class)->log($user, 'login_activity_deleted', ['activity_id' => (int) $id]);
 
         return response()->json([
             'success' => true,
@@ -454,16 +519,64 @@ class SecuritySettingsController extends Controller
             ? auth('api')->payload()->get('jti')
             : session()->getId();
 
-        LoginActivity::where('user_id', $user->id)
-            ->where(function ($query) use ($currentTokenId) {
+        $otherActivities = LoginActivity::where('user_id', $user->id)
+            ->where(function ($query) use ($currentTokenId): void {
                 $query->where('token_id', '!=', $currentTokenId)
                     ->orWhereNull('token_id');
-            })
-            ->delete();
+            });
+
+        $activeTokens = (clone $otherActivities)
+            ->where('is_active', true)
+            ->pluck('token_id')
+            ->all();
+        $activityIds = (clone $otherActivities)->pluck('id')->all();
+        app(RefreshTokenService::class)->revokeForActivities($activityIds);
+        $this->blacklistTokenIds($activeTokens);
+
+        $deletedCount = $otherActivities->delete();
+        app(SecurityAuditService::class)->log($user, 'login_activities_cleared', ['deleted_count' => $deletedCount], 'warning');
 
         return response()->json([
             'success' => true,
             'message' => 'All other login activities for your account have been cleared.',
+        ]);
+    }
+
+    public function bulkDeleteLoginActivities(Request $request): JsonResponse
+    {
+        $validated = $request->validate([
+            'ids' => 'required|array|min:1',
+            'ids.*' => 'integer',
+        ]);
+
+        $user = auth()->user();
+
+        $currentTokenId = auth('api')->check()
+            ? auth('api')->payload()->get('jti')
+            : session()->getId();
+
+        $targetQuery = LoginActivity::where('user_id', $user->id)
+            ->whereIn('id', $validated['ids'])
+            ->where(function ($query) use ($currentTokenId): void {
+                $query->where('token_id', '!=', $currentTokenId)
+                    ->orWhereNull('token_id');
+            });
+
+        $activeTokens = (clone $targetQuery)
+            ->where('is_active', true)
+            ->pluck('token_id')
+            ->all();
+        $activityIds = (clone $targetQuery)->pluck('id')->all();
+        app(RefreshTokenService::class)->revokeForActivities($activityIds);
+        $this->blacklistTokenIds($activeTokens);
+
+        $deletedCount = $targetQuery->delete();
+        app(SecurityAuditService::class)->log($user, 'login_activities_bulk_deleted', ['deleted_count' => $deletedCount]);
+
+        return response()->json([
+            'success' => true,
+            'message' => "{$deletedCount} login activity record(s) deleted successfully.",
+            'deleted_count' => $deletedCount,
         ]);
     }
 
@@ -481,6 +594,10 @@ class SecuritySettingsController extends Controller
                 'is_resolved' => true,
                 'is_trusted' => true,
             ]);
+            app(SecurityAuditService::class)->log(auth()->id(), 'device_trusted', [
+                'activity_id' => $activity->id,
+                'device' => $activity->device,
+            ]);
 
             return response()->json(['success' => true, 'message' => 'Device marked as trusted.']);
         }
@@ -493,13 +610,15 @@ class SecuritySettingsController extends Controller
      */
     public function resolveAllActivities(): JsonResponse
     {
-        LoginActivity::where('user_id', auth()->id())
+        $updated = LoginActivity::where('user_id', auth()->id())
             ->where('status', 'Successful')
             ->where('is_resolved', false)
             ->update([
                 'is_resolved' => true,
                 'is_trusted' => true,
             ]);
+
+        app(SecurityAuditService::class)->log(auth()->id(), 'devices_trusted_all', ['count' => $updated]);
 
         return response()->json(['success' => true, 'message' => 'All activities marked as trusted.']);
     }
@@ -511,28 +630,53 @@ class SecuritySettingsController extends Controller
     {
         $user = auth()->user();
 
+        $currentTokenId = auth('api')->check()
+            ? auth('api')->payload()->get('jti')
+            : session()->getId();
+
         $activity = LoginActivity::where('id', $id)
             ->where('user_id', $user->id)
             ->first();
 
-        if ($activity) {
-            $activity->update([
-                'is_active' => false,
-                'is_resolved' => true,
-                'is_trusted' => false,
-            ]);
-
-            return response()->json([
-                'success' => true,
-                'message' => 'The suspicious session has been blocked successfully. We recommend changing your password as soon as possible.',
-                'action_required' => 'change_password',
-            ]);
+        if (! $activity) {
+            return response()->json(['success' => false, 'message' => 'Activity not found.'], 404);
         }
 
-        return response()->json(['success' => false, 'message' => 'Activity not found.'], 404);
+        if ($activity->token_id === $currentTokenId) {
+            return response()->json([
+                'success' => false,
+                'message' => 'You cannot secure or block your current active session.',
+            ], 403);
+        }
+
+        $activity->update([
+            'is_active' => false,
+            'is_resolved' => true,
+            'is_trusted' => false,
+        ]);
+
+        if ($activity->device_token_hash) {
+            LoginActivity::where('user_id', $user->id)
+                ->where('device_token_hash', $activity->device_token_hash)
+                ->update(['is_trusted' => false]);
+        }
+
+        app(RefreshTokenService::class)->revokeForActivities([$activity->id]);
+        $this->blacklistTokenIds([$activity->token_id]);
+        app(SecurityAuditService::class)->log($user, 'suspicious_session_blocked', [
+            'activity_id' => $activity->id,
+            'device' => $activity->device,
+            'ip' => $activity->ip_address,
+        ], 'critical');
+
+        return response()->json([
+            'success' => true,
+            'message' => 'The suspicious session has been blocked successfully. We recommend changing your password as soon as possible.',
+            'action_required' => 'change_password',
+        ]);
     }
 
-    public function resolveFromEmail(Request $request, $id)
+    public function resolveFromEmail(Request $request, $id): Factory|View|null
     {
         $activity = LoginActivity::findOrFail($id);
 
@@ -544,15 +688,22 @@ class SecuritySettingsController extends Controller
         $action = $request->query('action');
 
         if ($action === 'trust') {
-            $activity->update(['is_resolved' => true, 'is_trusted' => true]);
+            // Opening the link only asks for confirmation; email security scanners prefetch GET
+            // links, so the device is trusted only when the user presses the button (signed POST).
+            $confirmUrl = URL::temporarySignedRoute(
+                'security.email-resolve.trust',
+                now()->addMinutes(20),
+                ['id' => $activity->id]
+            );
 
-            return view('security.resolution', ['type' => 'trust']);
+            return view('security.resolution', [
+                'type' => 'confirm_trust',
+                'confirmUrl' => $confirmUrl,
+                'device' => $activity->device,
+            ]);
         }
 
         if ($action === 'block') {
-            $activity->update(['is_active' => false]);
-            LoginActivity::where('user_id', $activity->user_id)->update(['is_active' => false]);
-
             $postUrl = URL::temporarySignedRoute(
                 'security.update-password',
                 now()->addMinutes(20),
@@ -565,20 +716,42 @@ class SecuritySettingsController extends Controller
                 'user_id' => $activity->user_id,
             ]);
         }
+
+        return null;
     }
 
-    // This method handles the password update after the user clicks "No, it wasn't me" in the email alert.
-    public function updatePasswordFromAlert(Request $request)
+    // Trusts the device once the user confirms on the page shown by resolveFromEmail().
+    public function confirmTrustFromEmail(Request $request, $id): Factory|View
     {
-        $activityId = $request->query('activity_id');
+        $activity = LoginActivity::findOrFail($id);
+
+        if ($activity->is_resolved) {
+            return view('security.resolution', ['type' => 'expired']);
+        }
+
+        $activity->update(['is_resolved' => true, 'is_trusted' => true]);
+        app(SecurityAuditService::class)->log($activity->user_id, 'device_trusted_via_email', [
+            'activity_id' => $activity->id,
+            'device' => $activity->device,
+        ]);
+
+        return view('security.resolution', ['type' => 'trust']);
+    }
+
+    // This method handles the password update after the user confirms securing their account from the email alert.
+    public function updatePasswordFromAlert(Request $request): Factory|View
+    {
+        $activityId = (int) $request->query('activity_id');
+        $signedUserId = (int) $request->query('user_id');
         $activity = LoginActivity::findOrFail($activityId);
+
+        abort_if((int) $activity->user_id !== $signedUserId, 403, 'Invalid security resolution request.');
 
         if ($activity->is_resolved) {
             return view('security.resolution', ['type' => 'expired']);
         }
 
         $request->validate([
-            'user_id' => 'required|exists:users,id',
             'password' => [
                 'required',
                 'confirmed',
@@ -586,13 +759,38 @@ class SecuritySettingsController extends Controller
             ],
         ]);
 
-        $user = User::find($request->user_id);
+        $user = User::findOrFail($signedUserId);
         $user->update([
             'password' => Hash::make($request->password),
             'has_password' => true,
         ]);
 
-        $activity->update(['is_resolved' => true, 'is_trusted' => false]);
+        $tokenIds = LoginActivity::where('user_id', $user->id)
+            ->where('is_active', true)
+            ->pluck('token_id')
+            ->all();
+        LoginActivity::where('user_id', $user->id)
+            ->where('is_active', true)
+            ->update(['is_active' => false]);
+        app(RefreshTokenService::class)->revokeAllForUser($user->id);
+        $this->blacklistTokenIds($tokenIds);
+
+        $activity->update([
+            'is_active' => false,
+            'is_resolved' => true,
+            'is_trusted' => false,
+        ]);
+
+        if ($activity->device_token_hash) {
+            LoginActivity::where('user_id', $user->id)
+                ->where('device_token_hash', $activity->device_token_hash)
+                ->update(['is_trusted' => false]);
+        }
+
+        app(SecurityAuditService::class)->log($user, 'password_reset_via_alert', [
+            'activity_id' => $activity->id,
+            'revoked_sessions' => count($tokenIds),
+        ], 'critical');
 
         return view('security.resolution', ['type' => 'success_reset']);
     }
@@ -602,6 +800,7 @@ class SecuritySettingsController extends Controller
         $request->validate([
             'privacy_profile_activity' => 'nullable|string|in:everyone,nobody,only_connected',
             'privacy_profile_visibility' => 'nullable|string|in:everyone,nobody,only_connected',
+            'profile_viewing_mode' => 'nullable|string|in:full,semi_private,private',
         ]);
 
         $profile = auth()->user()->profile;
@@ -609,6 +808,7 @@ class SecuritySettingsController extends Controller
         $profile->update($request->only([
             'privacy_profile_activity',
             'privacy_profile_visibility',
+            'profile_viewing_mode',
         ]));
 
         return response()->json([
@@ -620,14 +820,17 @@ class SecuritySettingsController extends Controller
 
     public function requestDelete(Request $request)
     {
-        $request->validate([
-            'reason' => 'required|string|max:1000',
-            'password' => 'required'
-        ]);
-
         $user = auth('api')->user();
 
-        if (!Hash::check($request->password, $user->password)) {
+        $rules = [
+            'reason' => 'required|string|max:1000',
+        ];
+        if ($user->has_password) {
+            $rules['password'] = 'required';
+        }
+        $request->validate($rules);
+
+        if ($user->has_password && ! Hash::check((string) $request->password, (string) $user->password)) {
             return response()->json(['errors' => ['password' => ['The provided password is incorrect.']]], 422);
         }
 
@@ -635,24 +838,34 @@ class SecuritySettingsController extends Controller
 
         DeletedAccountLog::create([
             'user_id' => $user->id,
-            'user_name' => $user->first_name . ' ' . $user->last_name,
+            'user_name' => $user->first_name.' '.$user->last_name,
             'user_email' => $user->email,
             'reason' => $request->reason,
             'requested_at' => now(),
             'permanent_delete_at' => $permanentDeleteAt,
         ]);
 
-        Mail::to($user->email)->queue(new AccountDeletionRequestedMail($user, $permanentDeleteAt));
+        // Closing the account stops renewals: no charge after the member has left.
+        // App Store / Play subscriptions can only be cancelled by the member in the store.
+        app(AccountClosureBillingService::class)->stopRenewals($user);
+
+        $user->notify(new AccountDeletionRequestedNotification($user, $permanentDeleteAt));
 
         try {
-            LoginActivity::where('user_id', $user->id)
-                ->where('is_active', true)
-                ->update(['is_active' => false]);
-        } catch (\Exception $e) {
+            $activeQuery = LoginActivity::where('user_id', $user->id)->where('is_active', true);
+            $tokenIds = (clone $activeQuery)->pluck('token_id')->all();
+            $activeQuery->update(['is_active' => false]);
+            $this->blacklistTokenIds($tokenIds);
+            app(RefreshTokenService::class)->revokeAllForUser($user->id);
+        } catch (\Exception) {
             //
         }
 
-        //remove 2FA and recovery codes before soft deleting the user
+        app(SecurityAuditService::class)->log($user, 'account_delete_requested', [
+            'permanent_delete_at' => $permanentDeleteAt->toISOString(),
+        ], 'critical');
+
+        // remove 2FA and recovery codes before soft deleting the user
         $user->update([
             'two_factor_secret' => null,
             'two_factor_confirmed_at' => null,
@@ -663,7 +876,7 @@ class SecuritySettingsController extends Controller
         auth('api')->logout();
 
         return response()->json([
-            'message' => 'Your account deletion request has been received. You have 30 days to reactivate it before permanent deletion.'
+            'message' => 'Your account deletion request has been received. You have 30 days to reactivate it before permanent deletion.',
         ]);
     }
 
@@ -671,57 +884,149 @@ class SecuritySettingsController extends Controller
     {
         $request->validate([
             'email' => 'required|email',
-            'password' => 'required',
         ]);
+
+        if (! $request->filled('password') && ! $request->filled('otp')) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Credentials or recovery verification code is required to restore your account.',
+            ], 422);
+        }
 
         try {
             $user = User::withTrashed()->where('email', $request->email)->first();
 
-            if (!$user || !$user->trashed()) {
+            if (! $user || ! $user->trashed()) {
                 return response()->json([
                     'success' => false,
-                    'message' => 'No pending account deletion found for this email.'
+                    'message' => 'No pending account deletion found for this email.',
                 ], 404);
             }
 
-            if (!Hash::check($request->password, $user->password)) {
+            if ($user->is_suspended) {
                 return response()->json([
                     'success' => false,
-                    'message' => 'The provided password is incorrect. Restoration failed.'
-                ], 401);
+                    'message' => 'Your account has been suspended. Please contact support.',
+                ], 403);
             }
 
-            $user->restore();
+            $deletionLog = DeletedAccountLog::where('user_id', $user->id)->latest()->first();
+            if ($deletionLog && now()->gt($deletionLog->permanent_delete_at)) {
+                return response()->json([
+                    'success' => false,
+                    'message' => 'The restoration period for this account has expired.',
+                ], 410);
+            }
 
-            DeletedAccountLog::where('user_id', $user->id)->delete();
+            if ($request->filled('password')) {
+                if (! Hash::check($request->password, $user->password)) {
+                    return response()->json([
+                        'success' => false,
+                        'message' => 'The provided password is incorrect. Restoration failed.',
+                    ], 401);
+                }
+            } elseif ($request->filled('otp')) {
+                $otpRecord = Otp::where('user_id', $user->id)
+                    ->where('type', OtpType::RECOVERY->value)
+                    ->first();
 
-            $token = auth('api')->login($user);
+                if (! $otpRecord || (string) $otpRecord->otp !== (string) $request->otp) {
+                    return response()->json([
+                        'success' => false,
+                        'message' => 'Invalid recovery code.',
+                    ], 401);
+                }
 
-            $payload = auth('api')->setToken($token)->getPayload();
-            $tokenId = $payload->get('jti');
-            request()->merge(['current_token_id' => $tokenId]);
-            event(new \Illuminate\Auth\Events\Login('api', $user, false));
+                if (! $otpRecord->expires_at || now()->gt($otpRecord->expires_at)) {
+                    return response()->json([
+                        'success' => false,
+                        'message' => 'Recovery code has expired.',
+                    ], 401);
+                }
 
-            $roleName = $user->getRoleNames()->first();
-            $user->makeHidden('roles');
-            $user->role = $roleName;
+                $otpRecord->delete();
+            }
 
-            return response()->json([
-                'success' => true,
-                'message' => 'Welcome back! Your account has been successfully reactivated.',
-                'data' => [
-                    'is_onboarding' => $user->profile()->exists(),
-                    'user' => $user,
-                    'token' => $token,
-                    'token_type' => 'bearer',
-                ]
-            ]);
+            return DB::transaction(function () use ($user) {
+                $user->restore();
+
+                DeletedAccountLog::where('user_id', $user->id)->delete();
+
+                $session = app(SessionIssuanceService::class)->issueSession($user);
+                app(SecurityAuditService::class)->log($user, 'account_restored', [], 'warning');
+
+                $response = response()->json([
+                    'success' => true,
+                    'message' => 'Welcome back! Your account has been successfully reactivated.',
+                    'data' => [
+                        'is_onboarding' => $session['is_onboarding'],
+                        'user' => $session['user'],
+                        'token' => $session['token'],
+                        'token_type' => 'bearer',
+                        'expires_in' => auth('api')->factory()->getTTL() * 60,
+                    ],
+                ]);
+
+                app(RefreshTokenService::class)->attachRefreshCookie($response, $session['refresh_token'], request());
+                app(DeviceTrustService::class)->attachDeviceCookie($response, $session['device_id'], request());
+
+                return $response;
+            });
         } catch (\Exception $e) {
             return response()->json([
                 'success' => false,
                 'message' => 'Something went wrong while restoring the account.',
-                'error' => $e->getMessage()
+                'error' => $e->getMessage(),
             ], 500);
+        }
+    }
+
+    public function getSecurityAuditLogs(Request $request): JsonResponse
+    {
+        $perPage = min(max((int) $request->query('per_page', 10), 1), 50);
+
+        $logs = SecurityAuditLog::where('user_id', auth()->id())
+            ->orderByDesc('created_at')
+            ->orderByDesc('id')
+            ->paginate($perPage);
+
+        $formatted = collect($logs->items())->map(function (SecurityAuditLog $log): array {
+            return [
+                'id' => $log->id,
+                'event' => $log->event,
+                'severity' => $log->severity,
+                'ip_address' => $log->ip_address,
+                'user_agent' => $log->user_agent,
+                'metadata' => $log->metadata,
+                'created_at' => $log->created_at?->toISOString(),
+            ];
+        })->values();
+
+        return response()->json([
+            'success' => true,
+            'data' => $formatted,
+            'meta' => [
+                'current_page' => $logs->currentPage(),
+                'last_page' => $logs->lastPage(),
+                'total' => $logs->total(),
+                'per_page' => $logs->perPage(),
+            ],
+        ]);
+    }
+
+    /**
+     * Blacklist JWT token IDs in cache so deleted/revoked sessions cannot be re-activated.
+     *
+     * @param  array<int, string|null>  $tokenIds
+     */
+    private function blacklistTokenIds(array $tokenIds): void
+    {
+        $ttl = now()->addMinutes((int) config('jwt.rolling_window', 43200));
+
+        foreach ($tokenIds as $tokenId) {
+            if (is_string($tokenId) && $tokenId !== '') {
+                Cache::put("revoked_jti:{$tokenId}", true, $ttl);
+            }
         }
     }
 }

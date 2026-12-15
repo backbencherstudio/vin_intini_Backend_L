@@ -16,6 +16,8 @@ class Conversation extends Model
         'last_message_id',
         'user_1_last_read_at',
         'user_2_last_read_at',
+        'user_1_last_read_message_id',
+        'user_2_last_read_message_id',
         'user_1_archived_at',
         'user_2_archived_at',
         'user_1_deleted_at',
@@ -29,6 +31,8 @@ class Conversation extends Model
         return [
             'user_1_last_read_at' => 'datetime',
             'user_2_last_read_at' => 'datetime',
+            'user_1_last_read_message_id' => 'integer',
+            'user_2_last_read_message_id' => 'integer',
             'user_1_archived_at' => 'datetime',
             'user_2_archived_at' => 'datetime',
             'user_1_deleted_at' => 'datetime',
@@ -63,20 +67,53 @@ class Conversation extends Model
         return $currentUserId === $this->user_id_1 ? $this->user2 : $this->user1;
     }
 
-    public function unreadCountFor(int $userId): int
+    public function unreadCountFor(int $userId, bool $includeArchived = false): int
     {
-        if ($this->isArchivedFor($userId)) {
+        if (! $includeArchived && $this->isArchivedFor($userId)) {
             return 0;
         }
 
+        $lastReadMessageId = $this->lastReadMessageIdFor($userId);
         $lastReadAt = $userId === $this->user_id_1
             ? $this->user_1_last_read_at
             : $this->user_2_last_read_at;
 
         return $this->visibleMessagesFor($userId)
             ->where('sender_id', '!=', $userId)
-            ->when($lastReadAt, fn ($q) => $q->where('created_at', '>', $lastReadAt))
+            ->when(
+                $lastReadMessageId !== null,
+                fn ($q) => $q->where('messages.id', '>', $lastReadMessageId),
+                fn ($q) => $q->when($lastReadAt, fn ($q) => $q->where('created_at', '>', $lastReadAt))
+            )
             ->count();
+    }
+
+    public function lastReadMessageIdFor(int $userId): ?int
+    {
+        if ($userId === $this->user_id_1) {
+            return $this->user_1_last_read_message_id;
+        }
+
+        return $userId === $this->user_id_2 ? $this->user_2_last_read_message_id : null;
+    }
+
+    public function isMessageSeenByOther(Message $message, int $viewerId): bool
+    {
+        if ($message->sender_id !== $viewerId) {
+            return false;
+        }
+
+        $otherId = $viewerId === $this->user_id_1 ? $this->user_id_2 : $this->user_id_1;
+        $otherLastReadMsgId = $this->lastReadMessageIdFor($otherId);
+        if ($otherLastReadMsgId !== null) {
+            return $message->id <= $otherLastReadMsgId;
+        }
+
+        $otherLastReadAt = $otherId === $this->user_id_1
+            ? $this->user_1_last_read_at
+            : $this->user_2_last_read_at;
+
+        return $otherLastReadAt !== null && $message->created_at !== null && $message->created_at->lte($otherLastReadAt);
     }
 
     /**
@@ -108,8 +145,10 @@ class Conversation extends Model
     {
         if ($userId === $this->user_id_1) {
             $this->user_1_last_read_at = null;
+            $this->user_1_last_read_message_id = null;
         } elseif ($userId === $this->user_id_2) {
             $this->user_2_last_read_at = null;
+            $this->user_2_last_read_message_id = null;
         }
         $this->saveWithoutTouchingTimestamps();
     }
@@ -121,7 +160,7 @@ class Conversation extends Model
         } elseif ($userId === $this->user_id_2) {
             $this->user_2_archived_at = now();
         }
-        $this->save();
+        $this->saveWithoutTouchingTimestamps();
     }
 
     public function unarchiveFor(int $userId): void
@@ -131,7 +170,7 @@ class Conversation extends Model
         } elseif ($userId === $this->user_id_2) {
             $this->user_2_archived_at = null;
         }
-        $this->save();
+        $this->saveWithoutTouchingTimestamps();
     }
 
     public function isArchivedFor(int $userId): bool
@@ -159,7 +198,7 @@ class Conversation extends Model
             $this->user_2_deleted_at = now();
             $this->user_2_cleared_message_id = $this->messages()->max('id');
         }
-        $this->save();
+        $this->saveWithoutTouchingTimestamps();
     }
 
     /**
@@ -174,7 +213,7 @@ class Conversation extends Model
         }
 
         if ($this->isDirty()) {
-            $this->save();
+            $this->saveWithoutTouchingTimestamps();
         }
     }
 
@@ -187,14 +226,20 @@ class Conversation extends Model
         return $deletedAt !== null;
     }
 
-    public function markAsReadFor(int $userId): void
+    public function markAsReadFor(int $userId): ?int
     {
+        $latestMessageId = (int) ($this->messages()->max('id') ?? 0);
+
         if ($userId === $this->user_id_1) {
             $this->user_1_last_read_at = now();
+            $this->user_1_last_read_message_id = max((int) ($this->user_1_last_read_message_id ?? 0), $latestMessageId);
         } elseif ($userId === $this->user_id_2) {
             $this->user_2_last_read_at = now();
+            $this->user_2_last_read_message_id = max((int) ($this->user_2_last_read_message_id ?? 0), $latestMessageId);
         }
         $this->saveWithoutTouchingTimestamps();
+
+        return $latestMessageId > 0 ? $latestMessageId : null;
     }
 
     /**
@@ -211,14 +256,14 @@ class Conversation extends Model
 
     public function scopeForUser(Builder $query, int $userId): Builder
     {
-        return $query->where(function (Builder $q) use ($userId) {
+        return $query->where(function (Builder $q) use ($userId): void {
             $q->where('user_id_1', $userId)->orWhere('user_id_2', $userId);
         });
     }
 
     public function scopeNotDeletedFor(Builder $query, int $userId): Builder
     {
-        return $query->where(function (Builder $q) use ($userId) {
+        return $query->where(function (Builder $q) use ($userId): void {
             $q->where('user_id_1', $userId)->whereNull('user_1_deleted_at')
                 ->orWhere('user_id_2', $userId)->whereNull('user_2_deleted_at');
         });
@@ -226,7 +271,7 @@ class Conversation extends Model
 
     public function scopeNotArchivedFor(Builder $query, int $userId): Builder
     {
-        return $query->where(function (Builder $q) use ($userId) {
+        return $query->where(function (Builder $q) use ($userId): void {
             $q->where('user_id_1', $userId)->whereNull('user_1_archived_at')
                 ->orWhere('user_id_2', $userId)->whereNull('user_2_archived_at');
         });
@@ -234,7 +279,7 @@ class Conversation extends Model
 
     public function scopeArchivedOnlyFor(Builder $query, int $userId): Builder
     {
-        return $query->where(function (Builder $q) use ($userId) {
+        return $query->where(function (Builder $q) use ($userId): void {
             $q->where('user_id_1', $userId)->whereNotNull('user_1_archived_at')
                 ->orWhere('user_id_2', $userId)->whereNotNull('user_2_archived_at');
         });
@@ -242,7 +287,7 @@ class Conversation extends Model
 
     public static function betweenUsers(int $a, int $b): self
     {
-        return static::firstOrCreate([
+        return static::createOrFirst([
             'user_id_1' => min($a, $b),
             'user_id_2' => max($a, $b),
         ]);
@@ -253,42 +298,59 @@ class Conversation extends Model
      *
      * @return array<int, int>
      */
-    public static function unreadCountsFor(int $userId): array
+    public static function unreadCountsFor(int $userId, bool $includeArchived = false): array
     {
         return DB::table('messages')
             ->join('conversations', 'messages.conversation_id', '=', 'conversations.id')
             ->whereNull('messages.deleted_at')
-            ->whereIn('messages.conversation_id', static::forUser($userId)->notDeletedFor($userId)->notArchivedFor($userId)->pluck('id'))
+            ->whereIn(
+                'messages.conversation_id',
+                static::forUser($userId)
+                    ->notDeletedFor($userId)
+                    ->when(! $includeArchived, fn (Builder $q) => $q->notArchivedFor($userId))
+                    ->select('conversations.id')
+            )
             ->where('messages.sender_id', '!=', $userId)
-            ->where(function ($q) use ($userId) {
-                $q->where(function ($q) use ($userId) {
+            ->where(function ($q) use ($userId): void {
+                $q->where(function ($q) use ($userId): void {
                     $q->where('conversations.user_id_1', $userId)
-                        ->where(function ($q) {
-                            $q->where(function ($q) {
-                                $q->whereColumn('messages.created_at', '>', 'conversations.user_1_last_read_at')
-                                    ->orWhereNull('conversations.user_1_last_read_at');
-                            })->where(function ($q) {
-                                $q->whereNull('conversations.user_1_cleared_message_id')
-                                    ->orWhereColumn('messages.id', '>', 'conversations.user_1_cleared_message_id');
+                        ->where(function ($q): void {
+                            $q->where(function ($q): void {
+                                $q->whereNotNull('conversations.user_1_last_read_message_id')
+                                    ->whereColumn('messages.id', '>', 'conversations.user_1_last_read_message_id');
+                            })->orWhere(function ($q): void {
+                                $q->whereNull('conversations.user_1_last_read_message_id')
+                                    ->where(function ($q): void {
+                                        $q->whereColumn('messages.created_at', '>', 'conversations.user_1_last_read_at')
+                                            ->orWhereNull('conversations.user_1_last_read_at');
+                                    });
                             });
+                        })->where(function ($q): void {
+                            $q->whereNull('conversations.user_1_cleared_message_id')
+                                ->orWhereColumn('messages.id', '>', 'conversations.user_1_cleared_message_id');
                         });
-                })->orWhere(function ($q) use ($userId) {
+                })->orWhere(function ($q) use ($userId): void {
                     $q->where('conversations.user_id_2', $userId)
-                        ->where(function ($q) {
-                            $q->where(function ($q) {
-                                $q->whereColumn('messages.created_at', '>', 'conversations.user_2_last_read_at')
-                                    ->orWhereNull('conversations.user_2_last_read_at');
-                            })->where(function ($q) {
-                                $q->whereNull('conversations.user_2_cleared_message_id')
-                                    ->orWhereColumn('messages.id', '>', 'conversations.user_2_cleared_message_id');
+                        ->where(function ($q): void {
+                            $q->where(function ($q): void {
+                                $q->whereNotNull('conversations.user_2_last_read_message_id')
+                                    ->whereColumn('messages.id', '>', 'conversations.user_2_last_read_message_id');
+                            })->orWhere(function ($q): void {
+                                $q->whereNull('conversations.user_2_last_read_message_id')
+                                    ->where(function ($q): void {
+                                        $q->whereColumn('messages.created_at', '>', 'conversations.user_2_last_read_at')
+                                            ->orWhereNull('conversations.user_2_last_read_at');
+                                    });
                             });
+                        })->where(function ($q): void {
+                            $q->whereNull('conversations.user_2_cleared_message_id')
+                                ->orWhereColumn('messages.id', '>', 'conversations.user_2_cleared_message_id');
                         });
                 });
             })
             ->groupBy('messages.conversation_id')
-            ->selectRaw('messages.conversation_id, COUNT(*) as count')
-            ->get()
-            ->pluck('count', 'conversation_id')
+            ->selectRaw('COUNT(*) as count, messages.conversation_id')
+            ->pluck('count', 'messages.conversation_id')
             ->toArray();
     }
 
@@ -304,7 +366,7 @@ class Conversation extends Model
 
         return [
             'unread_conversation_count' => count(array_filter($counts)),
-            'total_unread_messages' => (int) array_sum($counts),
+            'total_unread_messages' => array_sum($counts),
         ];
     }
 }

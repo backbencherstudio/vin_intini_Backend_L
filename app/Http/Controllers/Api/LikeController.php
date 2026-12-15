@@ -15,7 +15,10 @@ use App\Models\User;
 use App\Notifications\CommentLikedNotification;
 use App\Notifications\PostLikedNotification;
 use App\Notifications\ReplyLikedNotification;
+use App\Services\Social\VerifiedBadges;
+use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 
 class LikeController extends Controller
@@ -24,9 +27,9 @@ class LikeController extends Controller
     {
         $user = auth('api')->user();
 
-        $post = Post::with(['user' => fn($q) => $q->withTrashed(), 'groups'])->findOrFail($postId);
+        $post = Post::with(['user' => fn ($q) => $q->withTrashed(), 'groups', 'industryLink'])->findOrFail($postId);
 
-        if (!$post->user || $post->user->trashed()) {
+        if (! $post->user || $post->user->trashed()) {
             return response()->json([
                 'success' => false,
                 'message' => 'This post is no longer available.',
@@ -35,18 +38,18 @@ class LikeController extends Controller
 
         if ($post->visibility === 'connections') {
             $isConnected = Connection::where('status', Connection::STATUS_ACCEPTED)
-                ->where(function ($q) use ($user, $post) {
-                    $q->where(function ($q1) use ($user, $post) {
+                ->where(function ($q) use ($user, $post): void {
+                    $q->where(function ($q1) use ($user, $post): void {
                         $q1->where('sender_id', $user->id)
                             ->where('receiver_id', $post->user_id);
-                    })->orWhere(function ($q2) use ($user, $post) {
+                    })->orWhere(function ($q2) use ($user, $post): void {
                         $q2->where('sender_id', $post->user_id)
                             ->where('receiver_id', $user->id);
                     });
                 })
                 ->exists();
 
-            if (!$isConnected) {
+            if (! $isConnected) {
                 return response()->json([
                     'success' => false,
                     'message' => 'You are not connected to like this post',
@@ -56,7 +59,7 @@ class LikeController extends Controller
 
         if ($post->visibility === 'groups') {
             $group = $post->groups->first();
-            if (!$group) {
+            if (! $group) {
                 return response()->json(['success' => false, 'message' => 'Invalid group post'], 400);
             }
 
@@ -65,10 +68,17 @@ class LikeController extends Controller
                     ->where('group_id', $group->id)
                     ->exists();
 
-                if (!$isMember) {
+                if (! $isMember) {
                     return response()->json(['success' => false, 'message' => 'You are not a member of this group'], 403);
                 }
             }
+        }
+
+        if (! $post->canBeSeenBy($user)) {
+            return response()->json([
+                'success' => false,
+                'message' => 'You are not allowed to interact with this post',
+            ], 403);
         }
 
         DB::beginTransaction();
@@ -96,11 +106,13 @@ class LikeController extends Controller
             $post->increment('total_like');
             $post->refresh();
 
-            if ($post->user_id !== $user->id && $post->user && !$post->user->trashed()) {
+            DB::commit();
+
+            // One alert per liker and post: unlike-then-like must not ring the author's bell again.
+            $alertKey = "post-like-alert:{$post->id}:{$user->id}";
+            if ($post->user_id !== $user->id && $post->user && ! $post->user->trashed() && Cache::add($alertKey, true, now()->addMonth())) {
                 $post->user->notify(new PostLikedNotification($user, $post));
             }
-
-            DB::commit();
 
             return response()->json([
                 'success' => true,
@@ -109,49 +121,57 @@ class LikeController extends Controller
                 'liked_by_me' => true,
                 'total_like' => $post->total_like,
             ]);
-        } catch (\Throwable $e) {
+        } catch (\Throwable) {
             DB::rollBack();
+
             return response()->json(['success' => false, 'message' => 'Something went wrong'], 500);
         }
     }
 
     public function likedList(Request $request, $postId)
     {
-        $perPage = $request->get('per_page', 10);
+        $perPage = max(1, min((int) $request->input('per_page', 10), 50));
+        $search = trim((string) $request->input('search', ''));
 
-        $likes = PostLike::with(['user:id,username,first_name,last_name,profile_image'])
+        $post = Post::with('industryLink')->findOrFail($postId);
+
+        if (! $post->canBeSeenBy(auth('api')->user())) {
+            return response()->json([
+                'success' => false,
+                'message' => 'You are not allowed to view likes on this post',
+            ], 403);
+        }
+
+        $query = PostLike::with([
+            'user:id,username,first_name,last_name,title,profile_image',
+            'user.profile:user_id,profession',
+        ])
             ->where('post_id', $postId)
-            ->whereHas('user', fn($q) => $q->whereNull('deleted_at'))
-            ->latest()
-            ->paginate($perPage);
+            ->whereHas('user', function ($q) use ($search): void {
+                $q->whereNull('deleted_at')->visibleToMembers();
+                $this->applyLikedUserSearch($q, $search);
+            });
 
-        $users = collect($likes->items())->map(function ($like) {
-            if (!$like->user) return null;
-            return [
-                'id' => $like->user->id,
-                'username' => $like->user->username,
-                'name' => trim(($like->user->first_name ?? '') . ' ' . ($like->user->last_name ?? '')),
-                'profile_image' => $like->user->profile_image_url,
-            ];
-        })->filter()->values();
+        $this->orderViewerFirst($query);
 
-        return response()->json([
-            'status' => true,
-            'message' => 'Liked users list',
-            'data' => $users,
-            'pagination' => [
-                'current_page' => $likes->currentPage(),
-                'per_page' => $likes->perPage(),
-                'total' => $likes->total(),
-                'last_page' => $likes->lastPage(),
-            ],
-        ]);
+        return $this->formatLikedUsersResponse($query->paginate($perPage), 'Liked users list');
     }
 
     public function likeComment($commentId)
     {
         $user = auth('api')->user();
-        $comment = Comment::findOrFail($commentId);
+        $comment = Comment::find($commentId);
+        if (! $comment) {
+            return response()->json([
+                'success' => false,
+                'code' => 'COMMENT_DELETED',
+                'message' => 'This comment is no longer available because it was deleted.',
+            ], 404);
+        }
+
+        if (($error = $this->denyWhenParentPostHidden($user, $comment->post_id)) instanceof JsonResponse) {
+            return $error;
+        }
 
         try {
             $created = CommentLike::firstOrCreate([
@@ -165,7 +185,7 @@ class LikeController extends Controller
 
                 if ($comment->user_id != $user->id) {
                     $commentOwner = User::find($comment->user_id);
-                    if ($commentOwner && !$commentOwner->trashed()) {
+                    if ($commentOwner && ! $commentOwner->trashed()) {
                         $commentOwner->notify(new CommentLikedNotification($user, $comment));
                     }
                 }
@@ -190,7 +210,7 @@ class LikeController extends Controller
                 'liked' => false,
                 'like_count' => (int) $comment->like_count,
             ]);
-        } catch (\Throwable $e) {
+        } catch (\Throwable) {
             return response()->json(['success' => false, 'message' => 'Something went wrong'], 500);
         }
     }
@@ -198,7 +218,18 @@ class LikeController extends Controller
     public function likeReply($replyId)
     {
         $user = auth('api')->user();
-        $reply = Reply::findOrFail($replyId);
+        $reply = Reply::find($replyId);
+        if (! $reply) {
+            return response()->json([
+                'success' => false,
+                'code' => 'REPLY_DELETED',
+                'message' => 'This reply is no longer available because it was deleted.',
+            ], 404);
+        }
+
+        if (($error = $this->denyWhenParentPostHidden($user, $reply->post_id)) instanceof JsonResponse) {
+            return $error;
+        }
 
         try {
             $created = ReplyLike::firstOrCreate([
@@ -212,7 +243,7 @@ class LikeController extends Controller
 
                 if ($reply->user_id != $user->id) {
                     $replyOwner = User::find($reply->user_id);
-                    if ($replyOwner && !$replyOwner->trashed()) {
+                    if ($replyOwner && ! $replyOwner->trashed()) {
                         $replyOwner->notify(new ReplyLikedNotification($user, $reply));
                     }
                 }
@@ -237,67 +268,155 @@ class LikeController extends Controller
                 'liked' => false,
                 'like_count' => (int) $reply->like_count,
             ]);
-        } catch (\Throwable $e) {
+        } catch (\Throwable) {
             return response()->json(['success' => false, 'message' => 'Something went wrong'], 500);
         }
     }
 
     public function commentLikedList(Request $request, $commentId)
     {
-        $perPage = $request->get('per_page', 10);
+        $perPage = max(1, min((int) $request->input('per_page', 10), 50));
+        $search = trim((string) $request->input('search', ''));
 
-        $likes = CommentLike::with(['user:id,username,first_name,last_name,profile_image'])
+        if (($error = $this->denyWhenParentPostHidden(auth('api')->user(), Comment::findOrFail($commentId)->post_id)) instanceof JsonResponse) {
+            return $error;
+        }
+
+        $query = CommentLike::with([
+            'user:id,username,first_name,last_name,title,profile_image',
+            'user.profile:user_id,profession',
+        ])
             ->where('comment_id', $commentId)
-            ->whereHas('user', fn($q) => $q->whereNull('deleted_at'))
-            ->latest()
-            ->paginate($perPage);
+            ->whereHas('user', function ($q) use ($search): void {
+                $q->whereNull('deleted_at')->visibleToMembers();
+                $this->applyLikedUserSearch($q, $search);
+            });
 
-        $users = collect($likes->items())->map(function ($like) {
-            if (!$like->user) return null;
-            return [
-                'id' => $like->user->id,
-                'username' => $like->user->username,
-                'name' => trim(($like->user->first_name ?? '') . ' ' . ($like->user->last_name ?? '')),
-                'profile_image' => $like->user->profile_image_url,
-            ];
-        })->filter()->values();
+        $this->orderViewerFirst($query);
 
-        return response()->json([
-            'status' => true,
-            'message' => 'Comment liked users list',
-            'data' => $users,
-            'pagination' => [
-                'current_page' => $likes->currentPage(),
-                'per_page' => $likes->perPage(),
-                'total' => $likes->total(),
-                'last_page' => $likes->lastPage(),
-            ],
-        ]);
+        return $this->formatLikedUsersResponse($query->paginate($perPage), 'Comment liked users list');
     }
 
     public function replyLikedList(Request $request, $replyId)
     {
-        $perPage = $request->get('per_page', 10);
+        $perPage = max(1, min((int) $request->input('per_page', 10), 50));
+        $search = trim((string) $request->input('search', ''));
 
-        $likes = ReplyLike::with(['user:id,username,first_name,last_name,profile_image'])
+        if (($error = $this->denyWhenParentPostHidden(auth('api')->user(), Reply::findOrFail($replyId)->post_id)) instanceof JsonResponse) {
+            return $error;
+        }
+
+        $query = ReplyLike::with([
+            'user:id,username,first_name,last_name,title,profile_image',
+            'user.profile:user_id,profession',
+        ])
             ->where('reply_id', $replyId)
-            ->whereHas('user', fn($q) => $q->whereNull('deleted_at'))
-            ->latest()
-            ->paginate($perPage);
+            ->whereHas('user', function ($q) use ($search): void {
+                $q->whereNull('deleted_at')->visibleToMembers();
+                $this->applyLikedUserSearch($q, $search);
+            });
 
-        $users = collect($likes->items())->map(function ($like) {
-            if (!$like->user) return null;
+        $this->orderViewerFirst($query);
+
+        return $this->formatLikedUsersResponse($query->paginate($perPage), 'Reply liked users list');
+    }
+
+    /**
+     * The viewer's own like always heads the list; everyone else follows newest first.
+     */
+    private function orderViewerFirst($query): void
+    {
+        $viewerId = (int) auth('api')->id();
+
+        $query->orderByRaw('CASE WHEN user_id = ? THEN 0 ELSE 1 END', [$viewerId])
+            ->latest()
+            ->orderByDesc('id');
+    }
+
+    private function applyLikedUserSearch($query, string $search): void
+    {
+        if ($search === '') {
+            return;
+        }
+
+        $query->where(function ($sub) use ($search): void {
+            $sub->where('first_name', 'like', "%{$search}%")
+                ->orWhere('last_name', 'like', "%{$search}%")
+                ->orWhere('username', 'like', "%{$search}%")
+                ->orWhere('title', 'like', "%{$search}%");
+        });
+    }
+
+    private function formatLikedUsersResponse($likes, string $message): JsonResponse
+    {
+        $viewer = auth('api')->user();
+        $userIds = collect($likes->items())
+            ->pluck('user.id')
+            ->filter()
+            ->unique()
+            ->values()
+            ->all();
+        app(VerifiedBadges::class)->prime($userIds);
+
+        $connectionMap = [];
+        if ($viewer && $userIds !== []) {
+            $connections = Connection::query()
+                ->where(function ($q) use ($viewer, $userIds): void {
+                    $q->where('sender_id', $viewer->id)->whereIn('receiver_id', $userIds);
+                })
+                ->orWhere(function ($q) use ($viewer, $userIds): void {
+                    $q->where('receiver_id', $viewer->id)->whereIn('sender_id', $userIds);
+                })
+                ->get(['sender_id', 'receiver_id', 'status']);
+
+            foreach ($connections as $connection) {
+                $otherId = (int) $connection->sender_id === (int) $viewer->id
+                    ? (int) $connection->receiver_id
+                    : (int) $connection->sender_id;
+                $connectionMap[$otherId] = $connection->status;
+            }
+        }
+
+        $users = collect($likes->items())->map(function ($like) use ($viewer, $connectionMap): ?array {
+            $likeUser = $like->user;
+            if (! $likeUser) {
+                return null;
+            }
+
+            $isSelf = $viewer !== null && (int) $likeUser->id === (int) $viewer->id;
+            if ($isSelf) {
+                $relationshipStatus = 'self';
+            } else {
+                $status = $connectionMap[(int) $likeUser->id] ?? null;
+                $relationshipStatus = match ($status) {
+                    Connection::STATUS_ACCEPTED => 'connected',
+                    Connection::STATUS_PENDING => 'pending',
+                    default => 'not_connected',
+                };
+            }
+
+            $professionList = $likeUser->profile?->profession;
+            $headline = $likeUser->title
+                ?: (is_array($professionList) && $professionList !== []
+                    ? implode(', ', array_filter($professionList))
+                    : null);
+
             return [
-                'id' => $like->user->id,
-                'username' => $like->user->username,
-                'name' => trim(($like->user->first_name ?? '') . ' ' . ($like->user->last_name ?? '')),
-                'profile_image' => $like->user->profile_image_url,
+                'id' => $likeUser->id,
+                'username' => $likeUser->username,
+                'name' => trim(($likeUser->first_name ?? '').' '.($likeUser->last_name ?? '')),
+                'title' => $headline,
+                'profile_image' => $likeUser->profile_image_url,
+                'has_verified_badge' => (bool) $likeUser?->has_verified_badge,
+                'is_self' => $isSelf,
+                'relationship_status' => $relationshipStatus,
+                'liked_at' => $like->created_at?->diffForHumans(),
             ];
         })->filter()->values();
 
         return response()->json([
             'status' => true,
-            'message' => 'Reply liked users list',
+            'message' => $message,
             'data' => $users,
             'pagination' => [
                 'current_page' => $likes->currentPage(),
@@ -308,355 +427,25 @@ class LikeController extends Controller
         ]);
     }
 
-
-
-
-
-
-    // public function toggleLike(Request $request, $postId)
-    // {
-    //     $user = auth('api')->user();
-
-    //     $post = Post::with(['user', 'groups'])->findOrFail($postId);
-
-    //     if ($post->visibility === 'connections') {
-
-    //         $isConnected = Connection::where('status', Connection::STATUS_ACCEPTED)
-    //             ->where(function ($q) use ($user, $post) {
-    //                 $q->where(function ($q1) use ($user, $post) {
-    //                     $q1->where('sender_id', $user->id)
-    //                         ->where('receiver_id', $post->user_id);
-    //                 })->orWhere(function ($q2) use ($user, $post) {
-    //                     $q2->where('sender_id', $post->user_id)
-    //                         ->where('receiver_id', $user->id);
-    //                 });
-    //             })
-    //             ->exists();
-
-    //         if (! $isConnected) {
-    //             return response()->json([
-    //                 'success' => false,
-    //                 'message' => 'You are not connected to like this post',
-    //             ], 403);
-    //         }
-    //     }
-
-    //     if ($post->visibility === 'groups') {
-
-    //         $group = $post->groups->first();
-
-    //         if (! $group) {
-    //             return response()->json([
-    //                 'success' => false,
-    //                 'message' => 'Invalid group post',
-    //             ], 400);
-    //         }
-
-    //         if ($group->type === 'private') {
-    //             $isMember = GroupUser::where('user_id', $user->id)
-    //                 ->where('group_id', $group->id)
-    //                 ->exists();
-
-    //             if (! $isMember) {
-    //                 return response()->json([
-    //                     'success' => false,
-    //                     'message' => 'You are not a member of this group',
-    //                 ], 403);
-    //             }
-    //         }
-    //     }
-
-    //     DB::beginTransaction();
-
-    //     try {
-
-    //         $post = Post::with('user')
-    //             ->where('id', $postId)
-    //             ->lockForUpdate()
-    //             ->firstOrFail();
-
-    //         $existingLike = $post->likes()
-    //             ->where('user_id', $user->id)
-    //             ->first();
-
-    //         if ($existingLike) {
-
-    //             $existingLike->delete();
-    //             $post->decrement('total_like');
-    //             $post->refresh();
-
-    //             DB::commit();
-
-    //             return response()->json([
-    //                 'success' => true,
-    //                 'message' => 'Post unliked',
-    //                 'liked' => false,
-    //                 'liked_by_me' => false,
-    //                 'total_like' => $post->total_like,
-    //             ]);
-    //         }
-
-    //         PostLike::create([
-    //             'post_id' => $post->id,
-    //             'user_id' => $user->id,
-    //         ]);
-
-    //         $post->increment('total_like');
-    //         $post->refresh();
-
-    //         if ($post->user_id !== $user->id) {
-    //             $post->user->notify(new PostLikedNotification($user, $post));
-    //         }
-
-    //         DB::commit();
-
-    //         return response()->json([
-    //             'success' => true,
-    //             'message' => 'Post liked',
-    //             'liked' => true,
-    //             'liked_by_me' => true,
-    //             'total_like' => $post->total_like,
-    //         ]);
-
-    //     } catch (\Throwable $e) {
-
-    //         DB::rollBack();
-
-    //         return response()->json([
-    //             'success' => false,
-    //             'message' => 'Something went wrong',
-    //         ], 500);
-    //     }
-    // }
-
-    // public function likedList(Request $request, $postId)
-    // {
-    //     $perPage = $request->get('per_page', 10);
-
-    //     $likes = PostLike::with(['user:id,username,first_name,last_name,profile_image'])
-    //         ->where('post_id', $postId)
-    //         ->latest()
-    //         ->paginate($perPage);
-
-    //     $users = collect($likes->items())->map(function ($like) {
-    //         return [
-    //             'id' => $like->user->id,
-    //             'username' => $like->user->username,
-    //             'name' => $like->user->first_name.' '.$like->user->last_name,
-    //             'profile_image' => $like->user->profile_image_url,
-    //         ];
-    //     });
-
-    //     return response()->json([
-    //         'status' => true,
-    //         'message' => 'Liked users list',
-    //         'data' => $users,
-    //         'pagination' => [
-    //             'current_page' => $likes->currentPage(),
-    //             'per_page' => $likes->perPage(),
-    //             'total' => $likes->total(),
-    //             'last_page' => $likes->lastPage(),
-    //         ],
-    //     ]);
-    // }
-
-    // public function likeComment($commentId)
-    // {
-    //     $user = auth('api')->user();
-
-    //     $comment = Comment::findOrFail($commentId);
-
-    //     try {
-
-    //         $created = CommentLike::firstOrCreate([
-    //             'comment_id' => $comment->id,
-    //             'user_id' => $user->id,
-    //         ]);
-
-    //         if ($created->wasRecentlyCreated) {
-
-    //             Comment::where('id', $comment->id)
-    //                 ->update([
-    //                     'like_count' => DB::raw('like_count + 1'),
-    //                 ]);
-
-    //             if ($comment->user_id != $user->id) {
-
-    //                 $commentOwner = User::find($comment->user_id);
-
-    //                 if ($commentOwner) {
-    //                     $commentOwner->notify(
-    //                         new CommentLikedNotification($user, $comment)
-    //                     );
-    //                 }
-    //             }
-
-    //             return response()->json([
-    //                 'success' => true,
-    //                 'message' => 'Comment liked',
-    //                 'liked' => true,
-    //                 'like_count' => $comment->like_count + 1,
-    //             ]);
-    //         }
-
-    //         CommentLike::where([
-    //             'comment_id' => $comment->id,
-    //             'user_id' => $user->id,
-    //         ])->delete();
-
-    //         Comment::where('id', $comment->id)
-    //             ->where('like_count', '>', 0)
-    //             ->update([
-    //                 'like_count' => DB::raw('like_count - 1'),
-    //             ]);
-
-    //         return response()->json([
-    //             'success' => true,
-    //             'message' => 'Comment unliked',
-    //             'liked' => false,
-    //             'like_count' => max(0, $comment->like_count - 1),
-    //         ]);
-
-    //     } catch (\Throwable $e) {
-
-    //         return response()->json([
-    //             'success' => false,
-    //             'message' => 'Something went wrong',
-    //             'error' => app()->environment('local') ? $e->getMessage() : null,
-    //         ], 500);
-    //     }
-    // }
-
-    // public function likeReply($replyId)
-    // {
-    //     $user = auth('api')->user();
-
-    //     $reply = Reply::findOrFail($replyId);
-
-    //     try {
-
-    //         $created = ReplyLike::firstOrCreate([
-    //             'reply_id' => $reply->id,
-    //             'user_id' => $user->id,
-    //         ]);
-
-    //         if ($created->wasRecentlyCreated) {
-
-    //             Reply::where('id', $reply->id)
-    //                 ->update([
-    //                     'like_count' => DB::raw('like_count + 1'),
-    //                 ]);
-
-    //             if ($reply->user_id != $user->id) {
-
-    //                 $replyOwner = User::find($reply->user_id);
-
-    //                 if ($replyOwner) {
-    //                     $replyOwner->notify(
-    //                         new ReplyLikedNotification($user, $reply)
-    //                     );
-    //                 }
-    //             }
-
-    //             return response()->json([
-    //                 'success' => true,
-    //                 'message' => 'Reply liked',
-    //                 'liked' => true,
-    //                 'like_count' => $reply->like_count + 1,
-    //             ]);
-    //         }
-
-    //         ReplyLike::where([
-    //             'reply_id' => $reply->id,
-    //             'user_id' => $user->id,
-    //         ])->delete();
-
-    //         Reply::where('id', $reply->id)
-    //             ->where('like_count', '>', 0)
-    //             ->update([
-    //                 'like_count' => DB::raw('like_count - 1'),
-    //             ]);
-
-    //         return response()->json([
-    //             'success' => true,
-    //             'message' => 'Reply unliked',
-    //             'liked' => false,
-    //             'like_count' => max(0, $reply->like_count - 1),
-    //         ]);
-
-    //     } catch (\Throwable $e) {
-
-    //         return response()->json([
-    //             'success' => false,
-    //             'message' => 'Something went wrong',
-    //             'error' => app()->environment('local') ? $e->getMessage() : null,
-    //         ], 500);
-    //     }
-    // }
-
-    // public function commentLikedList(Request $request, $commentId)
-    // {
-    //     $perPage = $request->get('per_page', 10);
-
-    //     $likes = CommentLike::with([
-    //         'user:id,username,first_name,last_name,profile_image',
-    //     ])
-    //         ->where('comment_id', $commentId)
-    //         ->latest()
-    //         ->paginate($perPage);
-
-    //     $users = collect($likes->items())->map(function ($like) {
-    //         return [
-    //             'id' => $like->user->id,
-    //             'username' => $like->user->username,
-    //             'name' => $like->user->first_name.' '.$like->user->last_name,
-    //             'profile_image' => $like->user->profile_image_url,
-    //         ];
-    //     });
-
-    //     return response()->json([
-    //         'status' => true,
-    //         'message' => 'Comment liked users list',
-    //         'data' => $users,
-    //         'pagination' => [
-    //             'current_page' => $likes->currentPage(),
-    //             'per_page' => $likes->perPage(),
-    //             'total' => $likes->total(),
-    //             'last_page' => $likes->lastPage(),
-    //         ],
-    //     ]);
-    // }
-
-    // public function replyLikedList(Request $request, $replyId)
-    // {
-    //     $perPage = $request->get('per_page', 10);
-
-    //     $likes = ReplyLike::with([
-    //         'user:id,username,first_name,last_name,profile_image',
-    //     ])
-    //         ->where('reply_id', $replyId)
-    //         ->latest()
-    //         ->paginate($perPage);
-
-    //     $users = $likes->map(function ($like) {
-    //         return [
-    //             'id' => $like->user->id,
-    //             'username' => $like->user->username,
-    //             'name' => $like->user->first_name.' '.$like->user->last_name,
-    //             'profile_image' => $like->user->profile_image_url,
-    //         ];
-    //     });
-
-    //     return response()->json([
-    //         'status' => true,
-    //         'message' => 'Reply liked users list',
-    //         'data' => $users,
-    //         'pagination' => [
-    //             'current_page' => $likes->currentPage(),
-    //             'per_page' => $likes->perPage(),
-    //             'total' => $likes->total(),
-    //             'last_page' => $likes->lastPage(),
-    //         ],
-    //     ]);
-    // }
+    /**
+     * Company comments and replies live in the shared tables, so the generic
+     * comment and reply endpoints must honour company post visibility too.
+     */
+    private function denyWhenParentPostHidden(?User $user, ?int $postId): ?JsonResponse
+    {
+        if (! $postId) {
+            return null;
+        }
+
+        $post = Post::with('industryLink')->find($postId);
+
+        if ($post && ! $post->canBeSeenBy($user)) {
+            return response()->json([
+                'success' => false,
+                'message' => 'You are not allowed to interact with this post',
+            ], 403);
+        }
+
+        return null;
+    }
 }

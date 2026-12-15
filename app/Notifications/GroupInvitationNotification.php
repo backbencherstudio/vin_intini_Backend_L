@@ -5,15 +5,21 @@ namespace App\Notifications;
 use App\Models\Group;
 use App\Models\GroupInvitation;
 use App\Models\User;
+use App\Notifications\Concerns\ChecksBroadcastConfig;
 use Illuminate\Broadcasting\PrivateChannel;
 use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Notifications\Messages\BroadcastMessage;
 use Illuminate\Notifications\Notification;
+use NotificationChannels\Fcm\FcmChannel;
+use NotificationChannels\Fcm\FcmMessage;
+use NotificationChannels\Fcm\Resources\Notification as FcmNotification;
 
 class GroupInvitationNotification extends Notification implements ShouldQueue
 {
-    use Queueable;
+    use ChecksBroadcastConfig, Queueable;
+
+    public bool $deleteWhenMissingModels = true;
 
     public function __construct(
         public GroupInvitation $invitation,
@@ -25,14 +31,18 @@ class GroupInvitationNotification extends Notification implements ShouldQueue
     {
         $channels = ['database'];
 
-        if ($this->hasValidPusherBroadcastConfig()) {
+        if ($this->hasValidBroadcastConfig()) {
             $channels[] = 'broadcast';
+        }
+
+        if ($this->canSendFcm($notifiable)) {
+            $channels[] = FcmChannel::class;
         }
 
         return $channels;
     }
 
-    private function notificationData($notifiable): array
+    private function notificationData(object $notifiable): array
     {
         $unreadCount = $notifiable
             ->unreadNotifications()
@@ -49,13 +59,14 @@ class GroupInvitationNotification extends Notification implements ShouldQueue
             'group_slug' => $this->group->slug,
             'group_name' => $this->group->name,
             'group_logo_url' => $this->group->logo_url,
+            'sender_id' => $this->inviter->id,
+            'sender_username' => $this->inviter->username,
+            'sender_name' => $inviterName,
+            'sender_profile_image_url' => $this->inviter->profile_image_url,
             'inviter_id' => $this->inviter->id,
             'inviter_username' => $this->inviter->username,
             'inviter_name' => $inviterName,
-            // Fallback to a default profile image URL if the inviter doesn't have one
-            'sender_name' => $inviterName,
-            'sender_profile_image_url' => $this->inviter->profile_image_url,
-
+            'action_url' => '/mu/my-network/groups/group-invitation',
             'message' => 'invited you to join '.$this->group->name,
             'type' => class_basename(self::class),
             'sent_at' => now()->toIso8601String(),
@@ -77,16 +88,37 @@ class GroupInvitationNotification extends Notification implements ShouldQueue
 
     public function broadcastOn(): array
     {
+        $targetUserId = $this->invitation->invited_user_id ?? $this->invitation->user_id;
+
         return [
-            new PrivateChannel('App.Models.User.'.$this->invitation->user_id),
+            new PrivateChannel('App.Models.User.'.$targetUserId),
         ];
     }
 
-    private function hasValidPusherBroadcastConfig(): bool
+    public function toFcm(object $notifiable): FcmMessage
     {
-        return config('broadcasting.default') === 'pusher'
-            && filled(config('broadcasting.connections.pusher.app_id'))
-            && filled(config('broadcasting.connections.pusher.key'))
-            && filled(config('broadcasting.connections.pusher.secret'));
+        $inviterName = trim(
+            ($this->inviter->first_name ?? '').' '.
+            ($this->inviter->last_name ?? '')
+        );
+
+        return FcmMessage::create()
+            ->notification(
+                FcmNotification::create()
+                    ->title($inviterName)
+                    ->body('invited you to join '.$this->group->name)
+            )
+            ->data([
+                'invitation_id' => (string) $this->invitation->id,
+                'group_id' => (string) $this->group->id,
+                'group_slug' => (string) $this->group->slug,
+                'group_name' => (string) $this->group->name,
+                'sender_id' => (string) $this->inviter->id,
+                'sender_username' => (string) $this->inviter->username,
+                'sender_name' => (string) $inviterName,
+                'sender_image' => (string) $this->inviter->notificationImageUrl(),
+                'type' => class_basename(self::class),
+                'sent_at' => (string) now()->toIso8601String(),
+            ]);
     }
 }

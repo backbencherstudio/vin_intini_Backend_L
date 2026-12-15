@@ -3,11 +3,14 @@
 namespace Tests\Feature\Api;
 
 use App\Events\ConversationUpdated;
+use App\Events\MessageDeleted;
 use App\Events\MessageReactionChanged;
 use App\Events\MessageSent;
 use App\Models\Connection;
 use App\Models\Conversation;
+use App\Models\Education;
 use App\Models\FcmToken;
+use App\Models\Institution;
 use App\Models\Message;
 use App\Models\Plan;
 use App\Models\Subscription;
@@ -156,6 +159,41 @@ class ConversationMessageFlowTest extends TestCase
             ->assertOk()
             ->assertJsonPath('data.1.reply_to.id', $original->id)
             ->assertJsonPath('data.1.reply_to.message', 'Original message');
+    }
+
+    public function test_messages_can_be_fetched_after_a_known_message_id(): void
+    {
+        $user = $this->makeUser();
+        $connectedUser = $this->makeUser();
+        $this->connectUsers($user, $connectedUser);
+
+        $conversation = Conversation::betweenUsers($user->id, $connectedUser->id);
+        $knownMessage = $conversation->messages()->create([
+            'sender_id' => $user->id,
+            'type' => 'text',
+            'message' => 'Already received',
+        ]);
+        $newerMessages = collect([
+            $conversation->messages()->create([
+                'sender_id' => $connectedUser->id,
+                'type' => 'text',
+                'message' => 'Missed message one',
+            ]),
+            $conversation->messages()->create([
+                'sender_id' => $user->id,
+                'type' => 'text',
+                'message' => 'Missed message two',
+            ]),
+        ]);
+
+        $response = $this->actingAs($user, 'api')
+            ->getJson("/api/conversations/{$conversation->id}/messages?after_id={$knownMessage->id}");
+
+        $response->assertOk()->assertJsonCount(2, 'data');
+        self::assertSame(
+            $newerMessages->pluck('id')->all(),
+            collect($response->json('data'))->pluck('id')->all(),
+        );
     }
 
     public function test_user_can_send_file_message(): void
@@ -368,10 +406,8 @@ class ConversationMessageFlowTest extends TestCase
             'message' => 'Test event',
         ]);
 
-        Event::assertDispatched(MessageSent::class, function ($event) use ($conversation, $user) {
-            return $event->message->conversation_id === $conversation->id
-                && $event->message->sender_id === $user->id;
-        });
+        Event::assertDispatched(MessageSent::class, fn ($event): bool => $event->message->conversation_id === $conversation->id
+            && $event->message->sender_id === $user->id);
     }
 
     public function test_unread_count_tracks_correctly(): void
@@ -559,15 +595,13 @@ class ConversationMessageFlowTest extends TestCase
             'message' => 'Hello!',
         ])->assertCreated();
 
-        Event::assertDispatched(ConversationUpdated::class, function (ConversationUpdated $event) use ($conversation, $connectedUser, $user) {
-            return $event->conversation->is($conversation)
-                && $event->receiver->id === $connectedUser->id
-                && $event->unreadCount === 1
-                && $event->unreadConversationCount === 1
-                && $event->totalUnreadMessages === 1
-                && $event->message->sender_id === $user->id
-                && $event->broadcastOn()[0]->name === 'private-App.Models.User.'.$connectedUser->id;
-        });
+        Event::assertDispatched(ConversationUpdated::class, fn (ConversationUpdated $event): bool => $event->conversation->is($conversation)
+            && $event->receiver->id === $connectedUser->id
+            && $event->unreadCount === 1
+            && $event->unreadConversationCount === 1
+            && $event->totalUnreadMessages === 1
+            && $event->message->sender_id === $user->id
+            && $event->broadcastOn()[0]->name === 'private-App.Models.User.'.$connectedUser->id);
     }
 
     public function test_no_event_or_notification_when_receiver_archived_conversation(): void
@@ -587,9 +621,7 @@ class ConversationMessageFlowTest extends TestCase
             'message' => 'Hello!',
         ])->assertCreated();
 
-        Event::assertNotDispatched(ConversationUpdated::class, function (ConversationUpdated $event) use ($connectedUser) {
-            return $event->receiver->id === $connectedUser->id;
-        });
+        Event::assertNotDispatched(ConversationUpdated::class, fn (ConversationUpdated $event): bool => $event->receiver->id === $connectedUser->id);
 
         Notification::assertNotSentTo($connectedUser, NewMessageNotification::class);
     }
@@ -613,15 +645,13 @@ class ConversationMessageFlowTest extends TestCase
         $this->actingAs($connectedUser, 'api')->getJson("/api/conversations/{$conversation->id}/messages")
             ->assertOk();
 
-        Event::assertDispatched(ConversationUpdated::class, function (ConversationUpdated $event) use ($conversation, $connectedUser) {
-            return $event->conversation->is($conversation)
-                && $event->receiver->id === $connectedUser->id
-                && $event->unreadCount === 0
-                && $event->unreadConversationCount === 0
-                && $event->totalUnreadMessages === 0
-                && $event->message === null
-                && $event->broadcastOn()[0]->name === 'private-App.Models.User.'.$connectedUser->id;
-        });
+        Event::assertDispatched(ConversationUpdated::class, fn (ConversationUpdated $event): bool => $event->conversation->is($conversation)
+            && $event->receiver->id === $connectedUser->id
+            && $event->unreadCount === 0
+            && $event->unreadConversationCount === 0
+            && $event->totalUnreadMessages === 0
+            && ! $event->message instanceof Message
+            && $event->broadcastOn()[0]->name === 'private-App.Models.User.'.$connectedUser->id);
     }
 
     public function test_user_can_delete_own_message(): void
@@ -646,6 +676,29 @@ class ConversationMessageFlowTest extends TestCase
             ->assertJsonPath('success', true);
 
         $this->assertSoftDeleted('messages', ['id' => $message->id]);
+    }
+
+    public function test_deleting_a_message_broadcasts_its_removal_to_the_conversation(): void
+    {
+        $user = $this->makeUser();
+        $connectedUser = $this->makeUser();
+        $this->connectUsers($user, $connectedUser);
+
+        $conversation = Conversation::betweenUsers($user->id, $connectedUser->id);
+        $message = Message::create([
+            'conversation_id' => $conversation->id,
+            'sender_id' => $user->id,
+            'type' => 'text',
+            'message' => 'Delete me',
+        ]);
+        Event::fake([MessageDeleted::class]);
+
+        $this->actingAs($user, 'api')->deleteJson("/api/messages/{$message->id}")
+            ->assertOk();
+
+        Event::assertDispatched(MessageDeleted::class, fn (MessageDeleted $event): bool => $event->messageId === $message->id
+            && $event->conversationId === $conversation->id
+            && $event->broadcastOn()[0]->name === 'private-conversation.'.$conversation->id);
     }
 
     public function test_user_cannot_delete_others_message(): void
@@ -773,11 +826,47 @@ class ConversationMessageFlowTest extends TestCase
         Notification::assertSentTo(
             $connectedUser,
             NewMessageNotification::class,
-            function (NewMessageNotification $notification) use ($user, $conversation) {
-                return $notification->message->conversation_id === $conversation->id
-                    && $notification->message->sender_id === $user->id;
-            }
+            fn (NewMessageNotification $notification): bool => $notification->message->conversation_id === $conversation->id
+                && $notification->message->sender_id === $user->id
         );
+    }
+
+    public function test_sending_message_notifies_only_the_receiver_on_all_their_devices(): void
+    {
+        Notification::fake();
+
+        $user = $this->makeUser();
+        $connectedUser = $this->makeUser();
+        $this->connectUsers($user, $connectedUser);
+
+        FcmToken::create(['user_id' => $user->id, 'fcm_token' => 'sender-token']);
+        FcmToken::create(['user_id' => $connectedUser->id, 'fcm_token' => 'receiver-token-a']);
+        FcmToken::create(['user_id' => $connectedUser->id, 'fcm_token' => 'receiver-token-b']);
+
+        $conversation = Conversation::betweenUsers($user->id, $connectedUser->id);
+
+        $this->actingAs($user, 'api')->postJson("/api/conversations/{$conversation->id}/messages", [
+            'type' => 'text',
+            'message' => 'Notification test',
+        ]);
+
+        $notification = new NewMessageNotification(
+            $conversation->fresh()->messages->first()
+        );
+
+        $this->assertSame(
+            ['receiver-token-a', 'receiver-token-b'],
+            $connectedUser->routeNotificationForFcm($notification)
+        );
+
+        Notification::assertSentTo(
+            $connectedUser,
+            NewMessageNotification::class,
+            fn (NewMessageNotification $notification): bool => $notification->message->conversation_id === $conversation->id
+                && $notification->message->sender_id === $user->id
+        );
+
+        Notification::assertNotSentTo($user, NewMessageNotification::class);
     }
 
     public function test_mark_as_unread_resets_unread_to_total(): void
@@ -923,7 +1012,7 @@ class ConversationMessageFlowTest extends TestCase
             ->assertJsonPath('reactions.0.users.0.id', $user->id)
             ->assertJsonPath('reactions.0.users.0.name', trim(($user->first_name).' '.($user->last_name)));
 
-        Event::assertDispatched(MessageReactionChanged::class, fn (MessageReactionChanged $event) => $event->message->is($message)
+        Event::assertDispatched(MessageReactionChanged::class, fn (MessageReactionChanged $event): bool => $event->message->is($message)
             && $event->reaction === '👍'
             && $event->userId === $user->id);
 
@@ -1067,7 +1156,7 @@ class ConversationMessageFlowTest extends TestCase
 
         Event::assertDispatched(
             MessageReactionChanged::class,
-            fn (MessageReactionChanged $event) => $event->message->is($message)
+            fn (MessageReactionChanged $event): bool => $event->message->is($message)
                 && $event->reaction === null
                 && $event->userId === $user->id
         );
@@ -1717,9 +1806,29 @@ class ConversationMessageFlowTest extends TestCase
             'first_name' => $firstName ?? fake()->firstName(),
             'last_name' => $lastName ?? fake()->lastName(),
             'title' => fake()->jobTitle(),
+            'profile_image' => 'profile_photos/test.jpg',
         ]);
         $user->assignRole($role);
-        UserProfile::create(['user_id' => $user->id]);
+        UserProfile::create([
+            'user_id' => $user->id,
+            'interests' => ['Neuroscience'],
+            'about' => 'Test bio',
+            'setup_education_completed' => true,
+            'setup_alerts_completed' => true,
+        ]);
+        $institution = Institution::firstOrCreate(
+            ['name' => 'Test University'],
+            ['type' => 'University', 'country' => 'Bangladesh', 'is_verified' => true],
+        );
+        Education::create([
+            'user_id' => $user->id,
+            'institution_id' => $institution->id,
+            'degree' => "Bachelor's Degree",
+            'field_study' => 'Neuroscience',
+            'start_month' => 'January',
+            'start_year' => '2020',
+            'is_current' => true,
+        ]);
 
         return $user;
     }

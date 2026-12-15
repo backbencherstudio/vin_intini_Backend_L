@@ -55,11 +55,11 @@ class LouisianaDataSeeder extends Seeder
         }
 
         $residencies = [
-            ['name' => 'LA State Univ School of Med/Ochsner Clinic Foundation Psychiatry Residency', 'loc' => 'New Orleans', 'deg' => ['MD-DO']],
-            ['name' => 'Louisiana State University', 'loc' => 'Shreveport', 'deg' => ['MD-DO']],
-            ['name' => 'Tulane University', 'loc' => 'New Orleans', 'deg' => ['MD-DO']],
-            ['name' => 'Louisiana State University School of Medicine', 'loc' => 'Baton Rouge', 'deg' => ['MD-DO']],
-            ['name' => 'Willis-Knighton Health System', 'loc' => 'Shreveport', 'deg' => ['MD-DO']],
+            ['name' => 'LA State Univ School of Med/Ochsner Clinic Foundation Psychiatry Residency', 'loc' => 'New Orleans', 'deg' => ['Residency']],
+            ['name' => 'Louisiana State University', 'loc' => 'Shreveport', 'deg' => ['Residency']],
+            ['name' => 'Tulane University', 'loc' => 'New Orleans', 'deg' => ['Residency']],
+            ['name' => 'Louisiana State University School of Medicine', 'loc' => 'Baton Rouge', 'deg' => ['Residency']],
+            ['name' => 'Willis-Knighton Health System', 'loc' => 'Shreveport', 'deg' => ['Residency']],
             ['name' => 'Louisiana State University, New Orleans School of Medicine', 'loc' => 'New Orleans', 'deg' => ['MD-PhD']],
             ['name' => 'Louisiana State University, Shreveport School of Medicine', 'loc' => 'Shreveport', 'deg' => ['MD-PhD']],
             ['name' => 'Tulane University School of Medicine', 'loc' => 'New Orleans', 'deg' => ['MD-PhD']],

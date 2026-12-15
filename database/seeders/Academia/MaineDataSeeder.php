@@ -48,9 +48,9 @@ class MaineDataSeeder extends Seeder
         }
 
         $residencies = [
-            ['name' => 'MaineHealth Psychiatry Residency Program', 'loc' => 'Portland', 'deg' => ['MD-DO']],
-            ['name' => 'MaineHealth A', 'loc' => 'Portland', 'deg' => ['MD-DO']],
-            ['name' => 'Eastern Maine Medical Center', 'loc' => 'Bangor', 'deg' => ['MD-DO']],
+            ['name' => 'MaineHealth Psychiatry Residency Program', 'loc' => 'Portland', 'deg' => ['Residency']],
+            ['name' => 'MaineHealth A', 'loc' => 'Portland', 'deg' => ['Residency']],
+            ['name' => 'Eastern Maine Medical Center', 'loc' => 'Bangor', 'deg' => ['Residency']],
         ];
 
         foreach ($residencies as $res) {

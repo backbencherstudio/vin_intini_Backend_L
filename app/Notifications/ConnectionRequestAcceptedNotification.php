@@ -4,6 +4,7 @@ namespace App\Notifications;
 
 use App\Models\Connection;
 use App\Models\User;
+use App\Notifications\Concerns\ChecksBroadcastConfig;
 use Illuminate\Broadcasting\PrivateChannel;
 use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldQueue;
@@ -15,7 +16,9 @@ use NotificationChannels\Fcm\Resources\Notification as FcmNotification;
 
 class ConnectionRequestAcceptedNotification extends Notification implements ShouldQueue
 {
-    use Queueable;
+    use ChecksBroadcastConfig, Queueable;
+
+    public bool $deleteWhenMissingModels = true;
 
     public function __construct(
         public Connection $connectionRequest,
@@ -26,18 +29,18 @@ class ConnectionRequestAcceptedNotification extends Notification implements Shou
     {
         $channels = ['database'];
 
-        if ($this->hasValidPusherBroadcastConfig()) {
+        if ($this->hasValidBroadcastConfig()) {
             $channels[] = 'broadcast';
         }
 
-        if ($notifiable->routeNotificationForFcm($this) !== []) {
+        if ($this->canSendFcm($notifiable)) {
             $channels[] = FcmChannel::class;
         }
 
         return $channels;
     }
 
-    private function notificationData($notifiable): array
+    private function notificationData(object $notifiable): array
     {
         $unreadCount = $notifiable
             ->unreadNotifications()
@@ -50,11 +53,16 @@ class ConnectionRequestAcceptedNotification extends Notification implements Shou
 
         return [
             'connection_request_id' => $this->connectionRequest->id,
+            'sender_id' => $this->acceptor->id,
+            'sender_username' => $this->acceptor->username,
+            'sender_name' => $acceptorName,
+            'sender_profile_image_url' => $this->acceptor->profile_image_url,
             'acceptor_id' => $this->acceptor->id,
             'acceptor_username' => $this->acceptor->username,
             'acceptor_name' => $acceptorName,
             'acceptor_profile_image' => $this->acceptor->profile_image,
             'acceptor_profile_image_url' => $this->acceptor->profile_image_url,
+            'action_url' => '/mu/profile/'.($this->acceptor->username ?: $this->acceptor->id),
             'message' => 'accepted your connection request',
             'type' => class_basename(self::class),
             'responded_at' => $this->connectionRequest->responded_at?->toIso8601String(),
@@ -101,17 +109,9 @@ class ConnectionRequestAcceptedNotification extends Notification implements Shou
                 'acceptor_id' => (string) $this->acceptor->id,
                 'acceptor_username' => (string) $this->acceptor->username,
                 'acceptor_name' => $acceptorName,
-                'sender_image' => $this->acceptor->notificationImageUrl(),
+                'sender_image' => (string) $this->acceptor->notificationImageUrl(),
                 'type' => class_basename(self::class),
-                'responded_at' => $this->connectionRequest->responded_at?->toIso8601String(),
+                'responded_at' => (string) ($this->connectionRequest->responded_at?->toIso8601String() ?? ''),
             ]);
-    }
-
-    private function hasValidPusherBroadcastConfig(): bool
-    {
-        return config('broadcasting.default') === 'pusher'
-            && filled(config('broadcasting.connections.pusher.app_id'))
-            && filled(config('broadcasting.connections.pusher.key'))
-            && filled(config('broadcasting.connections.pusher.secret'));
     }
 }

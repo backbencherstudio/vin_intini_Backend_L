@@ -2,7 +2,7 @@
 
 namespace App\Http\Middleware;
 
-use App\Services\RevenueCatService;
+use App\Services\Billing\RevenueCatService;
 use Closure;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Log;
@@ -10,7 +10,7 @@ use Symfony\Component\HttpFoundation\Response;
 
 class VerifyRevenueCatWebhook
 {
-    public function __construct(private RevenueCatService $revenueCat) {}
+    public function __construct(private readonly RevenueCatService $revenueCat) {}
 
     public function handle(Request $request, Closure $next): Response
     {

@@ -41,6 +41,8 @@ class UserEducationCrudTest extends TestCase
             'type' => 'University',
             'country' => 'Bangladesh',
             'website' => 'https://abc.edu',
+            // Suggestions list only admin-verified institutions (b92a451).
+            'is_verified' => true,
         ]);
 
         $response = $this->actingAs($user, 'api')->getJson('/api/institution-suggestions?search=ABC');

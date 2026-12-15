@@ -4,12 +4,21 @@ namespace App\Http\Controllers\Api;
 
 use App\Http\Controllers\Controller;
 use App\Models\Connection;
+use App\Models\IndustryFollow;
 use App\Models\Post;
 use App\Models\UserFollow;
+use App\Services\Advertising\NewsfeedAdInjector;
+use App\Services\Social\PostFeedPresenter;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 
 class NewsfeedController extends Controller
 {
+    public function __construct(
+        protected NewsfeedAdInjector $adInjector,
+        protected PostFeedPresenter $presenter,
+    ) {}
+
     public function newsFeed(Request $request)
     {
         $user = auth('api')->user();
@@ -20,12 +29,12 @@ class NewsfeedController extends Controller
             ->pluck('groups.id')
             ->toArray();
 
-        $relationships = Connection::where(function ($q) use ($user) {
+        $relationships = Connection::where(function ($q) use ($user): void {
             $q->where('sender_id', $user->id)
                 ->orWhere('receiver_id', $user->id);
         })
-            ->whereHas('sender', fn($q) => $q->whereNull('deleted_at'))
-            ->whereHas('receiver', fn($q) => $q->whereNull('deleted_at'))
+            ->whereHas('sender', fn ($q) => $q->whereNull('deleted_at'))
+            ->whereHas('receiver', fn ($q) => $q->whereNull('deleted_at'))
             ->get();
 
         $relationshipMap = [];
@@ -37,261 +46,160 @@ class NewsfeedController extends Controller
         }
 
         $connectionIds = collect($relationshipMap)
-            ->filter(fn ($status) => $status === Connection::STATUS_ACCEPTED)
+            ->filter(fn ($status): bool => $status === Connection::STATUS_ACCEPTED)
             ->keys();
 
         $followingIds = UserFollow::where('follower_id', $user->id)
-            ->whereHas('following', fn($q) => $q->whereNull('deleted_at'))
+            ->whereHas('following', fn ($q) => $q->whereNull('deleted_at'))
             ->pluck('following_id');
 
         $unfollowedConnectionIds = $connectionIds->diff($followingIds);
 
+        $followedIndustryIds = IndustryFollow::where('user_id', $user->id)
+            ->pluck('industry_id')
+            ->flip();
+
+        $perPage = min(max((int) ($request->input('per_page') ?? $request->input('limit') ?? 20), 1), 50);
+        $perPage = $perPage > 0 ? $perPage : 20;
+
         $posts = Post::query()
-            ->whereHas('user', fn($q) => $q->whereNull('deleted_at'))
+            ->whereHas('user', fn ($q) => $q->whereNull('deleted_at'))
             ->with([
                 'user:id,username,first_name,last_name,profile_image,title',
                 'user.profile:user_id,privacy_profile_activity',
                 'media',
                 'groups:id,name,logo',
-                'likes' => function ($q) use ($user) {
+                'industryLink:id,post_id,industry_id', 'industryLink.industry:id,created_by,name,slug,tagline,logo',
+                'likes' => function ($q) use ($user): void {
                     $q->where('user_id', $user->id);
                 },
             ])
-            ->where(function ($query) use ($user, $groupIds, $connectionIds, $followingIds, $unfollowedConnectionIds) {
+            ->where(function ($query) use ($user, $groupIds, $connectionIds, $followingIds, $unfollowedConnectionIds): void {
 
                 $query->where('user_id', $user->id)
 
-                    ->orWhere(function ($q) use ($connectionIds, $unfollowedConnectionIds) {
+                    ->orWhere(function ($q) use ($connectionIds, $unfollowedConnectionIds): void {
                         $q->where('visibility', 'public')
                             ->whereNotIn('user_id', $unfollowedConnectionIds)
-                            ->whereHas('user.profile', function ($qProfile) use ($connectionIds) {
-                                $qProfile->where(function ($qp) use ($connectionIds) {
-                                    $qp->where('privacy_profile_activity', 'everyone')
-                                        ->orWhere(function ($qp2) use ($connectionIds) {
-                                            $qp2->where('privacy_profile_activity', 'only_connected')
-                                                ->whereIn('user_profiles.user_id', $connectionIds);
+                            ->where(function ($subQ) use ($connectionIds): void {
+                                $subQ->whereDoesntHave('user.profile')
+                                    ->orWhereHas('user.profile', function ($qProfile) use ($connectionIds): void {
+                                        $qProfile->where(function ($qp) use ($connectionIds): void {
+                                            $qp->where('privacy_profile_activity', 'everyone')
+                                                ->orWhereNull('privacy_profile_activity')
+                                                ->orWhere(function ($qp2) use ($connectionIds): void {
+                                                    $qp2->where('privacy_profile_activity', 'only_connected')
+                                                        ->whereIn('user_profiles.user_id', $connectionIds);
+                                                });
                                         });
-                                });
+                                    });
                             });
                     })
 
-                    ->orWhere(function ($q) use ($connectionIds, $followingIds) {
+                    ->orWhere(function ($q) use ($connectionIds, $followingIds): void {
                         $q->where('visibility', 'connections')
                             ->whereIn('user_id', $connectionIds)
                             ->whereIn('user_id', $followingIds)
-                            ->whereHas('user.profile', function ($qProfile) {
-                                $qProfile->where('privacy_profile_activity', '!=', 'nobody');
+                            ->where(function ($subQ): void {
+                                $subQ->whereDoesntHave('user.profile')
+                                    ->orWhereHas('user.profile', function ($qProfile): void {
+                                        $qProfile->where('privacy_profile_activity', '!=', 'nobody')
+                                            ->orWhereNull('privacy_profile_activity');
+                                    });
                             });
                     })
 
-                    ->orWhere(function ($q) use ($groupIds, $user) {
+                    ->orWhere(function ($q) use ($groupIds, $user): void {
                         $q->where('visibility', 'groups')
-                            ->whereHas('groups', function ($q2) use ($groupIds, $user) {
+                            ->whereHas('groups', function ($q2) use ($groupIds, $user): void {
                                 $q2->whereIn('groups.id', $groupIds)
-                                    ->whereHas('users', function ($q3) use ($user) {
+                                    ->whereHas('users', function ($q3) use ($user): void {
                                         $q3->where('group_users.user_id', $user->id)
                                             ->where('group_users.status', '!=', 'banned');
+                                    });
+                            });
+                    })
+
+                    ->orWhere(function ($q) use ($user): void {
+                        $q->whereExists(function ($sub): void {
+                            $sub->select(DB::raw(1))
+                                ->from('post_industry')
+                                ->whereColumn('post_industry.post_id', 'posts.id');
+                        })
+                            ->where(function ($q2) use ($user): void {
+                                $q2->where('visibility', 'public')
+
+                                    ->orWhere(function ($q3) use ($user): void {
+                                        $q3->where('visibility', 'followers')
+                                            ->whereExists(function ($sub) use ($user): void {
+                                                $sub->select(DB::raw(1))
+                                                    ->from('industry_follows')
+                                                    ->join(
+                                                        'post_industry',
+                                                        'post_industry.industry_id',
+                                                        '=',
+                                                        'industry_follows.industry_id'
+                                                    )
+                                                    ->whereColumn('post_industry.post_id', 'posts.id')
+                                                    ->where('industry_follows.user_id', $user->id);
+                                            });
                                     });
                             });
                     });
             })
             ->orderByDesc('id')
-            ->paginate($request->get('per_page', 10));
+            ->cursorPaginate(perPage: $perPage, cursor: $request->input('cursor'));
+
+        $context = [
+            'relationshipMap' => $relationshipMap,
+            'adminGroupIds' => $adminGroupIds,
+            'followedIndustryIds' => $followedIndustryIds,
+        ];
+        $savedPostIds = $this->presenter->savedPostIds($user, collect($posts->items())->pluck('id'));
+        $this->presenter->primeBadges($posts->items());
+
+        $feedItems = collect($posts->items())
+            ->map(fn (Post $post): ?array => $this->presenter->present($post, $user, $context, $savedPostIds))
+            ->filter()
+            ->values();
+
+        $networkType = $request->input('network_type');
+        if ($networkType) {
+            $rawNet = strtolower(str_replace(['_', '-'], '', (string) $networkType));
+            if (str_contains($rawNet, 'neuro')) {
+                $networkType = 'neuroscience';
+            } elseif (str_contains($rawNet, 'psych')) {
+                $networkType = 'psychology';
+            }
+        }
+
+        $seenCampaignIds = array_filter(array_map(intval(...), explode(',', (string) $request->input('seen_campaign_ids', ''))));
+
+        $finalFeed = $this->adInjector->injectAdsIntoFeed(
+            $feedItems,
+            $user,
+            $networkType,
+            excludeCampaignIds: $seenCampaignIds
+        );
+
+        $injectedCampaignIds = $finalFeed->where('is_sponsored', true)->pluck('ad_campaign_id')->filter()->values()->all();
+        $mergedSeen = array_merge($seenCampaignIds, $injectedCampaignIds);
+        $allSeenIds = array_values(array_reverse(array_unique(array_reverse($mergedSeen))));
+        $allSeenIds = array_slice($allSeenIds, -30);
 
         return response()->json([
             'success' => true,
             'message' => 'Feed fetched successfully',
-            'data' => collect($posts->items())->map(function ($post) use ($user, $relationshipMap, $adminGroupIds) {
-                if (!$post->user) return null;
-                $canEdit = ($post->user_id === $user->id);
-                $canDelete = ($post->user_id === $user->id);
-
-                if (! $canDelete) {
-                    foreach ($post->groups as $group) {
-                        if (in_array($group->id, $adminGroupIds)) {
-                            $canDelete = true;
-                            break;
-                        }
-                    }
-                }
-
-                if ($post->user_id === $user->id) {
-                    $relationshipStatus = 'connected';
-                } else {
-                    $status = $relationshipMap[$post->user_id] ?? null;
-                    $relationshipStatus = match ($status) {
-                        Connection::STATUS_ACCEPTED => 'connected',
-                        Connection::STATUS_PENDING => 'pending',
-                        default => 'not_connected',
-                    };
-                }
-
-                return [
-                    'id' => $post->id,
-                    'user' => $post->user,
-                    'description' => $post->description,
-                    'visibility' => $post->visibility,
-                    'who_can_comment' => $post->who_can_comment,
-                    'total_like' => $post->total_like ?? 0,
-                    'total_comment' => $post->total_comment ?? 0,
-                    'liked_by_me' => $post->likes->isNotEmpty(),
-                    'relationship_status' => $relationshipStatus,
-                    'media' => $post->media,
-                    'group' => $post->groups->first(),
-                    'created_at' => $post->created_at,
-                    'can_edit' => $canEdit,
-                    'can_delete' => $canDelete,
-                ];
-            })->filter()->values(),
+            'data' => $finalFeed,
             'pagination' => [
-                'current_page' => $posts->currentPage(),
                 'per_page' => $posts->perPage(),
-                'total' => $posts->total(),
-                'last_page' => $posts->lastPage(),
+                'next_cursor' => $posts->nextCursor()?->encode(),
+                'prev_cursor' => $posts->previousCursor()?->encode(),
+                'has_more_pages' => $posts->hasMorePages(),
+                'seen_campaign_ids' => implode(',', $allSeenIds),
             ],
         ]);
     }
-
-    // santos's code===================================
-    // public function newsFeed(Request $request)
-    // {
-    //     $user = auth('api')->user();
-
-    //     $groupIds = $user->groups()->pluck('groups.id');
-
-    //     $relationships = Connection::where(function ($q) use ($user) {
-    //         $q->where('sender_id', $user->id)
-    //             ->orWhere('receiver_id', $user->id);
-    //     })->get();
-
-    //     $relationshipMap = [];
-
-    //     foreach ($relationships as $connection) {
-
-    //         $otherUserId = $connection->sender_id == $user->id
-    //             ? $connection->receiver_id
-    //             : $connection->sender_id;
-
-    //         $relationshipMap[$otherUserId] = $connection->status;
-    //     }
-
-    //     $connectionIds = collect($relationshipMap)
-    //         ->filter(fn ($status) => $status === Connection::STATUS_ACCEPTED)
-    //         ->keys();
-
-    //     $followingIds = UserFollow::where('follower_id', $user->id)
-    //         ->pluck('following_id');
-
-    //     $allowedConnectionIds = $connectionIds->intersect($followingIds);
-
-    //     $posts = Post::query()
-    //         ->with([
-    //             'user:id,first_name,last_name,profile_image,title',
-    //             'media',
-    //             'groups:id,name,logo',
-    //             'likes' => function ($q) use ($user) {
-    //                 $q->where('user_id', $user->id);
-    //             },
-    //         ])
-    //         ->where(function ($query) use (
-    //             $user,
-    //             $groupIds,
-    //             $allowedConnectionIds
-    //         ) {
-
-    //             $query->where('user_id', $user->id)
-
-    //                 ->orWhere(function ($query) use (
-    //                     $groupIds,
-    //                     $allowedConnectionIds,
-    //                     $user
-    //                 ) {
-
-    //                     $query->where('visibility', 'public')
-
-    //                         ->orWhere(function ($q) use ($allowedConnectionIds) {
-    //                             $q->where('visibility', 'connections')
-    //                                 ->whereIn('user_id', $allowedConnectionIds);
-    //                         })
-
-    //                         ->orWhere(function ($q) use ($groupIds, $user) {
-    //                             $q->where('visibility', 'groups')
-    //                                 ->whereHas('groups', function ($q2) use ($groupIds, $user) {
-    //                                     $q2->whereIn('groups.id', $groupIds)
-    //                                         ->whereHas('users', function ($q3) use ($user) {
-    //                                             $q3->where('group_users.user_id', $user->id)
-    //                                                 ->where('group_users.status', '!=', 'banned');
-    //                                         });
-    //                                 });
-    //                         });
-    //                 });
-    //         })
-    //         ->orderByDesc('id')
-    //         ->paginate($request->get('per_page', 10));
-
-    //     return response()->json([
-    //         'success' => true,
-    //         'message' => 'Feed fetched successfully',
-
-    //         'data' => collect($posts->items())->map(function ($post) use (
-    //             $user,
-    //             $relationshipMap
-    //         ) {
-
-    //             $canEdit = ($post->user_id === $user->id);
-    //             $canDelete = ($post->user_id === $user->id);
-
-    //             foreach ($post->groups as $group) {
-    //                 $isGroupAdmin = $group->users()
-    //                     ->wherePivot('role', 'admin')
-    //                     ->wherePivot('user_id', $user->id)
-    //                     ->exists();
-
-    //                 if ($isGroupAdmin && $post->user_id !== $user->id) {
-    //                     $canDelete = true;
-    //                     break;
-    //                 }
-    //             }
-
-    //             if ($post->user_id === $user->id) {
-    //                 $relationshipStatus = 'connected';
-    //             } else {
-    //                 $status = $relationshipMap[$post->user_id] ?? null;
-
-    //                 $relationshipStatus = match ($status) {
-    //                     Connection::STATUS_ACCEPTED => 'connected',
-    //                     Connection::STATUS_PENDING => 'pending',
-    //                     default => 'not_connected',
-    //                 };
-    //             }
-
-    //             return [
-    //                 'id' => $post->id,
-    //                 'user' => $post->user,
-    //                 'description' => $post->description,
-    //                 'visibility' => $post->visibility,
-    //                 'who_can_comment' => $post->who_can_comment,
-    //                 'total_like' => $post->total_like ?? 0,
-    //                 'total_comment' => $post->total_comment ?? 0,
-    //                 'liked_by_me' => $post->likes->isNotEmpty(),
-    //                 'relationship_status' => $relationshipStatus,
-    //                 'media' => $post->media,
-    //                 'group' => $post->groups->first(),
-    //                 'created_at' => $post->created_at,
-    //                 'can_edit' => $canEdit,
-    //                 'can_delete' => $canDelete,
-    //             ];
-    //         }),
-
-    //         'pagination' => [
-    //             'current_page' => $posts->currentPage(),
-    //             'per_page' => $posts->perPage(),
-    //             'total' => $posts->total(),
-    //             'last_page' => $posts->lastPage(),
-    //         ],
-    //     ]);
-    // }
-    // santos's code===================================
 
     public function singlePost($id)
     {
@@ -299,12 +207,12 @@ class NewsfeedController extends Controller
 
         $groupIds = $user->groups()->pluck('groups.id');
 
-        $relationships = Connection::where(function ($q) use ($user) {
+        $relationships = Connection::where(function ($q) use ($user): void {
             $q->where('sender_id', $user->id)
                 ->orWhere('receiver_id', $user->id);
         })
-            ->whereHas('sender', fn($q) => $q->whereNull('deleted_at'))
-            ->whereHas('receiver', fn($q) => $q->whereNull('deleted_at'))
+            ->whereHas('sender', fn ($q) => $q->whereNull('deleted_at'))
+            ->whereHas('receiver', fn ($q) => $q->whereNull('deleted_at'))
             ->get();
 
         $relationshipMap = [];
@@ -319,11 +227,11 @@ class NewsfeedController extends Controller
         }
 
         $connectionIds = collect($relationshipMap)
-            ->filter(fn ($status) => $status === Connection::STATUS_ACCEPTED)
+            ->filter(fn ($status): bool => $status === Connection::STATUS_ACCEPTED)
             ->keys();
 
         $followingIds = UserFollow::where('follower_id', $user->id)
-            ->whereHas('following', fn($q) => $q->whereNull('deleted_at'))
+            ->whereHas('following', fn ($q) => $q->whereNull('deleted_at'))
             ->pluck('following_id');
 
         $allowedConnectionIds = $connectionIds->intersect($followingIds);
@@ -332,17 +240,18 @@ class NewsfeedController extends Controller
             'user:id,username,first_name,last_name,profile_image,title',
             'media',
             'groups:id,name,logo',
-            'likes' => function ($q) use ($user) {
+            'industryLink:id,post_id,industry_id', 'industryLink.industry:id,created_by,name,slug,tagline,logo',
+            'likes' => function ($q) use ($user): void {
                 $q->where('user_id', $user->id);
             },
         ])
             ->where('id', $id)
-            ->whereHas('user', fn($q) => $q->whereNull('deleted_at'))
+            ->whereHas('user', fn ($q) => $q->whereNull('deleted_at'))
             ->where(function ($query) use (
                 $user,
                 $groupIds,
                 $allowedConnectionIds
-            ) {
+            ): void {
 
                 $query->where('user_id', $user->id)
 
@@ -350,23 +259,67 @@ class NewsfeedController extends Controller
                         $groupIds,
                         $allowedConnectionIds,
                         $user
-                    ) {
+                    ): void {
                         $query->where('visibility', 'public')
 
-                            ->orWhere(function ($q) use ($allowedConnectionIds) {
+                            ->orWhere(function ($q) use ($allowedConnectionIds): void {
                                 $q->where('visibility', 'connections')
                                     ->whereIn('user_id', $allowedConnectionIds);
                             })
 
-                            ->orWhere(function ($q) use ($groupIds, $user) {
+                            ->orWhere(function ($q) use ($groupIds, $user): void {
                                 $q->where('visibility', 'groups')
-                                    ->whereHas('groups', function ($q2) use ($groupIds, $user) {
+                                    ->whereHas('groups', function ($q2) use ($groupIds, $user): void {
                                         $q2->whereIn('groups.id', $groupIds)
-                                            ->whereHas('users', function ($q3) use ($user) {
+                                            ->whereHas('users', function ($q3) use ($user): void {
                                                 $q3->where('group_users.user_id', $user->id)
                                                     ->where('group_users.status', '!=', 'banned');
                                             });
                                     });
+                            })
+
+                            ->orWhere(function ($q) use ($user): void {
+                                $q->whereExists(function ($sub): void {
+                                    $sub->select(DB::raw(1))
+                                        ->from('post_industry')
+                                        ->whereColumn('post_industry.post_id', 'posts.id');
+                                })
+                                    ->where(function ($q2) use ($user): void {
+                                        $q2->where('visibility', 'public')
+
+                                            ->orWhere(function ($q3) use ($user): void {
+                                                $q3->where('visibility', 'followers')
+                                                    ->whereExists(function ($sub) use ($user): void {
+                                                        $sub->select(DB::raw(1))
+                                                            ->from('industry_follows')
+                                                            ->join(
+                                                                'post_industry',
+                                                                'post_industry.industry_id',
+                                                                '=',
+                                                                'industry_follows.industry_id'
+                                                            )
+                                                            ->whereColumn('post_industry.post_id', 'posts.id')
+                                                            ->where('industry_follows.user_id', $user->id);
+                                                    });
+                                            });
+                                    });
+                            });
+                    });
+            })
+            // Same activity privacy as the feed: a member who shows activity to nobody (or only
+            // to connections) keeps their posts off this page too. Group and company posts follow
+            // their own audience rules above.
+            ->where(function ($query) use ($user, $connectionIds): void {
+                $query->where('user_id', $user->id)
+                    ->orWhere('visibility', 'groups')
+                    ->orWhereHas('industryLink')
+                    ->orWhereDoesntHave('user.profile')
+                    ->orWhereHas('user.profile', function ($profile) use ($connectionIds): void {
+                        $profile->whereNull('privacy_profile_activity')
+                            ->orWhere('privacy_profile_activity', 'everyone')
+                            ->orWhere(function ($connected) use ($connectionIds): void {
+                                $connected->where('privacy_profile_activity', 'only_connected')
+                                    ->whereIn('user_profiles.user_id', $connectionIds);
                             });
                     });
             })
@@ -409,6 +362,22 @@ class NewsfeedController extends Controller
             };
         }
 
+        $industry = $post->industryLink?->industry;
+        $industryData = null;
+        if ($industry) {
+            $industryData = [
+                'id' => $industry->id,
+                'name' => $industry->name,
+                'slug' => $industry->slug,
+                'tagline' => $industry->tagline,
+                'logo' => $industry->logo,
+                'has_verified_badge' => (bool) $industry?->has_verified_badge,
+                'is_following' => IndustryFollow::where('industry_id', $industry->id)
+                    ->where('user_id', $user->id)
+                    ->exists(),
+            ];
+        }
+
         return response()->json([
             'success' => true,
             'message' => 'Post fetched successfully',
@@ -421,9 +390,11 @@ class NewsfeedController extends Controller
                 'total_like' => $post->total_like ?? 0,
                 'total_comment' => $post->total_comment ?? 0,
                 'liked_by_me' => $post->likes->isNotEmpty(),
+                'saved_by_me' => isset($this->presenter->savedPostIds($user, [$post->id])[$post->id]),
                 'relationship_status' => $relationshipStatus,
                 'media' => $post->media,
                 'group' => $post->groups->first(),
+                'industry' => $industryData,
                 'created_at' => $post->created_at,
                 'can_edit' => $canEdit,
                 'can_delete' => $canDelete,

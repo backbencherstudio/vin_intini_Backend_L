@@ -1,5 +1,8 @@
 <?php
 
+declare(strict_types=1);
+
+use App\Listeners\ReapplyIntegrationSettings;
 use Laravel\Octane\Contracts\OperationTerminated;
 use Laravel\Octane\Events\RequestHandled;
 use Laravel\Octane\Events\RequestReceived;
@@ -90,7 +93,8 @@ return [
         RequestReceived::class => [
             ...Octane::prepareApplicationForNextOperation(),
             ...Octane::prepareApplicationForNextRequest(),
-            //
+            // Last: it needs the database and cache Octane has just given to this request.
+            ReapplyIntegrationSettings::class,
         ],
 
         RequestHandled::class => [
@@ -236,7 +240,7 @@ return [
     |
     */
 
-    'max_execution_time' => 30,
+    'max_execution_time' => env('OCTANE_MAX_EXECUTION_TIME', 120),
 
     /*
     |--------------------------------------------------------------------------

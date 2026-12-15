@@ -1,5 +1,7 @@
 <?php
 
+declare(strict_types=1);
+
 return [
     /*
     |--------------------------------------------------------------------------
@@ -9,7 +11,6 @@ return [
 
     'api_key' => env('REVENUECAT_API_KEY'),
     'project_id' => env('REVENUECAT_PROJECT_ID'),
-    'app_id' => env('REVENUECAT_APP_ID'),
     'app_id_ios' => env('REVENUECAT_APP_ID_IOS'),
     'app_id_android' => env('REVENUECAT_APP_ID_ANDROID'),
     'base_url' => env('REVENUECAT_API_BASE_URL', 'https://api.revenuecat.com'),
@@ -21,6 +22,19 @@ return [
     */
 
     'webhook_secret' => env('REVENUECAT_WEBHOOK_SECRET'),
+
+    /*
+    |--------------------------------------------------------------------------
+    | Sandbox Purchases
+    |--------------------------------------------------------------------------
+    |
+    | TestFlight and App Review purchases are free sandbox purchases. In
+    | production they never unlock a plan or a boost. A staging server that
+    | runs with APP_ENV=production may turn this on to test the app.
+    |
+    */
+
+    'accept_sandbox' => (bool) env('REVENUECAT_ACCEPT_SANDBOX', false),
 
     /*
     |--------------------------------------------------------------------------

@@ -16,15 +16,20 @@ class PostMedia extends Model
         'order',
     ];
 
-    protected $appends = ['url'];
+    protected $appends = ['url', 'sort_order'];
 
     public function post()
     {
         return $this->belongsTo(Post::class);
     }
 
-    public function getUrlAttribute()
+    public function getUrlAttribute(): string
     {
         return asset('storage/'.ltrim($this->file_path, '/'));
+    }
+
+    public function getSortOrderAttribute()
+    {
+        return $this->order;
     }
 }

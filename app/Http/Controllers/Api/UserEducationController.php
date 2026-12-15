@@ -23,6 +23,7 @@ class UserEducationController extends Controller
         $search = trim((string) ($validated['search'] ?? ''));
 
         $query = Institution::query()
+            ->where('is_verified', true)
             ->select(['id', 'name', 'logo', 'type', 'state', 'country', 'website']);
 
         if ($search !== '') {
@@ -69,14 +70,11 @@ class UserEducationController extends Controller
         $viewer = auth('api')->user();
 
         $targetUser = User::with('profile:user_id,privacy_profile_activity')
-            ->where(function ($query) use ($identifier) {
-                $query->where('username', $identifier)
-                    ->orWhere('id', $identifier);
-            })
+            ->byIdentifier($identifier)
             ->whereNull('deleted_at')
             ->first();
 
-        if (! $targetUser) {
+        if (! $targetUser || $targetUser->isShieldedFrom($viewer)) {
             return response()->json([
                 'status' => 'error',
                 'message' => 'User not found',
@@ -94,15 +92,15 @@ class UserEducationController extends Controller
                 $canSee = true;
             } elseif ($privacy === 'only_connected' && $viewer) {
                 $isConnected = Connection::where('status', Connection::STATUS_ACCEPTED)
-                    ->where(function ($q) use ($viewer, $actualUserId) {
-                        $q->where(function ($q1) use ($viewer, $actualUserId) {
+                    ->where(function ($q) use ($viewer, $actualUserId): void {
+                        $q->where(function ($q1) use ($viewer, $actualUserId): void {
                             $q1->where('sender_id', $viewer->id)->where('receiver_id', $actualUserId);
-                        })->orWhere(function ($q2) use ($viewer, $actualUserId) {
+                        })->orWhere(function ($q2) use ($viewer, $actualUserId): void {
                             $q2->where('sender_id', $actualUserId)->where('receiver_id', $viewer->id);
                         });
                     })
-                    ->whereHas('sender', fn($q) => $q->whereNull('deleted_at'))
-                    ->whereHas('receiver', fn($q) => $q->whereNull('deleted_at'))
+                    ->whereHas('sender', fn ($q) => $q->whereNull('deleted_at'))
+                    ->whereHas('receiver', fn ($q) => $q->whereNull('deleted_at'))
                     ->exists();
 
                 if ($isConnected) {
@@ -143,35 +141,6 @@ class UserEducationController extends Controller
         ]);
     }
 
-    // niaz's code================================
-    // public function showEducationByUserId($id)
-    // {
-    //     $isOwnEducation = auth()->check() && auth()->id() == $id;
-
-    //     $educations = Education::query()
-    //         ->where('user_id', $id)
-    //         ->with('institution:id,name')
-    //         ->orderByDesc('start_year')
-    //         ->orderByDesc('start_month')
-    //         ->get();
-
-    //     if ($educations->isEmpty()) {
-    //         return response()->json([
-    //             'status' => 'success',
-    //             'message' => 'No education found for this user',
-    //             'is_own_education' => $isOwnEducation,
-    //             'data' => [],
-    //         ]);
-    //     }
-
-    //     return response()->json([
-    //         'status' => 'success',
-    //         'is_own_education' => $isOwnEducation,
-    //         'data' => $educations,
-    //     ]);
-    // }
-    // ===========================================
-
     public function store(Request $request)
     {
         $validated = $request->validate([
@@ -179,16 +148,62 @@ class UserEducationController extends Controller
             'institution' => 'required_without:institution_id|nullable|string|max:255',
             'degree' => 'required|string|max:255',
             'field_study' => 'nullable|string|max:255',
+
             'start_month' => 'required|string|in:January,February,March,April,May,June,July,August,September,October,November,December',
-            'start_year' => 'required|integer|min:1900|max:'.(date('Y') + 10),
+
+            'start_year' => [
+                'required',
+                'integer',
+                'min:1900',
+                function ($attribute, $value, $fail) use ($request): void {
+                    $month = $request->input('start_month');
+                    if ($value && $month) {
+                        $startDate = Carbon::parse("1 {$month} {$value}");
+
+                        if ($startDate->isFuture()) {
+                            $fail('Start date cannot be greater than the current month and year.');
+                        }
+                    }
+                },
+            ],
+
             'is_current' => 'required|boolean',
+
             'end_month' => 'required_if:is_current,false,0|nullable|string|in:January,February,March,April,May,June,July,August,September,October,November,December',
-            'end_year' => 'required_if:is_current,false,0|nullable|integer|min:1900|max:'.(date('Y') + 10),
+
+            'end_year' => [
+                'required_if:is_current,false,0',
+                'nullable',
+                'integer',
+                'min:1900',
+                function ($attribute, $value, $fail) use ($request): void {
+                    $startYear = $request->input('start_year');
+                    $startMonth = $request->input('start_month');
+                    $endMonth = $request->input('end_month');
+
+                    if ($value && $endMonth && $startYear && $startMonth) {
+                        $startDate = Carbon::parse("1 {$startMonth} {$startYear}");
+                        $endDate = Carbon::parse("1 {$endMonth} {$value}");
+
+                        if ($endDate->isBefore($startDate)) {
+                            $fail('End date cannot be before the start date.');
+                        }
+                    }
+                },
+            ],
+
+            // 'start_month' => 'required|string|in:January,February,March,April,May,June,July,August,September,October,November,December',
+            // 'start_year' => 'required|integer|min:1900|max:'.(date('Y') + 10),
+            // 'is_current' => 'required|boolean',
+            // 'end_month' => 'required_if:is_current,false,0|nullable|string|in:January,February,March,April,May,June,July,August,September,October,November,December',
+            // 'end_year' => 'required_if:is_current,false,0|nullable|integer|min:1900|max:'.(date('Y') + 10),
+
             'grade' => 'nullable|string|max:50',
             'description' => 'nullable|string',
             'activities' => 'nullable|string',
             'skills' => 'nullable|array|max:5',
             'skills.*' => 'string|distinct',
+            'from_setup' => 'nullable|boolean',
         ]);
 
         $startDate = Carbon::parse($validated['start_month'].' '.$validated['start_year'])->startOfMonth();
@@ -222,6 +237,8 @@ class UserEducationController extends Controller
             'is_current' => $isCurrent,
             'skills_id' => $skillIds,
         ]);
+
+        $this->markSetupEducationCompleted($request->user(), $request->boolean('from_setup'));
 
         return response()->json([
             'status' => 'success',
@@ -268,16 +285,61 @@ class UserEducationController extends Controller
             'institution' => 'nullable|string|max:255',
             'degree' => 'sometimes|required|string|max:255',
             'field_study' => 'nullable|string|max:255',
-            'start_month' => 'sometimes|required|string|in:January,February,March,April,May,June,July,August,September,October,November,December',
-            'start_year' => 'sometimes|required|digits:4',
-            'is_current' => 'sometimes|required|boolean',
+
+            'start_month' => 'required|string|in:January,February,March,April,May,June,July,August,September,October,November,December',
+
+            'start_year' => [
+                'required',
+                'integer',
+                'min:1900',
+                function ($attribute, $value, $fail) use ($request): void {
+                    $month = $request->input('start_month');
+                    if ($value && $month) {
+                        $startDate = Carbon::parse("1 {$month} {$value}");
+
+                        if ($startDate->isFuture()) {
+                            $fail('Start date cannot be greater than the current month and year.');
+                        }
+                    }
+                },
+            ],
+
+            'is_current' => 'required|boolean',
+
             'end_month' => 'required_if:is_current,false,0|nullable|string|in:January,February,March,April,May,June,July,August,September,October,November,December',
-            'end_year' => 'required_if:is_current,false,0|nullable|digits:4',
+
+            'end_year' => [
+                'required_if:is_current,false,0',
+                'nullable',
+                'integer',
+                'min:1900',
+                function ($attribute, $value, $fail) use ($request): void {
+                    $startYear = $request->input('start_year');
+                    $startMonth = $request->input('start_month');
+                    $endMonth = $request->input('end_month');
+
+                    if ($value && $endMonth && $startYear && $startMonth) {
+                        $startDate = Carbon::parse("1 {$startMonth} {$startYear}");
+                        $endDate = Carbon::parse("1 {$endMonth} {$value}");
+
+                        if ($endDate->isBefore($startDate)) {
+                            $fail('End date cannot be before the start date.');
+                        }
+                    }
+                },
+            ],
+            // 'start_month' => 'sometimes|required|string|in:January,February,March,April,May,June,July,August,September,October,November,December',
+            // 'start_year' => 'sometimes|required|digits:4',
+            // 'is_current' => 'sometimes|required|boolean',
+            // 'end_month' => 'required_if:is_current,false,0|nullable|string|in:January,February,March,April,May,June,July,August,September,October,November,December',
+            // 'end_year' => 'required_if:is_current,false,0|nullable|digits:4',
+
             'grade' => 'nullable|string|max:50',
             'description' => 'nullable|string',
             'activities' => 'nullable|string',
             'skills' => 'nullable|array|max:10',
             'skills.*' => 'string|distinct',
+            'from_setup' => 'nullable|boolean',
         ]);
 
         $updateData = $request->only([
@@ -294,9 +356,7 @@ class UserEducationController extends Controller
         if ($request->filled('institution_id')) {
             $updateData['institution_id'] = $validated['institution_id'];
         } elseif ($request->filled('institution')) {
-            $institution = Institution::firstOrCreate([
-                'name' => trim($validated['institution']),
-            ]);
+            $institution = Institution::findOrCreateFromUserInput($validated['institution']);
             $updateData['institution_id'] = $institution->id;
         }
 
@@ -337,6 +397,8 @@ class UserEducationController extends Controller
 
         $education->update($updateData);
 
+        $this->markSetupEducationCompleted($request->user(), $request->boolean('from_setup'));
+
         return response()->json([
             'status' => 'success',
             'message' => 'Education updated successfully',
@@ -357,7 +419,29 @@ class UserEducationController extends Controller
             ], 404);
         }
 
+        $user = $request->user();
+        $deletedInstitutionId = $education->institution_id;
         $education->delete();
+
+        $profile = $user->profile;
+        if ($profile && (int) $profile->current_institute_id === (int) $deletedInstitutionId) {
+            $hasSameInstitutionEducation = Education::query()
+                ->where('user_id', $user->id)
+                ->where('institution_id', $deletedInstitutionId)
+                ->exists();
+
+            if (! $hasSameInstitutionEducation) {
+                $fallbackInstitutionId = Education::query()
+                    ->where('user_id', $user->id)
+                    ->orderByDesc('is_current')
+                    ->orderByDesc('start_year')
+                    ->value('institution_id');
+
+                $profile->update([
+                    'current_institute_id' => $fallbackInstitutionId,
+                ]);
+            }
+        }
 
         return response()->json([
             'status' => 'success',
@@ -378,9 +462,7 @@ class UserEducationController extends Controller
             ]);
         }
 
-        return Institution::firstOrCreate([
-            'name' => $institutionName,
-        ]);
+        return Institution::findOrCreateFromUserInput($institutionName);
     }
 
     /**
@@ -392,10 +474,25 @@ class UserEducationController extends Controller
         $skillIds = [];
 
         foreach ($skills as $skillName) {
-            $skill = Skill::firstOrCreate(['name' => trim($skillName)]);
+            $skill = Skill::findOrCreateFromUserInput((string) $skillName);
             $skillIds[] = $skill->id;
         }
 
         return $skillIds;
+    }
+
+    /**
+     * Mark the profile setup education step complete when saved via the setup checklist flow.
+     */
+    private function markSetupEducationCompleted(User $user, bool $fromSetup): void
+    {
+        if (! $fromSetup) {
+            return;
+        }
+
+        $profile = $user->profile()->firstOrCreate(['user_id' => $user->id]);
+        if (! $profile->setup_education_completed) {
+            $profile->update(['setup_education_completed' => true]);
+        }
     }
 }

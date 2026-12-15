@@ -2,14 +2,18 @@
 
 namespace App\Models;
 
+use App\Services\Messaging\MessageSupportService;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Eloquent\Prunable;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Database\Eloquent\SoftDeletes;
+use Illuminate\Support\Facades\Storage;
 
 class Message extends Model
 {
-    use SoftDeletes;
+    use Prunable, SoftDeletes;
 
     protected $fillable = [
         'conversation_id',
@@ -96,5 +100,25 @@ class Message extends Model
             'file' => $this->file_category ?? 'file',
             default => $this->type,
         };
+    }
+
+    public function prunable(): Builder
+    {
+        return static::onlyTrashed()->where('deleted_at', '<=', now()->subDays(30));
+    }
+
+    protected static function booted(): void
+    {
+        static::deleted(function (self $message): void {
+            if (! $message->isForceDeleting() && $message->file_path) {
+                app(MessageSupportService::class)->purgeStoredAttachment($message);
+            }
+        });
+
+        static::forceDeleting(function (self $message): void {
+            if ($message->file_path) {
+                Storage::disk('public')->delete($message->file_path);
+            }
+        });
     }
 }

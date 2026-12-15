@@ -1,5 +1,7 @@
 <?php
 
+declare(strict_types=1);
+
 namespace App\Events;
 
 use App\Models\Conversation;
@@ -41,6 +43,7 @@ class ConnectionRemoved implements ShouldBroadcastNow
                 'id' => $this->removedUser->id,
                 'name' => trim(($this->removedUser->first_name ?? '').' '.($this->removedUser->last_name ?? '')),
                 'profile_image_url' => $this->removedUser->profile_image_url,
+                'has_verified_badge' => (bool) $this->removedUser?->has_verified_badge,
             ],
             'is_connected' => false,
             'is_following' => false,

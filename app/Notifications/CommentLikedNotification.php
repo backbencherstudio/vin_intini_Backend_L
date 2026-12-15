@@ -2,6 +2,7 @@
 
 namespace App\Notifications;
 
+use App\Notifications\Concerns\ChecksBroadcastConfig;
 use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Notifications\Messages\BroadcastMessage;
@@ -9,21 +10,21 @@ use Illuminate\Notifications\Notification;
 
 class CommentLikedNotification extends Notification implements ShouldQueue
 {
-    use Queueable;
+    use ChecksBroadcastConfig, Queueable;
 
-    protected $sender;
+    public bool $deleteWhenMissingModels = true;
 
-    protected $comment;
+    public function __construct(protected $sender, protected $comment) {}
 
-    public function __construct($sender, $comment)
+    public function via($notifiable): array
     {
-        $this->sender = $sender;
-        $this->comment = $comment;
-    }
+        $channels = ['database'];
 
-    public function via($notifiable)
-    {
-        return ['database', 'broadcast'];
+        if ($this->hasValidBroadcastConfig()) {
+            $channels[] = 'broadcast';
+        }
+
+        return $channels;
     }
 
     private function notificationData($notifiable): array
@@ -42,18 +43,19 @@ class CommentLikedNotification extends Notification implements ShouldQueue
             'sender_profile_image_url' => $this->sender->profile_image_url,
             'comment_id' => $this->comment->id,
             'post_id' => $this->comment->post_id,
+            'action_url' => '/mu/post/'.$this->comment->post_id.'?comment_id='.$this->comment->id,
             'message' => 'liked your comment',
             'type' => class_basename(self::class),
             'unread_count' => $unreadCount + 1,
         ];
     }
 
-    public function toDatabase($notifiable)
+    public function toDatabase($notifiable): array
     {
         return $this->notificationData($notifiable);
     }
 
-    public function toBroadcast($notifiable)
+    public function toBroadcast($notifiable): BroadcastMessage
     {
         return new BroadcastMessage(
             $this->notificationData($notifiable)

@@ -3,9 +3,9 @@
 namespace App\Http\Controllers\Admin;
 
 use App\Http\Controllers\Controller;
-use App\Models\IndustryCategory;
-use App\Models\IndustryPartner;
+use App\Models\Industry;
 use App\Models\IndustrySections;
+use Illuminate\Http\JsonResponse;
 
 class IndustryApiController extends Controller
 {
@@ -18,9 +18,9 @@ class IndustryApiController extends Controller
         try {
             $sections = IndustrySections::where('network_type', 'psychology')
                 ->where('industry_type', 'biotechnology')
-                ->with(['IndustryCategory' => function ($query) {
+                ->with(['IndustryCategory' => function ($query): void {
                     $query->where('category_name', '!=', 'All')
-                        ->with(['IndustryItem' => function ($q) {
+                        ->with(['IndustryItem' => function ($q): void {
                             $q->select('id', 'category_id', 'title', 'tag', 'sub_title', 'description', 'image', 'link');
                         }]);
                 }])->get();
@@ -36,9 +36,9 @@ class IndustryApiController extends Controller
         try {
             $sections = IndustrySections::where('network_type', 'psychology')
                 ->where('industry_type', 'psychotropics')
-                ->with(['IndustryCategory' => function ($query) {
+                ->with(['IndustryCategory' => function ($query): void {
                     $query->where('category_name', '!=', 'All')
-                        ->with(['IndustryItem' => function ($q) {
+                        ->with(['IndustryItem' => function ($q): void {
                             $q->select('id', 'category_id', 'title', 'tag', 'sub_title', 'indication', 'moa', 'description', 'link', 'image');
                         }]);
                 }])->get();
@@ -54,8 +54,8 @@ class IndustryApiController extends Controller
         try {
             $sections = IndustrySections::where('network_type', 'psychology')
                 ->where('industry_type', 'publications')
-                ->with(['IndustryCategory' => function ($query) {
-                    $query->with(['IndustryItem' => function ($q) {
+                ->with(['IndustryCategory' => function ($query): void {
+                    $query->with(['IndustryItem' => function ($q): void {
                         $q->select('id', 'category_id', 'title', 'tag', 'pub_date', 'extra_tag', 'description', 'link');
                     }]);
                 }])->get();
@@ -71,9 +71,9 @@ class IndustryApiController extends Controller
         try {
             $sections = IndustrySections::where('network_type', 'neuroscience')
                 ->where('industry_type', 'biotechnology')
-                ->with(['IndustryCategory' => function ($query) {
+                ->with(['IndustryCategory' => function ($query): void {
                     $query->where('category_name', '!=', 'All')
-                        ->with(['IndustryItem' => function ($q) {
+                        ->with(['IndustryItem' => function ($q): void {
                             $q->select('id', 'category_id', 'title', 'tag', 'sub_title', 'description', 'image', 'link');
                         }]);
                 }])->get();
@@ -89,9 +89,9 @@ class IndustryApiController extends Controller
         try {
             $sections = IndustrySections::where('network_type', 'neuroscience')
                 ->where('industry_type', 'psychotropics')
-                ->with(['IndustryCategory' => function ($query) {
+                ->with(['IndustryCategory' => function ($query): void {
                     $query->where('category_name', '!=', 'All')
-                        ->with(['IndustryItem' => function ($q) {
+                        ->with(['IndustryItem' => function ($q): void {
                             $q->select('id', 'category_id', 'title', 'tag', 'sub_title', 'indication', 'moa', 'description', 'link', 'image');
                         }]);
                 }])->get();
@@ -107,8 +107,8 @@ class IndustryApiController extends Controller
         try {
             $sections = IndustrySections::where('network_type', 'neuroscience')
                 ->where('industry_type', 'publications')
-                ->with(['IndustryCategory' => function ($query) {
-                    $query->with(['IndustryItem' => function ($q) {
+                ->with(['IndustryCategory' => function ($query): void {
+                    $query->with(['IndustryItem' => function ($q): void {
                         $q->select('id', 'category_id', 'title', 'tag', 'pub_date', 'extra_tag', 'description', 'link');
                     }]);
                 }])->get();
@@ -120,55 +120,51 @@ class IndustryApiController extends Controller
     }
 
     /* ============================================================
-       SECTION 2: PARTNERS DATA (Separate APIs)
+       SECTION 2: PARTNERS DATA (Pro Industry Partners)
        ============================================================ */
 
-    // --- Psychology Network Partners ---
-    public function getPsychologyBiotechPartners()
-    {
-        return $this->getPartners('psychology', 'biotechnology');
-    }
-
-    public function getPsychologyPharmaPartners()
-    {
-        return $this->getPartners('psychology', 'psychotropics');
-    }
-
-    public function getPsychologyPubPartners()
-    {
-        return $this->getPartners('psychology', 'publications');
-    }
-
-    // --- Neuroscience Network Partners ---
-    public function getNeuroscienceBiotechPartners()
-    {
-        return $this->getPartners('neuroscience', 'biotechnology');
-    }
-
-    public function getNeurosciencePharmaPartners()
-    {
-        return $this->getPartners('neuroscience', 'psychotropics');
-    }
-
-    public function getNeurosciencePubPartners()
-    {
-        return $this->getPartners('neuroscience', 'publications');
-    }
-
-    // Common Partner Fetcher
-    private function getPartners($network, $industry)
+    /**
+     * Unified partners endpoint returning all active Pro Industries.
+     */
+    public function getAllPartners(): JsonResponse
     {
         try {
-            $partners = IndustryPartner::where('network_type', $network)
-                ->where('industry_type', $industry)
-                ->select('id', 'partner_name', 'partner_tag', 'partner_desc', 'partner_link', 'partner_logo')
-                ->get()
-                ->map(function ($partner) {
-                    $partner->partner_logo = $partner->partner_logo
-                        ? asset('storage/'.$partner->partner_logo)
-                        : null;
+            // Public and member listing: pages of suspended or closed owners are hidden; admins see all.
+            $viewerIsAdmin = (bool) auth('api')->user()?->hasRole('admin');
 
-                    return $partner;
+            $partners = Industry::where(function ($query): void {
+                $query->where('status', 'active')->orWhereNull('status');
+            })
+                ->when(! $viewerIsAdmin, fn ($query) => $query->visibleToMembers())
+                ->whereNotNull('logo')
+                ->where('logo', '!=', '')
+                ->latest('id')
+                ->get()
+                ->map(function ($industry): array {
+                    $logoUrl = $industry->logo;
+                    $website = $industry->website;
+                    if ($website && ! str_starts_with($website, 'http://') && ! str_starts_with($website, 'https://')) {
+                        $website = 'https://'.$website;
+                    }
+
+                    return [
+                        'id' => $industry->id,
+                        'name' => $industry->name,
+                        'title' => $industry->name,
+                        'partner_name' => $industry->name,
+                        'slug' => $industry->slug,
+                        'logo' => $logoUrl,
+                        'partner_logo' => $logoUrl,
+                        'image' => $logoUrl,
+                        'website' => $website,
+                        'website_url' => $website,
+                        'tagline' => $industry->tagline,
+                        'partner_tag' => $industry->tagline,
+                        'description' => $industry->description,
+                        'partner_desc' => $industry->description,
+                        'industry' => $industry->industry,
+                        'status' => $industry->status ?? 'active',
+                    ];
                 });
 
             return response()->json(['success' => true, 'partners' => $partners], 200);
@@ -177,197 +173,35 @@ class IndustryApiController extends Controller
         }
     }
 
-    // public function getPsychologyBiotech()
-    // {
-    //     try {
-    //         $sections = IndustrySections::where('network_type', 'psychology')
-    //             ->where('industry_type', 'biotechnology')
-    //             ->with(['IndustryCategory' => function ($query) {
-    //                 // 'All' remove "all" category
-    //                 $query->where('category_name', '!=', 'All')
-    //                     ->with(['IndustryItem' => function ($q) {
-    //                         $q->select('id', 'category_id', 'title', 'tag', 'sub_title', 'description', 'image', 'link');
-    //                     }]);
-    //             }])
-    //             ->get();
+    // --- Psychology Network Partners ---
+    public function getPsychologyBiotechPartners(): JsonResponse
+    {
+        return $this->getAllPartners();
+    }
 
-    //         $partners = IndustryPartner::where('network_type', 'psychology')
-    //             ->where('industry_type', 'biotechnology')
-    //             ->get();
+    public function getPsychologyPharmaPartners(): JsonResponse
+    {
+        return $this->getAllPartners();
+    }
 
-    //         return response()->json([
-    //             'success' => true,
-    //             'data' => [
-    //                 'industry_title' => 'Biotechnology Industry',
-    //                 'sections' => $sections,
-    //                 'partners' => $partners
-    //             ]
-    //         ], 200);
-    //     } catch (\Exception $e) {
-    //         return response()->json(['success' => false, 'error' => $e->getMessage()], 500);
-    //     }
-    // }
+    public function getPsychologyPubPartners(): JsonResponse
+    {
+        return $this->getAllPartners();
+    }
 
-    // /**
-    //  * Psychology - psychotropics
-    //  */
-    // public function getPsychologyPharma()
-    // {
-    //     try {
-    //         $sections = IndustrySections::where('network_type', 'psychology')
-    //             ->where('industry_type', 'psychotropics')
-    //             ->with(['IndustryCategory' => function ($query) {
-    //                 $query->where('category_name', '!=', 'All') // 'All' remove "all" category
-    //                     ->with(['IndustryItem' => function ($q) {
-    //                         $q->select('id', 'category_id', 'title', 'tag', 'sub_title', 'indication', 'moa', 'description', 'link', 'image');
-    //                     }]);
-    //             }])
-    //             ->get();
+    // --- Neuroscience Network Partners ---
+    public function getNeuroscienceBiotechPartners(): JsonResponse
+    {
+        return $this->getAllPartners();
+    }
 
-    //         $partners = IndustryPartner::where('network_type', 'psychology')
-    //             ->where('industry_type', 'psychotropics')
-    //             ->get();
+    public function getNeurosciencePharmaPartners(): JsonResponse
+    {
+        return $this->getAllPartners();
+    }
 
-    //         return response()->json([
-    //             'success' => true,
-    //             'data' => [
-    //                 'industry_title' => 'Psychotropics',
-    //                 'sections' => $sections,
-    //                 'partners' => $partners
-    //             ]
-    //         ], 200);
-    //     } catch (\Exception $e) {
-    //         return response()->json(['success' => false, 'error' => $e->getMessage()], 500);
-    //     }
-    // }
-
-    // /**
-    //  * Psychology - Publications
-    //  */
-    // public function getPsychologyPublications()
-    // {
-    //     try {
-    //         $sections = IndustrySections::where('network_type', 'psychology')
-    //             ->where('industry_type', 'publications')
-    //             ->with(['IndustryCategory' => function ($query) {
-    //                 $query->with(['IndustryItem' => function ($q) {
-    //                         $q->select('id', 'category_id', 'title', 'tag', 'pub_date', 'extra_tag', 'description', 'link');
-    //                     }]);
-    //             }])
-    //             ->get();
-
-    //         $partners = IndustryPartner::where('network_type', 'psychology')
-    //             ->where('industry_type', 'publications')
-    //             ->get();
-
-    //         return response()->json([
-    //             'success' => true,
-    //             'data' => [
-    //                 'industry_title' => 'Newly Published Articles',
-    //                 'sections' => $sections,
-    //                 'partners' => $partners
-    //             ]
-    //         ], 200);
-    //     } catch (\Exception $e) {
-    //         return response()->json(['success' => false, 'error' => $e->getMessage()], 500);
-    //     }
-    // }
-
-    // /**
-    //  * Neuroscience - Biotechnology
-    //  */
-    // public function getNeuroscienceBiotech()
-    // {
-    //     try {
-    //         $sections = IndustrySections::where('network_type', 'neuroscience')
-    //             ->where('industry_type', 'biotechnology')
-    //             ->with(['IndustryCategory' => function ($query) {
-    //                 $query->where('category_name', '!=', 'All')
-    //                     ->with(['IndustryItem' => function ($q) {
-    //                         $q->select('id', 'category_id', 'title', 'tag', 'sub_title', 'description', 'image', 'link');
-    //                     }]);
-    //             }])
-    //             ->get();
-
-    //         $partners = IndustryPartner::where('network_type', 'neuroscience')
-    //             ->where('industry_type', 'biotechnology')
-    //             ->get();
-
-    //         return response()->json([
-    //             'success' => true,
-    //             'data' => [
-    //                 'industry_title' => 'Neuroscience Biotechnology',
-    //                 'sections' => $sections,
-    //                 'partners' => $partners
-    //             ]
-    //         ], 200);
-    //     } catch (\Exception $e) {
-    //         return response()->json(['success' => false, 'error' => $e->getMessage()], 500);
-    //     }
-    // }
-
-    // /**
-    //  * Neuroscience - psychotropics
-    //  */
-    // public function getNeurosciencePharma()
-    // {
-    //     try {
-    //         $sections = IndustrySections::where('network_type', 'neuroscience')
-    //             ->where('industry_type', 'psychotropics')
-    //             ->with(['IndustryCategory' => function ($query) {
-    //                 $query->where('category_name', '!=', 'All')
-    //                     ->with(['IndustryItem' => function ($q) {
-    //                         $q->select('id', 'category_id', 'title', 'tag', 'sub_title', 'indication', 'moa', 'description', 'link', 'image');
-    //                     }]);
-    //             }])
-    //             ->get();
-
-    //         $partners = IndustryPartner::where('network_type', 'neuroscience')
-    //             ->where('industry_type', 'psychotropics')
-    //             ->get();
-
-    //         return response()->json([
-    //             'success' => true,
-    //             'data' => [
-    //                 'industry_title' => 'Neuroscience Pharma & Psychotropics',
-    //                 'sections' => $sections,
-    //                 'partners' => $partners
-    //             ]
-    //         ], 200);
-    //     } catch (\Exception $e) {
-    //         return response()->json(['success' => false, 'error' => $e->getMessage()], 500);
-    //     }
-    // }
-
-    // /**
-    //  * Neuroscience - Publications
-    //  */
-    // public function getNeurosciencePublications()
-    // {
-    //     try {
-    //         $sections = IndustrySections::where('network_type', 'neuroscience')
-    //             ->where('industry_type', 'publications')
-    //             ->with(['IndustryCategory' => function ($query) {
-    //                 $query->with(['IndustryItem' => function ($q) {
-    //                         $q->select('id', 'category_id', 'title', 'tag', 'pub_date', 'extra_tag', 'description', 'link');
-    //                     }]);
-    //             }])
-    //             ->get();
-
-    //         $partners = IndustryPartner::where('network_type', 'neuroscience')
-    //             ->where('industry_type', 'publications')
-    //             ->get();
-
-    //         return response()->json([
-    //             'success' => true,
-    //             'data' => [
-    //                 'industry_title' => 'Neuroscience Research Publications',
-    //                 'sections' => $sections,
-    //                 'partners' => $partners
-    //             ]
-    //         ], 200);
-    //     } catch (\Exception $e) {
-    //         return response()->json(['success' => false, 'error' => $e->getMessage()], 500);
-    //     }
-    // }
+    public function getNeurosciencePubPartners(): JsonResponse
+    {
+        return $this->getAllPartners();
+    }
 }

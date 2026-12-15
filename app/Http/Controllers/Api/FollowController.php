@@ -5,6 +5,7 @@ namespace App\Http\Controllers\Api;
 use App\Http\Controllers\Controller;
 use App\Models\User;
 use App\Models\UserFollow;
+use App\Services\Social\MutualConnections;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Collection;
@@ -16,30 +17,29 @@ class FollowController extends Controller
     {
         $currentUser = $request->user();
         $search = trim((string) $request->query('search', ''));
-
-        $limit = $request->integer('limit', 10);
-        if ($limit > 100) {
-            $limit = 100;
-        }
+        $limit = max(1, min((int) ($request->input('limit') ?? $request->input('per_page') ?? 10), 100));
 
         $baseQuery = UserFollow::query()->where('following_id', $currentUser->id)
-            ->whereHas('follower', fn($q) => $q->whereNull('deleted_at'));
+            ->whereHas('follower', fn ($q) => $q->whereNull('deleted_at')->visibleToMembers());
 
         $totalFollowersCount = (clone $baseQuery)->count();
 
         if ($search !== '') {
-            $baseQuery->whereHas('follower', function ($q) use ($search) {
-                $q->where(function ($sub) use ($search) {
+            $baseQuery->whereHas('follower', function ($q) use ($search): void {
+                $q->where(function ($sub) use ($search): void {
                     $sub->where('first_name', 'LIKE', "%{$search}%")
                         ->orWhere('last_name', 'LIKE', "%{$search}%")
                         ->orWhere('username', 'LIKE', "%{$search}%");
                 });
             });
+            $filteredFollowersCount = (clone $baseQuery)->count();
+        } else {
+            $filteredFollowersCount = $totalFollowersCount;
         }
 
         $paginated = $baseQuery->with('follower:id,username,first_name,last_name,title,profile_image')
             ->latest('id')
-            ->paginate($limit);
+            ->cursorPaginate(perPage: $limit, cursor: $request->input('cursor'));
 
         $followingIds = UserFollow::query()
             ->where('follower_id', $currentUser->id)
@@ -48,12 +48,13 @@ class FollowController extends Controller
 
         $mutualConnections = $this->buildMutualConnectionsMap(
             $currentUser->id,
-            $paginated->pluck('follower_id')->values()
+            $paginated->getCollection()->pluck('follower_id')->values()
         );
 
-        $formattedData = $paginated->getCollection()->map(function (UserFollow $follow) use ($followingIds, $mutualConnections) {
-
-            if (!$follow->follower) return null;
+        $formattedData = $paginated->getCollection()->map(function (UserFollow $follow) use ($followingIds, $mutualConnections): ?array {
+            if (! $follow->follower) {
+                return null;
+            }
 
             $mutualConnectionData = $mutualConnections[$follow->follower_id] ?? [
                 'count' => 0,
@@ -70,6 +71,8 @@ class FollowController extends Controller
             ];
         })->filter()->values();
 
+        $totalPages = $filteredFollowersCount > 0 ? (int) ceil($filteredFollowersCount / $limit) : 0;
+
         if ($paginated->isEmpty()) {
             return response()->json([
                 'success' => true,
@@ -79,13 +82,14 @@ class FollowController extends Controller
                 'data' => [],
                 'stats' => [
                     'total_followers' => $totalFollowersCount,
-                    'filtered_followers' => 0,
+                    'filtered_followers' => $filteredFollowersCount,
                 ],
-                'total' => 0,
+                'total' => $filteredFollowersCount,
                 'limit' => $limit,
-                'current_page' => $paginated->currentPage(),
-                'total_page' => 0,
-                'last_page' => 0,
+                'current_page' => 1,
+                'total_page' => $totalPages,
+                'last_page' => $totalPages,
+                'pagination' => $this->cursorPaginationMeta($paginated, $filteredFollowersCount),
                 'filters' => [
                     'search' => $search !== '' ? $search : null,
                 ],
@@ -100,13 +104,14 @@ class FollowController extends Controller
             'data' => $formattedData,
             'stats' => [
                 'total_followers' => $totalFollowersCount,
-                'filtered_followers' => $paginated->total(),
+                'filtered_followers' => $filteredFollowersCount,
             ],
-            'total' => $paginated->total(),
+            'total' => $filteredFollowersCount,
             'limit' => $paginated->perPage(),
-            'current_page' => $paginated->currentPage(),
-            'total_page' => $paginated->lastPage(),
-            'last_page' => $paginated->lastPage(),
+            'current_page' => 1,
+            'total_page' => $totalPages,
+            'last_page' => $totalPages,
+            'pagination' => $this->cursorPaginationMeta($paginated, $filteredFollowersCount),
             'filters' => [
                 'search' => $search !== '' ? $search : null,
             ],
@@ -117,30 +122,29 @@ class FollowController extends Controller
     {
         $currentUser = $request->user();
         $search = trim((string) $request->query('search', ''));
-
-        $limit = $request->integer('limit', 10);
-        if ($limit > 100) {
-            $limit = 100;
-        }
+        $limit = max(1, min((int) ($request->input('limit') ?? $request->input('per_page') ?? 10), 100));
 
         $baseQuery = UserFollow::query()->where('follower_id', $currentUser->id)
-            ->whereHas('following', fn($q) => $q->whereNull('deleted_at'));
+            ->whereHas('following', fn ($q) => $q->whereNull('deleted_at')->visibleToMembers());
 
         $totalFollowingCount = (clone $baseQuery)->count();
 
         if ($search !== '') {
-            $baseQuery->whereHas('following', function ($q) use ($search) {
-                $q->where(function ($sub) use ($search) {
+            $baseQuery->whereHas('following', function ($q) use ($search): void {
+                $q->where(function ($sub) use ($search): void {
                     $sub->where('first_name', 'LIKE', "%{$search}%")
                         ->orWhere('last_name', 'LIKE', "%{$search}%")
                         ->orWhere('username', 'LIKE', "%{$search}%");
                 });
             });
+            $filteredFollowingCount = (clone $baseQuery)->count();
+        } else {
+            $filteredFollowingCount = $totalFollowingCount;
         }
 
         $paginated = $baseQuery->with('following:id,username,first_name,last_name,title,profile_image')
             ->latest('id')
-            ->paginate($limit);
+            ->cursorPaginate(perPage: $limit, cursor: $request->input('cursor'));
 
         $followerIds = UserFollow::query()
             ->where('following_id', $currentUser->id)
@@ -149,12 +153,13 @@ class FollowController extends Controller
 
         $mutualConnections = $this->buildMutualConnectionsMap(
             $currentUser->id,
-            $paginated->pluck('following_id')->values()
+            $paginated->getCollection()->pluck('following_id')->values()
         );
 
-        $formattedData = $paginated->getCollection()->map(function (UserFollow $follow) use ($followerIds, $mutualConnections) {
-
-            if (!$follow->following) return null;
+        $formattedData = $paginated->getCollection()->map(function (UserFollow $follow) use ($followerIds, $mutualConnections): ?array {
+            if (! $follow->following) {
+                return null;
+            }
 
             $mutualConnectionData = $mutualConnections[$follow->following_id] ?? [
                 'count' => 0,
@@ -171,6 +176,8 @@ class FollowController extends Controller
             ];
         })->filter()->values();
 
+        $totalPages = $filteredFollowingCount > 0 ? (int) ceil($filteredFollowingCount / $limit) : 0;
+
         if ($paginated->isEmpty()) {
             return response()->json([
                 'success' => true,
@@ -180,13 +187,14 @@ class FollowController extends Controller
                 'data' => [],
                 'stats' => [
                     'total_following' => $totalFollowingCount,
-                    'filtered_following' => 0,
+                    'filtered_following' => $filteredFollowingCount,
                 ],
-                'total' => 0,
+                'total' => $filteredFollowingCount,
                 'limit' => $limit,
-                'current_page' => $paginated->currentPage(),
-                'total_page' => 0,
-                'last_page' => 0,
+                'current_page' => 1,
+                'total_page' => $totalPages,
+                'last_page' => $totalPages,
+                'pagination' => $this->cursorPaginationMeta($paginated, $filteredFollowingCount),
                 'filters' => [
                     'search' => $search !== '' ? $search : null,
                 ],
@@ -201,26 +209,36 @@ class FollowController extends Controller
             'data' => $formattedData,
             'stats' => [
                 'total_following' => $totalFollowingCount,
-                'filtered_following' => $paginated->total(),
+                'filtered_following' => $filteredFollowingCount,
             ],
-            'total' => $paginated->total(),
+            'total' => $filteredFollowingCount,
             'limit' => $paginated->perPage(),
-            'current_page' => $paginated->currentPage(),
-            'total_page' => $paginated->lastPage(),
-            'last_page' => $paginated->lastPage(),
+            'current_page' => 1,
+            'total_page' => $totalPages,
+            'last_page' => $totalPages,
+            'pagination' => $this->cursorPaginationMeta($paginated, $filteredFollowingCount),
             'filters' => [
                 'search' => $search !== '' ? $search : null,
             ],
         ], 200);
     }
 
+    private function cursorPaginationMeta($paginated, int $total): array
+    {
+        return [
+            'per_page' => $paginated->perPage(),
+            'next_cursor' => $paginated->nextCursor()?->encode(),
+            'prev_cursor' => $paginated->previousCursor()?->encode(),
+            'has_more_pages' => $paginated->hasMorePages(),
+            'total' => $total,
+        ];
+    }
+
     public function unfollow(Request $request, $identifier): JsonResponse
     {
         $currentUser = $request->user();
 
-        $user = User::withTrashed()->where('username', $identifier)
-            ->orWhere('id', $identifier)
-            ->firstOrFail();
+        $user = User::withTrashed()->byIdentifier($identifier)->firstOrFail();
 
         UserFollow::query()
             ->where('follower_id', $currentUser->id)
@@ -241,9 +259,13 @@ class FollowController extends Controller
     {
         $currentUser = $request->user();
 
-        $user = User::where('username', $identifier)
-            ->orWhere('id', $identifier)
-            ->firstOrFail();
+        $user = User::byIdentifier($identifier)->first();
+
+        if (! $user || $user->isShieldedFrom($currentUser)) {
+            throw ValidationException::withMessages([
+                'user_id' => ['User not found.'],
+            ]);
+        }
 
         if ($currentUser->id === $user->id) {
             throw ValidationException::withMessages([
@@ -270,17 +292,20 @@ class FollowController extends Controller
 
     private function formatUser(User $user): array
     {
-        if (!$user) return [];
+        if (! $user) {
+            return [];
+        }
 
         return [
             'id' => $user->id,
             'username' => $user->username,
-            'name' => trim(($user->first_name ?? '') . ' ' . ($user->last_name ?? '')),
+            'name' => trim(($user->first_name ?? '').' '.($user->last_name ?? '')),
             'first_name' => $user->first_name,
             'last_name' => $user->last_name,
             'title' => $user->title,
             'profile_image' => $user->profile_image,
             'profile_image_url' => $user->profile_image_url,
+            'has_verified_badge' => (bool) $user?->has_verified_badge,
             'cover_image' => $user->cover_image,
             'cover_image_url' => $user->cover_image_url,
         ];
@@ -288,68 +313,10 @@ class FollowController extends Controller
 
     private function buildMutualConnectionsMap(int $currentUserId, Collection $counterpartIds): array
     {
-        if ($counterpartIds->isEmpty()) {
-            return [];
-        }
-
-        $currentFollowingIds = UserFollow::query()
-            ->where('follower_id', $currentUserId)
-            ->whereHas('following', fn($q) => $q->whereNull('deleted_at'))
-            ->pluck('following_id')
-            ->unique()
-            ->values();
-
-        if ($currentFollowingIds->isEmpty()) {
-            return [];
-        }
-
-        $mutualFollowRows = UserFollow::query()
-            ->whereIn('follower_id', $counterpartIds->all())
-            ->whereIn('following_id', $currentFollowingIds->all())
-            ->whereHas('follower', fn($q) => $q->whereNull('deleted_at'))
-            ->whereHas('following', fn($q) => $q->whereNull('deleted_at'))
-            ->get(['follower_id', 'following_id']);
-
-        $mutualUserIds = $mutualFollowRows
-            ->pluck('following_id')
-            ->unique()
-            ->values();
-
-        if ($mutualUserIds->isEmpty()) {
-            return [];
-        }
-
-        $mutualUsers = User::query()
-            ->whereIn('id', $mutualFollowRows->pluck('following_id')->unique())
-            ->get(['id', 'username', 'first_name', 'last_name', 'title', 'profile_image'])
-            ->keyBy('id');
-
-        $mutualConnections = [];
-
-        foreach ($counterpartIds as $counterpartId) {
-            $counterpartMutualIds = $mutualFollowRows
-                ->where('follower_id', $counterpartId)
-                ->pluck('following_id')
-                ->unique()
-                ->values();
-
-            $preview = $counterpartMutualIds
-                ->map(function (int $userId) use ($mutualUsers) {
-                    return $mutualUsers->get($userId);
-                })
-                ->filter()
-                ->map(function (User $user) {
-                    return $this->formatUser($user);
-                })
-                ->take(1)
-                ->values();
-
-            $mutualConnections[$counterpartId] = [
-                'count' => $counterpartMutualIds->count(),
-                'preview' => $preview,
-            ];
-        }
-
-        return $mutualConnections;
+        return app(MutualConnections::class)->summaries(
+            $currentUserId,
+            $counterpartIds,
+            fn (User $user): array => $this->formatUser($user),
+        );
     }
 }

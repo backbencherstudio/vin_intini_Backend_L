@@ -1,5 +1,7 @@
 <?php
 
+declare(strict_types=1);
+
 use Tymon\JWTAuth\Providers\Auth\Illuminate;
 use Tymon\JWTAuth\Providers\JWT\Lcobucci;
 use Tymon\JWTAuth\Providers\JWT\Provider;
@@ -105,7 +107,7 @@ return [
     |
     */
 
-    'ttl' => env('JWT_TTL', 60),
+    'ttl' => (int) env('JWT_TTL', 60),
 
     /*
     |--------------------------------------------------------------------------
@@ -124,7 +126,7 @@ return [
     |
     */
 
-    'refresh_ttl' => null,
+    'refresh_ttl' => env('JWT_REFRESH_TTL', 43200) !== null ? (int) env('JWT_REFRESH_TTL', 43200) : null,
 
     /*
     |--------------------------------------------------------------------------

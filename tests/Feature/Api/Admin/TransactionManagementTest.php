@@ -6,6 +6,7 @@ use App\Models\Plan;
 use App\Models\Subscription;
 use App\Models\Transaction;
 use App\Models\User;
+use App\Models\UserProfile;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Spatie\Permission\Models\Role;
 use Spatie\Permission\PermissionRegistrar;
@@ -39,12 +40,38 @@ class TransactionManagementTest extends TestCase
         ]);
     }
 
+    public function test_invoice_matches_what_the_member_sees_and_is_dated_when_paid(): void
+    {
+        config(['services.stripe.secret' => 'sk_test_x']);
+        $member = User::factory()->create(['is_verified' => true]);
+        $member->assignRole(Role::create(['name' => 'user', 'guard_name' => 'api']));
+        UserProfile::create(['user_id' => $member->id]);
+        $plan = $this->makePlan('Premium Monthly');
+        $paidAt = now()->subDays(19)->startOfSecond();
+        $transaction = Transaction::create([
+            'provider_transaction_id' => 'pi_inv', 'provider_invoice_id' => 'in_inv',
+            'user_id' => $member->id, 'plan_id' => $plan->id, 'amount' => 9.99, 'currency' => 'usd',
+            'status' => 'succeeded', 'paid_at' => $paidAt,
+            'period_start' => $paidAt, 'period_end' => $paidAt->copy()->addMonth(),
+        ]);
+
+        $admin = $this->actingAs($this->admin, 'api')->getJson("/api/admin/transactions/{$transaction->id}")->assertOk();
+        $memberView = $this->actingAs($member, 'api')->getJson('/api/billing-history')->json('data.0');
+
+        $this->assertSame(sprintf('MU-%06d', $transaction->id), $admin->json('data.invoice_number'));
+        $this->assertSame($memberView['invoice_no'] ?? null, $admin->json('data.invoice_number'));
+        $admin->assertJsonPath('data.paid_at', $paidAt->toIso8601String())
+            ->assertJsonPath('data.provider_invoice_id', 'in_inv')
+            ->assertJsonPath('data.stripe_dashboard_url', 'https://dashboard.stripe.com/test/payments/pi_inv')
+            ->assertJsonPath('data.line_items.0.description', 'Monthly billing • '.$paidAt->format('M j, Y').' – '.$paidAt->copy()->addMonth()->format('M j, Y'));
+    }
+
     public function test_admin_can_list_transactions(): void
     {
         $plan = $this->makePlan();
         $user = User::factory()->create(['first_name' => 'John', 'last_name' => 'Doe']);
 
-        $transaction = Transaction::create([
+        Transaction::create([
             'provider_transaction_id' => 'pi_123',
             'user_id' => $user->id,
             'plan_id' => $plan->id,
@@ -146,15 +173,11 @@ class TransactionManagementTest extends TestCase
             'provider_subscription_id' => 'sub_2', 'status' => 'active',
         ]);
 
-        $response = $this->actingAs($this->admin, 'api')->getJson('/api/admin/transactions/overview');
+        $response = $this->actingAs($this->admin, 'api')->getJson('/api/admin/transactions/overview?period=this_month');
 
         $response->assertOk()->assertJsonPath('success', true);
 
         $cards = collect($response->json('data'))->keyBy('label');
-
-        $this->assertEquals(1, $cards['Subscribers']['value']);
-        $this->assertEquals(1, $cards['Subscribers']['previous_value']);
-        $this->assertEquals(0.0, $cards['Subscribers']['change_percent']);
 
         $this->assertEquals(20.0, $cards['Total Revenue']['value']);
         $this->assertEquals(10.0, $cards['Total Revenue']['previous_value']);
@@ -165,7 +188,32 @@ class TransactionManagementTest extends TestCase
         $this->assertEquals(0.0, $cards['Successful Payments']['change_percent']);
         $this->assertEquals('flat', $cards['Successful Payments']['direction']);
 
-        $this->assertEquals(0, $cards['Failed Payments']['value']);
         $this->assertEquals(0, $cards['Refunded Amount']['value']);
+        $this->assertSame('0 refunds', $cards['Refunded Amount']['subtitle']);
+    }
+
+    public function test_overview_reports_usd_only_and_counts_refunded_payments_as_successful(): void
+    {
+        $plan = $this->makePlan();
+        $user = User::factory()->create();
+
+        $paid = ['user_id' => $user->id, 'plan_id' => $plan->id, 'paid_at' => now()];
+        Transaction::create([...$paid, 'provider_transaction_id' => 'pi_usd', 'amount' => 10, 'currency' => 'usd', 'status' => 'succeeded']);
+        Transaction::create([...$paid, 'provider_transaction_id' => 'pi_partial', 'amount' => 10, 'currency' => 'usd', 'status' => 'partially_refunded', 'refunded_amount' => 4, 'refunded_at' => now()]);
+        Transaction::create([...$paid, 'provider_transaction_id' => 'pi_refunded', 'amount' => 10, 'currency' => 'usd', 'status' => 'refunded', 'refunded_amount' => 10, 'refunded_at' => now()]);
+        Transaction::create([...$paid, 'provider_transaction_id' => 'GPA.local', 'amount' => 8500, 'currency' => 'bdt', 'status' => 'succeeded']);
+        Transaction::create([...$paid, 'provider_transaction_id' => 'pi_failed', 'amount' => 10, 'currency' => 'usd', 'status' => 'failed']);
+        Transaction::create([...$paid, 'provider_transaction_id' => 'pi_pending', 'amount' => 10, 'currency' => 'usd', 'status' => 'pending']);
+
+        $response = $this->actingAs($this->admin, 'api')->getJson('/api/admin/transactions/overview')->assertOk();
+        $cards = collect($response->json('data'))->keyBy('key');
+
+        // 10 + (10 - 4); the BDT payment cannot be added to a USD total.
+        $this->assertEqualsWithDelta(16.0, $cards['total_revenue']['value'], 0.001);
+        $this->assertEquals(4, $cards['successful_payments']['value']);
+        $this->assertSame('80.0% success rate • 1 failed', $cards['successful_payments']['subtitle']);
+        $this->assertEqualsWithDelta(14.0, $cards['refunded_amount']['value'], 0.001);
+        $this->assertSame('2 refunds', $cards['refunded_amount']['subtitle']);
+        $response->assertJsonPath('summary.other_currency_payments', 1);
     }
 }

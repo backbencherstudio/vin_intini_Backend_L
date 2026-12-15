@@ -4,6 +4,7 @@ namespace App\Notifications;
 
 use App\Models\Connection;
 use App\Models\User;
+use App\Notifications\Concerns\ChecksBroadcastConfig;
 use Illuminate\Broadcasting\PrivateChannel;
 use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldQueue;
@@ -15,7 +16,9 @@ use NotificationChannels\Fcm\Resources\Notification as FcmNotification;
 
 class ConnectionRequestReceivedNotification extends Notification implements ShouldQueue
 {
-    use Queueable;
+    use ChecksBroadcastConfig, Queueable;
+
+    public bool $deleteWhenMissingModels = true;
 
     public function __construct(
         public Connection $connectionRequest,
@@ -26,18 +29,18 @@ class ConnectionRequestReceivedNotification extends Notification implements Shou
     {
         $channels = ['database'];
 
-        if ($this->hasValidPusherBroadcastConfig()) {
+        if ($this->hasValidBroadcastConfig()) {
             $channels[] = 'broadcast';
         }
 
-        if ($notifiable->routeNotificationForFcm($this) !== []) {
+        if ($this->canSendFcm($notifiable)) {
             $channels[] = FcmChannel::class;
         }
 
         return $channels;
     }
 
-    private function notificationData($notifiable): array
+    private function notificationData(object $notifiable): array
     {
         $unreadCount = $notifiable
             ->unreadNotifications()
@@ -53,6 +56,7 @@ class ConnectionRequestReceivedNotification extends Notification implements Shou
             ),
             'sender_profile_image' => $this->sender->profile_image,
             'sender_profile_image_url' => $this->sender->profile_image_url,
+            'action_url' => '/mu/my-network/connection-requests',
             'message' => 'sent you a connection request',
             'type' => class_basename(self::class),
             'requested_at' => $this->connectionRequest->created_at?->toIso8601String(),
@@ -99,17 +103,9 @@ class ConnectionRequestReceivedNotification extends Notification implements Shou
                 'sender_id' => (string) $this->sender->id,
                 'sender_username' => (string) $this->sender->username,
                 'sender_name' => $senderName,
-                'sender_image' => $this->sender->notificationImageUrl(),
+                'sender_image' => (string) $this->sender->notificationImageUrl(),
                 'type' => class_basename(self::class),
-                'requested_at' => $this->connectionRequest->created_at?->toIso8601String(),
+                'requested_at' => (string) ($this->connectionRequest->created_at?->toIso8601String() ?? ''),
             ]);
-    }
-
-    private function hasValidPusherBroadcastConfig(): bool
-    {
-        return config('broadcasting.default') === 'pusher'
-            && filled(config('broadcasting.connections.pusher.app_id'))
-            && filled(config('broadcasting.connections.pusher.key'))
-            && filled(config('broadcasting.connections.pusher.secret'));
     }
 }

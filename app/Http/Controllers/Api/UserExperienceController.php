@@ -35,13 +35,11 @@ class UserExperienceController extends Controller
 
         $grouped = $experiences
             ->groupBy('company_id')
-            ->map(function ($companyExperiences) {
+            ->map(function ($companyExperiences): array {
                 $company = $companyExperiences->first()->company;
                 $latestExperience = $companyExperiences->first();
 
-                $experiences = $companyExperiences->values()->map(function ($experience) {
-                    return $this->formatExperience($experience);
-                });
+                $experiences = $companyExperiences->values()->map(fn ($experience): array => $this->formatExperience($experience));
 
                 return [
                     'company' => $company,
@@ -68,14 +66,11 @@ class UserExperienceController extends Controller
         $viewer = auth('api')->user();
 
         $targetUser = User::with('profile:user_id,privacy_profile_activity')
-            ->where(function ($query) use ($identifier) {
-                $query->where('username', $identifier)
-                    ->orWhere('id', $identifier);
-            })
+            ->byIdentifier($identifier)
             ->whereNull('deleted_at')
             ->first();
 
-        if (! $targetUser) {
+        if (! $targetUser || $targetUser->isShieldedFrom($viewer)) {
             return response()->json([
                 'status' => 'error',
                 'message' => 'User not found',
@@ -93,15 +88,15 @@ class UserExperienceController extends Controller
                 $canSee = true;
             } elseif ($privacy === 'only_connected' && $viewer) {
                 $isConnected = Connection::where('status', Connection::STATUS_ACCEPTED)
-                    ->where(function ($q) use ($viewer, $actualUserId) {
-                        $q->where(function ($q1) use ($viewer, $actualUserId) {
+                    ->where(function ($q) use ($viewer, $actualUserId): void {
+                        $q->where(function ($q1) use ($viewer, $actualUserId): void {
                             $q1->where('sender_id', $viewer->id)->where('receiver_id', $actualUserId);
-                        })->orWhere(function ($q2) use ($viewer, $actualUserId) {
+                        })->orWhere(function ($q2) use ($viewer, $actualUserId): void {
                             $q2->where('sender_id', $actualUserId)->where('receiver_id', $viewer->id);
                         });
                     })
-                    ->whereHas('sender', fn($q) => $q->whereNull('deleted_at')) 
-                    ->whereHas('receiver', fn($q) => $q->whereNull('deleted_at'))
+                    ->whereHas('sender', fn ($q) => $q->whereNull('deleted_at'))
+                    ->whereHas('receiver', fn ($q) => $q->whereNull('deleted_at'))
                     ->exists();
 
                 if ($isConnected) {
@@ -136,13 +131,11 @@ class UserExperienceController extends Controller
 
         $grouped = $experiences
             ->groupBy('company_id')
-            ->map(function ($companyExperiences) {
+            ->map(function ($companyExperiences): array {
                 $company = $companyExperiences->first()->company;
                 $latestExperience = $companyExperiences->first();
 
-                $experiences = $companyExperiences->values()->map(function ($experience) {
-                    return $this->formatExperience($experience);
-                });
+                $experiences = $companyExperiences->values()->map(fn ($experience): array => $this->formatExperience($experience));
 
                 return [
                     'company' => $company,
@@ -163,57 +156,6 @@ class UserExperienceController extends Controller
             'data' => $grouped,
         ]);
     }
-
-    // niaz's code===================================================
-    // public function showExperienceByUserId(Request $request, $id)
-    // {
-    //     $isOwnExperience = auth()->check() && auth()->id() == $id;
-
-    //     $experiences = Experience::query()
-    //         ->where('user_id', $id)
-    //         ->with('company')
-    //         ->orderByDesc('start_date')
-    //         ->get();
-
-    //     if ($experiences->isEmpty()) {
-    //         return response()->json([
-    //             'status' => 'success',
-    //             'message' => 'No experiences found',
-    //             'is_own_experience' => $isOwnExperience,
-    //             'data' => [],
-    //         ]);
-    //     }
-
-    //     $grouped = $experiences
-    //         ->groupBy('company_id')
-    //         ->map(function ($companyExperiences) {
-    //             $company = $companyExperiences->first()->company;
-    //             $latestExperience = $companyExperiences->first();
-
-    //             $experiences = $companyExperiences->values()->map(function ($experience) {
-    //                 return $this->formatExperience($experience);
-    //             });
-
-    //             return [
-    //                 'company' => $company,
-    //                 'company_name' => $company?->name,
-    //                 'job_type' => $latestExperience?->employment_type,
-    //                 'period' => $this->formatCompanyPeriod($companyExperiences),
-    //                 'summary' => $latestExperience?->employment_type && $this->formatCompanyPeriod($companyExperiences)
-    //                     ? $latestExperience->employment_type.' • '.$this->formatCompanyPeriod($companyExperiences)
-    //                     : null,
-    //                 'experiences' => $experiences,
-    //             ];
-    //         })
-    //         ->values();
-
-    //     return response()->json([
-    //         'status' => 'success',
-    //         'is_own_experience' => $isOwnExperience,
-    //         'data' => $grouped,
-    //     ]);
-    // }
-    // =============================================================
 
     private function formatExperience(Experience $experience): array
     {
@@ -259,7 +201,7 @@ class UserExperienceController extends Controller
 
     private function formatDuration(?Carbon $startDate, ?Carbon $endDate): ?string
     {
-        if (! $startDate || ! $endDate) {
+        if (! $startDate instanceof Carbon || ! $endDate instanceof Carbon) {
             return null;
         }
 
@@ -292,8 +234,9 @@ class UserExperienceController extends Controller
         $search = trim((string) ($validated['search'] ?? ''));
 
         $companies = Company::query()
+            ->where('is_verified', true)
             ->select(['id', 'name'])
-            ->when($search !== '', function ($query) use ($search) {
+            ->when($search !== '', function ($query) use ($search): void {
                 $query->where('name', 'like', "%{$search}%");
             })
             ->orderBy('name')
@@ -315,8 +258,9 @@ class UserExperienceController extends Controller
         $search = trim((string) ($validated['search'] ?? ''));
 
         $skills = Skill::query()
+            ->where('is_verified', true)
             ->select(['id', 'name'])
-            ->when($search !== '', function ($query) use ($search) {
+            ->when($search !== '', function ($query) use ($search): void {
                 $query->where('name', 'like', "%{$search}%");
             })
             ->orderBy('name')
@@ -337,11 +281,55 @@ class UserExperienceController extends Controller
             'employment_type' => 'nullable|string',
             'location' => 'nullable|string',
             'location_type' => 'nullable|string',
+
             'start_month' => 'required|string|in:January,February,March,April,May,June,July,August,September,October,November,December',
-            'start_year' => 'required|integer|min:1900|max:'.(date('Y') + 10),
+
+            'start_year' => [
+                'required',
+                'integer',
+                'min:1900',
+                function ($attribute, $value, $fail) use ($request): void {
+                    $month = $request->input('start_month');
+                    if ($value && $month) {
+                        $startDate = Carbon::parse("1 {$month} {$value}");
+
+                        if ($startDate->isFuture()) {
+                            $fail('Start date cannot be greater than the current month and year.');
+                        }
+                    }
+                },
+            ],
+
             'is_current' => 'required|boolean',
+
             'end_month' => 'required_if:is_current,false,0|nullable|string|in:January,February,March,April,May,June,July,August,September,October,November,December',
-            'end_year' => 'required_if:is_current,false,0|nullable|integer|min:1900|max:'.(date('Y') + 10),
+
+            'end_year' => [
+                'required_if:is_current,false,0',
+                'nullable',
+                'integer',
+                'min:1900',
+                function ($attribute, $value, $fail) use ($request): void {
+                    $startYear = $request->input('start_year');
+                    $startMonth = $request->input('start_month');
+                    $endMonth = $request->input('end_month');
+
+                    if ($value && $endMonth && $startYear && $startMonth) {
+                        $startDate = Carbon::parse("1 {$startMonth} {$startYear}");
+                        $endDate = Carbon::parse("1 {$endMonth} {$value}");
+
+                        if ($endDate->isBefore($startDate)) {
+                            $fail('End date cannot be before the start date.');
+                        }
+                    }
+                },
+            ],
+
+            // 'start_month' => 'required|string|in:January,February,March,April,May,June,July,August,September,October,November,December',
+            // 'start_year' => 'required|integer|min:1900|max:'.(date('Y') + 10),
+            // 'is_current' => 'required|boolean',
+            // 'end_month' => 'required_if:is_current,false,0|nullable|string|in:January,February,March,April,May,June,July,August,September,October,November,December',
+            // 'end_year' => 'required_if:is_current,false,0|nullable|integer|min:1900|max:'.(date('Y') + 10),
             'description' => 'nullable|string',
             'skills' => 'nullable|array',
             'skills.*' => 'string|distinct',
@@ -361,12 +349,12 @@ class UserExperienceController extends Controller
             }
         }
 
-        $company = Company::firstOrCreate(['name' => trim($request->company_name)]);
+        $company = Company::findOrCreateFromUserInput((string) $request->company_name);
 
         $skillIds = [];
         if ($request->has('skills')) {
             foreach ($request->skills as $skillName) {
-                $skill = Skill::firstOrCreate(['name' => trim($skillName)]);
+                $skill = Skill::findOrCreateFromUserInput((string) $skillName);
                 $skillIds[] = $skill->id;
             }
         }
@@ -438,11 +426,56 @@ class UserExperienceController extends Controller
             'employment_type' => 'nullable|string',
             'location' => 'nullable|string',
             'location_type' => 'nullable|string',
-            'start_month' => 'sometimes|required|string|in:January,February,March,April,May,June,July,August,September,October,November,December',
-            'start_year' => 'sometimes|required|digits:4',
+
+            'start_month' => 'required|string|in:January,February,March,April,May,June,July,August,September,October,November,December',
+
+            'start_year' => [
+                'required',
+                'integer',
+                'min:1900',
+                function ($attribute, $value, $fail) use ($request): void {
+                    $month = $request->input('start_month');
+                    if ($value && $month) {
+                        $startDate = Carbon::parse("1 {$month} {$value}");
+
+                        if ($startDate->isFuture()) {
+                            $fail('Start date cannot be greater than the current month and year.');
+                        }
+                    }
+                },
+            ],
+
+            'is_current' => 'required|boolean',
+
             'end_month' => 'required_if:is_current,false,0|nullable|string|in:January,February,March,April,May,June,July,August,September,October,November,December',
-            'end_year' => 'required_if:is_current,false,0|nullable|digits:4',
-            'is_current' => 'sometimes|required|boolean',
+
+            'end_year' => [
+                'required_if:is_current,false,0',
+                'nullable',
+                'integer',
+                'min:1900',
+                function ($attribute, $value, $fail) use ($request): void {
+                    $startYear = $request->input('start_year');
+                    $startMonth = $request->input('start_month');
+                    $endMonth = $request->input('end_month');
+
+                    if ($value && $endMonth && $startYear && $startMonth) {
+                        $startDate = Carbon::parse("1 {$startMonth} {$startYear}");
+                        $endDate = Carbon::parse("1 {$endMonth} {$value}");
+
+                        if ($endDate->isBefore($startDate)) {
+                            $fail('End date cannot be before the start date.');
+                        }
+                    }
+                },
+            ],
+
+            // 'start_month' => 'sometimes|required|string|in:January,February,March,April,May,June,July,August,September,October,November,December',
+            // 'start_year' => 'sometimes|required|digits:4',
+            // 'end_month' => 'required_if:is_current,false,0|nullable|string|in:January,February,March,April,May,June,July,August,September,October,November,December',
+            // 'end_year' => 'required_if:is_current,false,0|nullable|digits:4',
+            // 'is_current' => 'sometimes|required|boolean',
+
             'description' => 'nullable|string',
             'skills' => 'nullable|array',
             'skills.*' => 'string|distinct',
@@ -450,14 +483,22 @@ class UserExperienceController extends Controller
 
         $updateData = [
             'title' => $validated['title'] ?? $experience->title,
-            'employment_type' => $validated['employment_type'] ?? $experience->employment_type,
-            'location' => $validated['location'] ?? $experience->location,
-            'location_type' => $validated['location_type'] ?? $experience->location_type,
-            'description' => $validated['description'] ?? $experience->description,
+            'employment_type' => array_key_exists('employment_type', $validated)
+                ? $validated['employment_type']
+                : $experience->employment_type,
+            'location' => array_key_exists('location', $validated)
+                ? $validated['location']
+                : $experience->location,
+            'location_type' => array_key_exists('location_type', $validated)
+                ? $validated['location_type']
+                : $experience->location_type,
+            'description' => array_key_exists('description', $validated)
+                ? $validated['description']
+                : $experience->description,
         ];
 
         if (isset($validated['company_name'])) {
-            $company = Company::firstOrCreate(['name' => trim($validated['company_name'])]);
+            $company = Company::findOrCreateFromUserInput((string) $validated['company_name']);
             $updateData['company_id'] = $company->id;
         }
 
@@ -495,7 +536,7 @@ class UserExperienceController extends Controller
         if (isset($validated['skills'])) {
             $skillIds = [];
             foreach ($validated['skills'] as $skillName) {
-                $skill = Skill::firstOrCreate(['name' => trim($skillName)]);
+                $skill = Skill::findOrCreateFromUserInput((string) $skillName);
                 $skillIds[] = $skill->id;
             }
             $updateData['skills_id'] = $skillIds;
@@ -523,7 +564,29 @@ class UserExperienceController extends Controller
             ], 404);
         }
 
+        $user = $request->user();
+        $deletedCompanyId = $experience->company_id;
         $experience->delete();
+
+        $profile = $user->profile;
+        if ($profile && (int) $profile->current_position_id === (int) $deletedCompanyId) {
+            $hasSameCompanyExperience = Experience::query()
+                ->where('user_id', $user->id)
+                ->where('company_id', $deletedCompanyId)
+                ->exists();
+
+            if (! $hasSameCompanyExperience) {
+                $fallbackCompanyId = Experience::query()
+                    ->where('user_id', $user->id)
+                    ->orderByDesc('is_current')
+                    ->orderByDesc('start_date')
+                    ->value('company_id');
+
+                $profile->update([
+                    'current_position_id' => $fallbackCompanyId,
+                ]);
+            }
+        }
 
         return response()->json([
             'status' => 'success',

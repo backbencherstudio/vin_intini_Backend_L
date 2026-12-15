@@ -4,19 +4,20 @@ namespace App\Http\Controllers\Api;
 
 use App\Events\ConnectionRemoved;
 use App\Http\Controllers\Controller;
-use App\Mail\ConnectionRequestMail;
 use App\Models\Connection;
 use App\Models\Conversation;
 use App\Models\User;
 use App\Models\UserFollow;
 use App\Notifications\ConnectionRequestAcceptedNotification;
+use App\Notifications\ConnectionRequestEmailNotification;
 use App\Notifications\ConnectionRequestReceivedNotification;
+use App\Services\Social\MutualConnections;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
-use Illuminate\Pagination\LengthAwarePaginator;
+use Illuminate\Pagination\Cursor;
 use Illuminate\Support\Collection;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Facades\Mail;
 use Illuminate\Validation\ValidationException;
 
 class ConnectionController extends Controller
@@ -26,19 +27,19 @@ class ConnectionController extends Controller
         $currentUser = $request->user();
         $search = trim((string) $request->query('search', ''));
         $sort = strtolower(trim((string) $request->query('sort', 'recent')));
-        $perPage = $request->integer('limit', $request->integer('per_page', 10));
-        $perPage = max(1, min($perPage, 100));
-        // $perPage = max(1, min((int) $request->integer('per_page', 10), 50));
-        $page = max(1, (int) $request->integer('page', 1));
+        $perPage = max(1, min($request->integer('limit', $request->integer('per_page', 10)), 100));
+        [$offset, $page, $cursor] = $this->resolveOffsetCursor($request, $perPage);
 
         $connections = Connection::query()
             ->accepted()
             ->forUser($currentUser->id)
-            ->whereHas('sender', fn($q) => $q->whereNull('deleted_at'))
-            ->whereHas('receiver', fn($q) => $q->whereNull('deleted_at'))
+            ->whereHas('sender', fn ($q) => $q->whereNull('deleted_at')->visibleToMembers())
+            ->whereHas('receiver', fn ($q) => $q->whereNull('deleted_at')->visibleToMembers())
             ->with([
                 'sender:id,username,first_name,last_name,title,profile_image',
+                'sender.profile:user_id,profession',
                 'receiver:id,username,first_name,last_name,title,profile_image',
+                'receiver.profile:user_id,profession',
             ])
             ->orderByDesc('responded_at')
             ->orderByDesc('id')
@@ -59,6 +60,13 @@ class ConnectionController extends Controller
                 'current_page' => $page,
                 'total_page' => 0,
                 'last_page' => 0,
+                'pagination' => [
+                    'per_page' => $perPage,
+                    'next_cursor' => null,
+                    'prev_cursor' => null,
+                    'has_more_pages' => false,
+                    'total' => 0,
+                ],
                 'filters' => [
                     'search' => $search !== '' ? $search : null,
                     'sort' => $sort,
@@ -67,11 +75,9 @@ class ConnectionController extends Controller
         }
 
         $counterpartIds = $connections
-            ->map(function (Connection $connectionRequest) use ($currentUser) {
-                return $connectionRequest->sender_id === $currentUser->id
-                    ? $connectionRequest->receiver_id
-                    : $connectionRequest->sender_id;
-            })
+            ->map(fn (Connection $connectionRequest) => $connectionRequest->sender_id === $currentUser->id
+                ? $connectionRequest->receiver_id
+                : $connectionRequest->sender_id)
             ->unique()
             ->values();
 
@@ -81,7 +87,7 @@ class ConnectionController extends Controller
             ->pluck('following_id')
             ->toArray();
 
-        $items = $connections->map(function (Connection $connectionRequest) use ($currentUser) {
+        $items = $connections->map(function (Connection $connectionRequest) use ($currentUser): array {
             $counterpart = $connectionRequest->sender_id === $currentUser->id
                 ? $connectionRequest->receiver
                 : $connectionRequest->sender;
@@ -96,9 +102,7 @@ class ConnectionController extends Controller
         if ($search !== '') {
             $normalizedSearch = mb_strtolower($search);
 
-            $items = $items->filter(function (array $item) use ($normalizedSearch) {
-                return str_contains(mb_strtolower($item['search_name']), $normalizedSearch);
-            });
+            $items = $items->filter(fn (array $item): bool => str_contains(mb_strtolower($item['search_name']), $normalizedSearch));
         }
 
         $items = (match ($sort) {
@@ -108,27 +112,30 @@ class ConnectionController extends Controller
             default => $items->sortByDesc('connected_at'),
         })->values();
 
+        $filteredTotal = $items->count();
         $paginatedItems = $items
-            ->slice(($page - 1) * $perPage, $perPage)
+            ->slice($offset, $perPage)
             ->values();
 
-        $paginator = new LengthAwarePaginator(
-            $paginatedItems,
-            $items->count(),
-            $perPage,
-            $page,
-            [
-                'path' => $request->url(),
-                'query' => $request->query(),
-            ]
-        );
+        $paginationMeta = $this->buildOffsetCursorMeta($offset, $paginatedItems->count(), $perPage, $filteredTotal);
 
-        $mutualConnections = $this->buildMutualConnectionsMap($currentUser->id, $counterpartIds);
+        $totalPages = $filteredTotal > 0 ? (int) ceil($filteredTotal / $perPage) : 0;
+        $currentPage = $cursor ? ((int) floor($offset / $perPage) + 1) : $page;
 
-        $connectionData = $paginator->getCollection()->map(function (array $item) use ($mutualConnections, $followingIds) {
+        $pageCounterpartIds = $paginatedItems
+            ->map(fn (array $item) => $item['payload']['user']['id'] ?? null)
+            ->filter()
+            ->unique()
+            ->values();
+
+        $mutualConnections = $this->buildMutualConnectionsMap($currentUser->id, $pageCounterpartIds);
+
+        $premiumUserIds = $this->loadPremiumUserIds($pageCounterpartIds);
+
+        $connectionData = $paginatedItems->map(function (array $item) use ($mutualConnections, $followingIds, $premiumUserIds) {
             $connection = $item['payload'];
 
-            if (!$connection['user']) {
+            if (! $connection['user']) {
                 return null;
             }
 
@@ -138,6 +145,7 @@ class ConnectionController extends Controller
             $connection['mutual_connections'] = $mutualConnections[$counterpartId]['preview'] ?? [];
 
             $connection['user']['is_following'] = in_array($counterpartId, $followingIds);
+            $connection['user']['has_premium'] = in_array($counterpartId, $premiumUserIds);
 
             return $connection;
         })->filter()->values();
@@ -149,13 +157,14 @@ class ConnectionController extends Controller
             'data' => $connectionData,
             'stats' => [
                 'total_connections' => $connections->count(),
-                'filtered_connections' => $items->count(),
+                'filtered_connections' => $filteredTotal,
             ],
-            'total' => $paginator->total(),
-            'limit' => $paginator->perPage(),
-            'current_page' => $paginator->currentPage(),
-            'total_page' => $paginator->lastPage(),
-            'last_page' => $paginator->lastPage(),
+            'total' => $filteredTotal,
+            'limit' => $perPage,
+            'current_page' => $currentPage,
+            'total_page' => $totalPages,
+            'last_page' => $totalPages,
+            'pagination' => $paginationMeta,
             'filters' => [
                 'search' => $search !== '' ? $search : null,
                 'sort' => $sort,
@@ -168,18 +177,19 @@ class ConnectionController extends Controller
         $currentUser = $request->user();
         $search = trim((string) $request->query('search', ''));
 
-        $perPage = $request->integer('limit', $request->integer('per_page', 10));
-        $perPage = max(1, min($perPage, 100));
-        $page = max(1, (int) $request->integer('page', 1));
+        $perPage = max(1, min($request->integer('limit', $request->integer('per_page', 10)), 100));
+        [$offset, $page, $cursor] = $this->resolveOffsetCursor($request, $perPage);
 
         $requests = Connection::query()
             ->pending()
             ->where('receiver_id', $currentUser->id)
-            ->whereHas('sender', fn($q) => $q->whereNull('deleted_at'))
-            ->whereHas('receiver', fn($q) => $q->whereNull('deleted_at'))
+            ->whereHas('sender', fn ($q) => $q->whereNull('deleted_at')->visibleToMembers())
+            ->whereHas('receiver', fn ($q) => $q->whereNull('deleted_at')->visibleToMembers())
             ->with([
                 'sender:id,username,first_name,last_name,title,profile_image',
+                'sender.profile:user_id,profession',
                 'receiver:id,username,first_name,last_name,title,profile_image',
+                'receiver.profile:user_id,profession',
             ])
             ->orderByDesc('responded_at')
             ->orderByDesc('created_at')
@@ -201,6 +211,7 @@ class ConnectionController extends Controller
                 'current_page' => $page,
                 'total_page' => 0,
                 'last_page' => 0,
+                'pagination' => $this->buildOffsetCursorMeta(0, 0, $perPage, 0),
                 'filters' => [
                     'search' => $search !== '' ? $search : null,
                 ],
@@ -222,27 +233,25 @@ class ConnectionController extends Controller
 
         if ($search !== '') {
             $normalizedSearch = mb_strtolower($search);
-            $items = $items->filter(function (array $item) use ($normalizedSearch): bool {
-                return str_contains(mb_strtolower($item['search_name']), $normalizedSearch)
-                    || str_contains(mb_strtolower($item['search_title']), $normalizedSearch)
-                    || str_contains(mb_strtolower($item['username']), $normalizedSearch);
-            });
+            $items = $items->filter(fn (array $item): bool => str_contains(mb_strtolower($item['search_name']), $normalizedSearch)
+                || str_contains(mb_strtolower($item['search_title']), $normalizedSearch)
+                || str_contains(mb_strtolower($item['username']), $normalizedSearch));
         }
 
         $totalFiltered = $items->count();
-        $paginatedItems = $items->slice(($page - 1) * $perPage, $perPage)->values();
+        $paginatedItems = $items->slice($offset, $perPage)->values();
 
         $currentPageRequests = $paginatedItems->pluck('request')->values();
 
-        $counterpartIds = $currentPageRequests->map(function (Connection $connectionRequest) use ($currentUser) {
-            return $connectionRequest->sender_id === $currentUser->id
-                ? $connectionRequest->receiver_id
-                : $connectionRequest->sender_id;
-        })->unique()->values();
+        $counterpartIds = $currentPageRequests->map(fn (Connection $connectionRequest) => $connectionRequest->sender_id === $currentUser->id
+            ? $connectionRequest->receiver_id
+            : $connectionRequest->sender_id)->unique()->values();
 
         $mutualConnections = $this->buildMutualConnectionsMap($currentUser->id, $counterpartIds);
 
         $lastPage = (int) ceil($totalFiltered / $perPage);
+        $currentPage = $cursor ? ((int) floor($offset / $perPage) + 1) : $page;
+        $paginationMeta = $this->buildOffsetCursorMeta($offset, $currentPageRequests->count(), $perPage, $totalFiltered);
 
         if ($currentPageRequests->isEmpty()) {
             return response()->json([
@@ -256,9 +265,10 @@ class ConnectionController extends Controller
                 ],
                 'total' => $totalFiltered,
                 'limit' => $perPage,
-                'current_page' => $page,
+                'current_page' => $currentPage,
                 'total_page' => $lastPage,
                 'last_page' => $lastPage,
+                'pagination' => $paginationMeta,
                 'filters' => [
                     'search' => $search !== '' ? $search : null,
                 ],
@@ -270,9 +280,7 @@ class ConnectionController extends Controller
             'message' => 'Connection requests retrieved successfully.',
             'status' => 'success',
             'data' => $currentPageRequests
-                ->map(function (Connection $connectionRequest) use ($currentUser, $mutualConnections) {
-                    return $this->formatConnectionRequest($connectionRequest, $currentUser->id, $mutualConnections, true);
-                })
+                ->map(fn (Connection $connectionRequest): array => $this->formatConnectionRequest($connectionRequest, $currentUser->id, $mutualConnections, true))
                 ->values(),
             'stats' => [
                 'total_requests' => $requests->count(),
@@ -280,9 +288,10 @@ class ConnectionController extends Controller
             ],
             'total' => $totalFiltered,
             'limit' => $perPage,
-            'current_page' => $page,
+            'current_page' => $currentPage,
             'total_page' => $lastPage,
             'last_page' => $lastPage,
+            'pagination' => $paginationMeta,
             'filters' => [
                 'search' => $search !== '' ? $search : null,
             ],
@@ -293,52 +302,46 @@ class ConnectionController extends Controller
     {
         $currentUser = $request->user();
         $search = trim((string) $request->query('search', ''));
-        $perPage = max(1, min((int) $request->integer('per_page', 12), 50));
+        $perPage = max(1, min((int) ($request->input('per_page') ?? $request->input('limit') ?? 12), 50));
 
         $excludedUserIds = Connection::query()
-            ->where(function ($query) use ($currentUser) {
+            ->where(function ($query) use ($currentUser): void {
                 $query->where('sender_id', $currentUser->id)
                     ->orWhere('receiver_id', $currentUser->id);
             })
             ->whereIn('status', [Connection::STATUS_ACCEPTED, Connection::STATUS_PENDING])
             ->get(['sender_id', 'receiver_id'])
             ->toBase()
-            ->map(function ($conn) use ($currentUser) {
-                return $conn->sender_id === $currentUser->id ? $conn->receiver_id : $conn->sender_id;
-            })
+            ->map(fn ($conn) => $conn->sender_id === $currentUser->id ? $conn->receiver_id : $conn->sender_id)
             ->unique()
             ->values();
 
         $suggestionsQuery = User::query()
+            ->excludeAdmins()
             ->select(['users.id', 'users.username', 'users.first_name', 'users.last_name', 'users.title', 'users.profile_image', 'users.cover_image'])
+            ->with('profile:user_id,profession')
             ->join('user_profiles', 'users.id', '=', 'user_profiles.user_id')
             ->where('user_profiles.privacy_profile_visibility', 'everyone')
             ->where('users.id', '!=', $currentUser->id)
             ->whereNull('users.deleted_at')
-            ->when($excludedUserIds->isNotEmpty(), function ($query) use ($excludedUserIds) {
+            ->where('users.is_suspended', false)
+            ->when($excludedUserIds->isNotEmpty(), function ($query) use ($excludedUserIds): void {
                 $query->whereNotIn('users.id', $excludedUserIds->all());
             })
-            // ->when($search !== '', function ($query) use ($search) {
-            //     $query->where(function ($q) use ($search) {
-            //         $q->where('users.first_name', 'like', $search . '%')
-            //             ->orWhere('users.last_name', 'like', $search . '%')
-            //             ->orWhere('users.title', 'like', '%' . $search . '%');
-            //     });
-            // })
-            ->when($search !== '', function ($query) use ($search) {
+            ->when($search !== '', function ($query) use ($search): void {
                 $searchTerms = preg_split('/\s+/', $search, -1, PREG_SPLIT_NO_EMPTY);
 
-                $query->where(function ($q) use ($searchTerms) {
+                $query->where(function ($q) use ($searchTerms): void {
                     foreach ($searchTerms as $term) {
-                        $q->where(function ($subQuery) use ($term) {
+                        $q->where(function ($subQuery) use ($term): void {
                             $subQuery
-                                ->where('users.first_name', 'like', $term . '%')
-                                ->orWhere('users.last_name', 'like', $term . '%')
-                                ->orWhere('users.username', 'like', '%' . $term . '%')
-                                ->orWhere('users.title', 'like', '%' . $term . '%')
+                                ->where('users.first_name', 'like', $term.'%')
+                                ->orWhere('users.last_name', 'like', $term.'%')
+                                ->orWhere('users.username', 'like', '%'.$term.'%')
+                                ->orWhere('users.title', 'like', '%'.$term.'%')
                                 ->orWhereRaw(
                                     "CONCAT_WS(' ', users.first_name, users.last_name) LIKE ?",
-                                    ['%' . $term . '%']
+                                    ['%'.$term.'%']
                                 );
                         });
                     }
@@ -346,13 +349,15 @@ class ConnectionController extends Controller
             })
             ->latest('users.id');
 
-        $paginator = $suggestionsQuery->paginate($perPage);
+        $totalSuggestions = (clone $suggestionsQuery)->count();
+        $paginator = $suggestionsQuery->cursorPaginate(perPage: $perPage, cursor: $request->input('cursor'));
+        $totalPages = $totalSuggestions > 0 ? (int) ceil($totalSuggestions / $perPage) : 0;
 
         $candidateIds = $paginator->getCollection()->pluck('id')->values();
 
         $mutualConnections = $this->buildMutualConnectionsMap($currentUser->id, $candidateIds);
 
-        $data = $paginator->getCollection()->map(function (User $candidate) use ($mutualConnections) {
+        $data = $paginator->getCollection()->map(function (User $candidate) use ($mutualConnections): array {
             $mutualConnectionData = $mutualConnections[$candidate->id] ?? ['count' => 0, 'preview' => []];
 
             return [
@@ -372,13 +377,14 @@ class ConnectionController extends Controller
             'status' => 'success',
             'data' => $data,
             'stats' => [
-                'total_suggestions' => $paginator->total(),
+                'total_suggestions' => $totalSuggestions,
             ],
-            'total' => $paginator->total(),
+            'total' => $totalSuggestions,
             'limit' => $paginator->perPage(),
-            'current_page' => $paginator->currentPage(),
-            'total_page' => $paginator->lastPage(),
-            'last_page' => $paginator->lastPage(),
+            'current_page' => 1,
+            'total_page' => $totalPages,
+            'last_page' => $totalPages,
+            'pagination' => $this->buildEloquentCursorMeta($paginator, $totalSuggestions),
             'filters' => [
                 'search' => $search !== '' ? $search : null,
             ],
@@ -389,43 +395,46 @@ class ConnectionController extends Controller
     {
         $currentUser = $request->user();
         $search = trim((string) $request->query('search', ''));
-        $perPage = $request->integer('limit', $request->integer('per_page', 10));
-        $perPage = max(1, min($perPage, 100));
-        // $perPage = max(1, min((int) $request->integer('per_page', 12), 50));
+        $perPage = max(1, min($request->integer('limit', $request->integer('per_page', 10)), 100));
 
         $pendingQuery = Connection::query()
             ->pending()
             ->where('sender_id', $currentUser->id)
-            ->whereHas('receiver', function ($query) use ($search) {
-
+            ->whereHas('receiver', function ($query) use ($search): void {
                 $query->whereHas('profile');
-                $query->whereNull('deleted_at');
+                $query->whereNull('deleted_at')->visibleToMembers();
                 if ($search !== '') {
-                    $query->where(function ($q) use ($search) {
+                    $query->where(function ($q) use ($search): void {
                         $q->where('first_name', 'like', '%'.$search.'%')
                             ->orWhere('last_name', 'like', '%'.$search.'%')
                             ->orWhere('title', 'like', '%'.$search.'%');
                     });
                 }
             })
-            ->with(['receiver']) //
+            ->with(['receiver.profile:user_id,profession'])
             ->latest('id');
 
-        $paginator = $pendingQuery->paginate($perPage);
+        $totalPending = (clone $pendingQuery)->count();
+        $paginator = $pendingQuery->cursorPaginate(perPage: $perPage, cursor: $request->input('cursor'));
+        $totalPages = $totalPending > 0 ? (int) ceil($totalPending / $perPage) : 0;
 
         $candidateIds = $paginator->getCollection()->pluck('receiver_id')->values();
         $mutualConnections = $this->buildMutualConnectionsMap($currentUser->id, $candidateIds);
 
-        $data = $paginator->getCollection()->map(function (Connection $connection) use ($mutualConnections) {
+        $data = $paginator->getCollection()->map(function (Connection $connection) use ($mutualConnections): array {
             $candidate = $connection->receiver;
             $mutualConnectionData = $mutualConnections[$candidate->id] ?? ['count' => 0, 'preview' => []];
 
             return [
+                'id' => $connection->id,
+                'status' => $connection->status,
                 'user' => $this->formatUser($candidate),
                 'state' => 'pending_sent',
                 'action_label' => 'Pending',
                 'pending_request_id' => $connection->id,
                 'is_connectable' => false,
+                'sent_since' => $connection->created_at?->format('d M, Y'),
+                'requested_at' => $connection->created_at?->toDateTimeString(),
                 'mutual_connections_count' => $mutualConnectionData['count'],
                 'mutual_connections' => $mutualConnectionData['preview'],
             ];
@@ -437,17 +446,61 @@ class ConnectionController extends Controller
             'status' => 'success',
             'data' => $data,
             'stats' => [
-                'total_pending' => $paginator->total(),
+                'total_pending' => $totalPending,
             ],
-            'total' => $paginator->total(),
+            'total' => $totalPending,
             'limit' => $paginator->perPage(),
-            'current_page' => $paginator->currentPage(),
-            'total_page' => $paginator->lastPage(),
-            'last_page' => $paginator->lastPage(),
+            'current_page' => 1,
+            'total_page' => $totalPages,
+            'last_page' => $totalPages,
+            'pagination' => $this->buildEloquentCursorMeta($paginator, $totalPending),
             'filters' => [
                 'search' => $search !== '' ? $search : null,
             ],
         ], 200);
+    }
+
+    private function resolveOffsetCursor(Request $request, int $perPage): array
+    {
+        $cursor = null;
+        if ($request->filled('cursor')) {
+            try {
+                $cursor = Cursor::fromEncoded((string) $request->input('cursor'));
+            } catch (\Throwable) {
+                $cursor = null;
+            }
+        }
+
+        $page = max(1, (int) $request->integer('page', 1));
+        $offset = $cursor
+            ? max(0, (int) ($cursor->parameter('offset') ?? 0))
+            : (($page - 1) * $perPage);
+
+        return [$offset, $page, $cursor];
+    }
+
+    private function buildOffsetCursorMeta(int $offset, int $returnedCount, int $perPage, int $total): array
+    {
+        $hasMorePages = ($offset + $returnedCount) < $total;
+
+        return [
+            'per_page' => $perPage,
+            'next_cursor' => $hasMorePages ? (new Cursor(['offset' => $offset + $returnedCount]))->encode() : null,
+            'prev_cursor' => $offset > 0 ? (new Cursor(['offset' => max(0, $offset - $perPage)]))->encode() : null,
+            'has_more_pages' => $hasMorePages,
+            'total' => $total,
+        ];
+    }
+
+    private function buildEloquentCursorMeta($paginator, int $total): array
+    {
+        return [
+            'per_page' => $paginator->perPage(),
+            'next_cursor' => $paginator->nextCursor()?->encode(),
+            'prev_cursor' => $paginator->previousCursor()?->encode(),
+            'has_more_pages' => $paginator->hasMorePages(),
+            'total' => $total,
+        ];
     }
 
     public function sendRequest(Request $request): JsonResponse
@@ -466,13 +519,19 @@ class ConnectionController extends Controller
 
         $targetUser = User::query()->findOrFail($validated['user_id']);
 
-        $result = DB::transaction(function () use ($currentUser, $targetUser) {
+        if ($targetUser->isShieldedFrom($currentUser)) {
+            throw ValidationException::withMessages([
+                'user_id' => ['Unable to send connection request to this user.'],
+            ]);
+        }
+
+        $result = DB::transaction(function () use ($currentUser, $targetUser): array {
             $alreadyConnected = Connection::query()
                 ->accepted()
-                ->where(function ($query) use ($currentUser, $targetUser) {
+                ->where(function ($query) use ($currentUser, $targetUser): void {
                     $query->where('sender_id', $currentUser->id)
                         ->where('receiver_id', $targetUser->id)
-                        ->orWhere(function ($query) use ($currentUser, $targetUser) {
+                        ->orWhere(function ($query) use ($currentUser, $targetUser): void {
                             $query->where('sender_id', $targetUser->id)
                                 ->where('receiver_id', $currentUser->id);
                         });
@@ -537,12 +596,21 @@ class ConnectionController extends Controller
             ], $result['code']);
         }
 
+        if ((int) $result['code'] === 200 && $result['connection']->sender_id === $targetUser->id) {
+            // Mutual/reverse pending request was auto-accepted; notify original requester in real time.
+            $targetUser->notify(new ConnectionRequestAcceptedNotification($result['connection'], $currentUser));
+        }
+
         if ((int) $result['code'] === 201 && $result['connection']->receiver_id === $targetUser->id) {
             // Notify the target user about the new connection request
             $targetUser->notify(new ConnectionRequestReceivedNotification($result['connection'], $currentUser));
 
-            // Optionally, send an email notification for the connection request
-            Mail::to($targetUser->email)->queue(new ConnectionRequestMail($currentUser, $targetUser, $result['connection']));
+            // One email per sender and receiver a week: a request, withdraw, request loop must not
+            // flood someone's inbox (the in-app notification above still arrives).
+            $emailKey = "connection-request-email:{$currentUser->id}:{$targetUser->id}";
+            if (Cache::add($emailKey, true, now()->addWeek())) {
+                $targetUser->notify(new ConnectionRequestEmailNotification($currentUser, $targetUser, $result['connection']));
+            }
         }
 
         return response()->json([
@@ -563,7 +631,7 @@ class ConnectionController extends Controller
             ], 403);
         }
 
-        if (!$connectionRequest->sender) {
+        if (! $connectionRequest->sender) {
             return response()->json([
                 'status' => 'error',
                 'message' => 'The sender of this request no longer has an active account.',
@@ -639,9 +707,27 @@ class ConnectionController extends Controller
     {
         $currentUser = $request->user();
 
-        $user = User::withTrashed()->where('username', $identifier)
-            ->orWhere('id', $identifier)
-            ->firstOrFail();
+        if (empty($identifier) || $identifier === 'undefined' || $identifier === 'null') {
+            return response()->json([
+                'status' => 'error',
+                'message' => 'Invalid connection or user identifier provided.',
+            ], 422);
+        }
+
+        // Always the other member (username or user id). A numeric value used to be tried as a
+        // connection row id first, so removing user #42 could delete an unrelated connection
+        // whose row id happened to be 42.
+        $rawIdentifier = trim((string) $identifier);
+        $user = User::withTrashed()
+            ->byIdentifier($rawIdentifier)
+            ->first();
+
+        if (! $user) {
+            return response()->json([
+                'status' => 'error',
+                'message' => 'Connection or user not found.',
+            ], 404);
+        }
 
         if ($currentUser->id === $user->id) {
             throw ValidationException::withMessages([
@@ -649,12 +735,12 @@ class ConnectionController extends Controller
             ]);
         }
 
-        DB::transaction(function () use ($currentUser, $user) {
+        DB::transaction(function () use ($currentUser, $user): void {
             Connection::query()
-                ->where(function ($query) use ($currentUser, $user) {
+                ->where(function ($query) use ($currentUser, $user): void {
                     $query->where('sender_id', $currentUser->id)
                         ->where('receiver_id', $user->id)
-                        ->orWhere(function ($query) use ($currentUser, $user) {
+                        ->orWhere(function ($query) use ($currentUser, $user): void {
                             $query->where('sender_id', $user->id)
                                 ->where('receiver_id', $currentUser->id);
                         });
@@ -662,10 +748,10 @@ class ConnectionController extends Controller
                 ->delete();
 
             UserFollow::query()
-                ->where(function ($query) use ($currentUser, $user) {
+                ->where(function ($query) use ($currentUser, $user): void {
                     $query->where('follower_id', $currentUser->id)
                         ->where('following_id', $user->id)
-                        ->orWhere(function ($query) use ($currentUser, $user) {
+                        ->orWhere(function ($query) use ($currentUser, $user): void {
                             $query->where('follower_id', $user->id)
                                 ->where('following_id', $currentUser->id);
                         });
@@ -673,10 +759,10 @@ class ConnectionController extends Controller
                 ->delete();
 
             $conversation = Conversation::query()
-                ->where(function ($query) use ($currentUser, $user) {
+                ->where(function ($query) use ($currentUser, $user): void {
                     $query->where('user_id_1', $currentUser->id)
                         ->where('user_id_2', $user->id)
-                        ->orWhere(function ($query) use ($currentUser, $user) {
+                        ->orWhere(function ($query) use ($currentUser, $user): void {
                             $query->where('user_id_1', $user->id)
                                 ->where('user_id_2', $currentUser->id);
                         });
@@ -717,90 +803,18 @@ class ConnectionController extends Controller
         ]);
     }
 
+    private function loadPremiumUserIds(Collection $userIds): array
+    {
+        return User::verifiedBadgeUserIds($userIds);
+    }
+
     private function buildMutualConnectionsMap(int $currentUserId, Collection $counterpartIds): array
     {
-        if ($counterpartIds->isEmpty()) {
-            return [];
-        }
-
-        $currentConnections = Connection::query()
-            ->accepted()
-            ->where(function ($query) use ($currentUserId) {
-                $query->where('sender_id', $currentUserId)
-                    ->orWhere('receiver_id', $currentUserId);
-            })
-            ->whereHas('sender', fn($q) => $q->whereNull('deleted_at'))
-            ->whereHas('receiver', fn($q) => $q->whereNull('deleted_at'))
-            ->get(['sender_id', 'receiver_id'])
-            ->map(function (Connection $connectionRequest) use ($currentUserId) {
-                return $connectionRequest->sender_id === $currentUserId
-                    ? $connectionRequest->receiver_id
-                    : $connectionRequest->sender_id;
-            })
-            ->unique()
-            ->values();
-
-        if ($currentConnections->isEmpty()) {
-            return [];
-        }
-
-        $relatedConnections = Connection::query()
-            ->accepted()
-            ->where(function ($query) use ($currentConnections) {
-                $query->whereIn('sender_id', $currentConnections->all())
-                    ->orWhereIn('receiver_id', $currentConnections->all());
-            })
-            ->whereHas('sender', fn($q) => $q->whereNull('deleted_at'))
-            ->whereHas('receiver', fn($q) => $q->whereNull('deleted_at'))
-            ->get(['sender_id', 'receiver_id']);
-
-        $adjacency = [];
-        foreach ($currentConnections as $connectedUserId) {
-            $adjacency[$connectedUserId] = [];
-        }
-
-        foreach ($relatedConnections as $connectionRequest) {
-            if (isset($adjacency[$connectionRequest->sender_id])) {
-                $adjacency[$connectionRequest->sender_id][] = $connectionRequest->receiver_id;
-            }
-            if (isset($adjacency[$connectionRequest->receiver_id])) {
-                $adjacency[$connectionRequest->receiver_id][] = $connectionRequest->sender_id;
-            }
-        }
-
-        $map = [];
-        $mutualUserIds = collect();
-
-        foreach ($counterpartIds as $counterpartId) {
-            $mutualIds = collect($adjacency[$counterpartId] ?? [])
-                ->intersect($currentConnections)
-                ->reject(fn(int $userId) => $userId === $currentUserId || $userId === $counterpartId)
-                ->unique()
-                ->values();
-
-            $map[$counterpartId] = $mutualIds;
-            $mutualUserIds = $mutualUserIds->merge($mutualIds);
-        }
-
-        $mutualUsers = User::query()
-            ->whereIn('id', $mutualUserIds->unique()->values())
-            ->get(['id', 'username', 'first_name', 'last_name', 'title', 'profile_image'])
-            ->keyBy('id');
-
-        $formatted = [];
-        foreach ($map as $counterpartId => $mutualIds) {
-            $validMutualIds = $mutualIds->filter(fn($id) => $mutualUsers->has($id));
-
-            $formatted[$counterpartId] = [
-                'count' => $validMutualIds->count(),
-                'preview' => $validMutualIds->take(1)
-                    ->map(fn($id) => $this->formatUser($mutualUsers->get($id)))
-                    ->values()
-                    ->toArray(),
-            ];
-        }
-
-        return $formatted;
+        return app(MutualConnections::class)->summaries(
+            $currentUserId,
+            $counterpartIds,
+            fn (User $user): array => $this->formatUser($user),
+        );
     }
 
     private function formatConnectionRequest(Connection $connectionRequest, int $currentUserId, array $mutualConnections, bool $includeHistoryDetails = false): array
@@ -809,7 +823,7 @@ class ConnectionController extends Controller
             ? $connectionRequest->receiver
             : $connectionRequest->sender;
 
-        if (!$counterpart) {
+        if (! $counterpart) {
             return ['id' => $connectionRequest->id, 'user' => null, 'status' => 'deleted'];
         }
 
@@ -826,6 +840,9 @@ class ConnectionController extends Controller
             'can_ignore' => false,
             'connected_since' => $connectionRequest->status === Connection::STATUS_ACCEPTED && $connectionRequest->responded_at
                 ? $connectionRequest->responded_at->format('d M, Y')
+                : null,
+            'sent_since' => $connectionRequest->status === Connection::STATUS_PENDING && $connectionRequest->created_at
+                ? $connectionRequest->created_at->format('d M, Y')
                 : null,
             'user' => $counterpartData,
             'mutual_connections_count' => $mutualConnectionData['count'],
@@ -863,7 +880,19 @@ class ConnectionController extends Controller
 
     private function formatUser(User $user): array
     {
-        if (!$user) return [];
+        if (! $user) {
+            return [];
+        }
+
+        $title = $user->title;
+        if (! filled($title) && $user->relationLoaded('profile')) {
+            $profession = $user->profile?->profession;
+            if (is_array($profession)) {
+                $title = implode(' | ', array_filter(array_map('strval', $profession))) ?: null;
+            } elseif (filled($profession)) {
+                $title = (string) $profession;
+            }
+        }
 
         return [
             'id' => $user->id,
@@ -871,9 +900,10 @@ class ConnectionController extends Controller
             'name' => trim(($user->first_name ?? '').' '.($user->last_name ?? '')),
             'first_name' => $user->first_name,
             'last_name' => $user->last_name,
-            'title' => $user->title,
+            'title' => $title,
             'profile_image' => $user->profile_image,
             'profile_image_url' => $user->profile_image_url,
+            'has_verified_badge' => (bool) $user?->has_verified_badge,
             'cover_image' => $user->cover_image,
             'cover_image_url' => $user->cover_image_url,
         ];

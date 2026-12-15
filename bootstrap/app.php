@@ -2,7 +2,10 @@
 
 use App\Http\Middleware\CheckActiveSession;
 use App\Http\Middleware\EnsureProfileCompleted;
+use App\Http\Middleware\EnsureSetupChecklistCompleted;
+use App\Http\Middleware\EnsureTrustedSession;
 use App\Http\Middleware\EnsureVerifiedUser;
+use App\Http\Middleware\SecurityHeaders;
 use App\Http\Middleware\VerifyRevenueCatWebhook;
 use Illuminate\Auth\AuthenticationException;
 use Illuminate\Foundation\Application;
@@ -25,21 +28,28 @@ return Application::configure(basePath: dirname(__DIR__))
         __DIR__.'/../routes/channels.php',
         [
             'prefix' => 'api',
-            'middleware' => ['api', 'auth:api'],
+            'middleware' => ['api', 'auth:api', 'active_session'],
         ]
     )
 
     ->withMiddleware(function (Middleware $middleware): void {
         $middleware->trustProxies(at: '*');
+        $middleware->append(SecurityHeaders::class);
         $middleware->append(HandleCors::class);
+        $middleware->validateCsrfTokens(except: [
+            'preview/*',
+            'webhooks/*',
+        ]);
 
         $middleware->alias([
             'role' => RoleMiddleware::class,
             'permission' => PermissionMiddleware::class,
             'role_or_permission' => RoleOrPermissionMiddleware::class,
             'profile_completed' => EnsureProfileCompleted::class,
+            'setup_completed' => EnsureSetupChecklistCompleted::class,
             'verified_user' => EnsureVerifiedUser::class,
             'active_session' => CheckActiveSession::class,
+            'trusted_session' => EnsureTrustedSession::class,
             'verify_revenuecat_webhook' => VerifyRevenueCatWebhook::class,
         ]);
         // for admin login redirection--------

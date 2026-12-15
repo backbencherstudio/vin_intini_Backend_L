@@ -47,14 +47,14 @@ class ConversationUpdated implements ShouldBroadcastNow
             'last_message' => null,
         ];
 
-        if ($this->message) {
+        if ($this->message instanceof Message) {
             $otherUser = $this->conversation->getOtherUser($this->receiver->id);
 
             $payload['user'] = [
                 'id' => $otherUser->id,
                 'name' => trim(($otherUser->first_name ?? '').' '.($otherUser->last_name ?? '')),
                 'profile_image_url' => $otherUser->profile_image_url,
-                'has_premium' => $otherUser->subscriptions()->whereIn('status', ['active', 'trialing', 'paused'])->exists(),
+                'has_premium' => $otherUser->hasVerifiedBadge(),
             ];
             $payload['last_message'] = [
                 'id' => $this->message->id,

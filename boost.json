@@ -1,11 +1,16 @@
 {
     "agents": [
-        "opencode"
+        "antigravity",
+        "opencode",
+        "codex"
     ],
     "cloud": false,
     "guidelines": true,
     "mcp": true,
     "nightwatch": false,
+    "packages": [
+        "dedoc/scramble"
+    ],
     "sail": false,
     "skills": [
         "infer-conventions",
@@ -13,6 +18,7 @@
         "testing-best-practices",
         "octane-development",
         "socialite-development",
-        "tailwindcss-development"
+        "tailwindcss-development",
+        "scramble-development"
     ]
 }

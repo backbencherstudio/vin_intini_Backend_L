@@ -2,25 +2,44 @@
 
 namespace App\Http\Controllers\Api;
 
+use App\Enums\OtpType;
 use App\Http\Controllers\Controller;
-use App\Mail\RegisterOtpMail;
-use App\Models\DeletedAccountLog;
 use App\Models\FcmToken;
+use App\Models\Industry;
 use App\Models\LoginActivity;
+use App\Models\Otp;
 use App\Models\Skill;
 use App\Models\User;
-use Illuminate\Auth\Events\Failed;
+use App\Notifications\RegisterOtpNotification;
+use App\Services\Auth\ChallengeService;
+use App\Services\Auth\OtpAttemptGuard;
+use App\Services\Auth\RefreshTokenService;
+use App\Services\Auth\SessionIssuanceService;
+use App\Services\Profile\ProfileSetupChecklistService;
+use App\Services\Security\SecurityAuditService;
 use Illuminate\Auth\Events\Login;
+use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
-use Illuminate\Support\Facades\Mail;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Validator;
+use Illuminate\Validation\Rules\Password;
 use Spatie\Permission\Models\Role;
 use Tymon\JWTAuth\Exceptions\TokenBlacklistedException;
 
 class AuthController extends Controller
 {
+    public function __construct(
+        protected SessionIssuanceService $sessionService,
+        protected ChallengeService $challengeService,
+        protected RefreshTokenService $refreshTokenService,
+        protected SecurityAuditService $auditService,
+        protected ProfileSetupChecklistService $setupChecklistService,
+        protected OtpAttemptGuard $otpGuard,
+    ) {}
+
     public function login(Request $request)
     {
         $validator = Validator::make($request->all(), [
@@ -41,65 +60,83 @@ class AuthController extends Controller
 
         $user = User::withTrashed()->where('email', $credentials['email'])->first();
         if (! $user || ! Hash::check($credentials['password'], $user->password)) {
-
-            // Trigger the Failed event to log the failed login activity--------------
-            // if ($user) {
-            //     event(new Failed('api', $user, $credentials));
-            // }
-            // ------------------------------------------------------------------------
             return response()->json([
                 'success' => false,
                 'message' => 'Invalid credentials',
             ], 401);
         }
 
-        // Check if the user is soft-deleted (account scheduled for deletion)
-        if ($user->trashed()) {
-            $deletionLog = DeletedAccountLog::where('user_id', $user->id)->latest()->first();
-
-            $daysRemaining = 0;
-            if ($deletionLog) {
-                $seconds = now()->diffInSeconds($deletionLog->permanent_delete_at, false);
-                $daysRemaining = ceil($seconds / (60 * 60 * 24));
-            }
-
-            if ($daysRemaining <= 0) {
-                $daysRemaining = 1;
-            }
-
+        // Strict isolation: Administrative accounts are strictly blocked from user portal sign-in
+        if ($user->hasRole('admin')) {
             return response()->json([
-                'status' => 'pending_deletion',
-                'days_left' => (int) $daysRemaining,
-                'name' => $user->first_name.' '.$user->last_name,
-                'email' => $user->email,
-                'message' => "Your account is scheduled for deletion in {$daysRemaining} days. Please restore it using your credentials.",
-            ], 200);
+                'success' => false,
+                'message' => 'Administrative accounts are not permitted to log in via the user portal. Please sign in through the Admin Portal.',
+            ], 403);
+        }
+
+        if (($statusResponse = $this->sessionService->checkAccountStatus($user)) instanceof JsonResponse) {
+            return $statusResponse;
+        }
+
+        // Save the FCM token before the 2FA check so it persists even when
+        // authentication pauses for the two-factor code.
+        if (! empty($credentials['fcm_token'])) {
+            FcmToken::assignTo($user, $credentials['fcm_token']);
         }
 
         // Check if 2FA is enabled and confirmed
         if ($user->two_factor_confirmed_at) {
+            $challengeToken = $this->challengeService->createChallenge($user, '2fa', 5);
+
             return response()->json([
                 'status' => '2fa_required',
                 'two_factor_enabled' => true,
                 'email' => $user->email,
+                'challenge_token' => $challengeToken,
                 'message' => 'Two-factor authentication is required. Please provide your code.',
             ], 200);
         }
 
-        // if (! $user->is_verified) {
         if ($user->hasRole('user') && ! $user->is_verified) {
+            $otpRecord = Otp::where('user_id', $user->id)
+                ->where('type', OtpType::REGISTRATION->value)
+                ->first();
+
+            $sendNewOtp = false;
+            if (! $otpRecord || ! $otpRecord->expires_at || now()->gte($otpRecord->expires_at)) {
+                $sendNewOtp = true;
+            }
+
+            if ($sendNewOtp) {
+                try {
+                    $otp = random_int(1000, 9999);
+                    Otp::updateOrCreate(
+                        ['user_id' => $user->id, 'type' => OtpType::REGISTRATION->value],
+                        ['otp' => $otp, 'expires_at' => now()->addMinutes(3), 'verified_at' => null],
+                    );
+                    $user->notify(new RegisterOtpNotification($otp));
+                } catch (\Exception) {
+                    // Silently fail to avoid breaking auth flow if mail driver is down
+                }
+            }
+
             return response()->json([
                 'success' => false,
+                'status' => 'unverified_email',
+                'email' => $user->email,
                 'message' => 'Please verify your email with OTP before login.',
             ], 403);
         }
 
         // Attempt login (JWT token) — only pass actual auth columns,
         // fcm_token/device fields are handled separately below.
-        if (! $token = auth('api')->attempt([
+        /** @var string|false $token */
+        $token = auth('api')->attempt([
             'email' => $credentials['email'],
             'password' => $credentials['password'],
-        ])) {
+        ]);
+
+        if (! $token) {
             return response()->json([
                 'success' => false,
                 'message' => 'Invalid credentials',
@@ -108,18 +145,83 @@ class AuthController extends Controller
 
         $user = auth('api')->user();
 
+        return $this->sessionService->respondWithSession($user, $token);
+    }
+
+    /**
+     * Dedicated admin authentication with strict RBAC gating.
+     */
+    public function adminLogin(Request $request): JsonResponse
+    {
+        $validator = Validator::make($request->all(), [
+            'email' => 'required|email',
+            'password' => 'required|string',
+            'fcm_token' => 'nullable|string',
+        ]);
+
+        if ($validator->fails()) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Validation failed',
+                'errors' => $validator->errors(),
+            ], 422);
+        }
+
+        $credentials = $validator->validated();
+
+        $user = User::withTrashed()->where('email', $credentials['email'])->first();
+        if (! $user || ! Hash::check($credentials['password'], $user->password)) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Invalid credentials',
+            ], 401);
+        }
+
+        // Strict RBAC gate: Only users with the admin role can log into the admin portal
+        if (! $user->hasRole('admin')) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Access denied. You do not have administrative privileges.',
+            ], 403);
+        }
+
+        if (($statusResponse = $this->sessionService->checkAccountStatus($user)) instanceof JsonResponse) {
+            return $statusResponse;
+        }
+
         if (! empty($credentials['fcm_token'])) {
             FcmToken::assignTo($user, $credentials['fcm_token']);
         }
-        // -----------------------------------------
-        // Trigger the Login event to log the successful login activity
-        $payload = auth('api')->setToken($token)->getPayload(); // Get the payload of the token
-        $tokenId = $payload->get('jti'); // Get the token ID (jti) from the payload
-        request()->merge(['current_token_id' => $tokenId]); // Merge the token ID into the request for later use
-        event(new Login('api', $user, false)); // Trigger the Login event to log the successful login activity
-        // -----------------------------------------
 
-        return $this->respondWithToken($token, $user);
+        // Check if 2FA is enabled and confirmed
+        if ($user->two_factor_confirmed_at) {
+            $challengeToken = $this->challengeService->createChallenge($user, '2fa', 5);
+
+            return response()->json([
+                'status' => '2fa_required',
+                'two_factor_enabled' => true,
+                'email' => $user->email,
+                'challenge_token' => $challengeToken,
+                'message' => 'Two-factor authentication is required. Please provide your code.',
+            ], 200);
+        }
+
+        /** @var string|false $token */
+        $token = auth('api')->attempt([
+            'email' => $credentials['email'],
+            'password' => $credentials['password'],
+        ]);
+
+        if (! $token) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Invalid credentials',
+            ], 401);
+        }
+
+        $user = auth('api')->user();
+
+        return $this->sessionService->respondWithSession($user, $token);
     }
 
     public function me()
@@ -130,25 +232,24 @@ class AuthController extends Controller
             return response()->json(['status' => 'error', 'message' => 'Unauthorized'], 401);
         }
 
+        $industry = Industry::where('created_by', $user->id)
+            ->withCount('followers')
+            ->first();
+
         $user->load(['roles', 'profile.currentPosition', 'educations.institution']);
 
-        $latestEducation = $user->educations->sortByDesc('id')->first();
+        $user->educations->sortByDesc('id')->first();
 
-        $subscription = $user->subscriptions()->with('plan')->latest()->first();
-        $isSubscribed = (bool) $subscription?->isActive();
+        $subscription = $user->activeSubscription()
+            ?? $user->subscriptions()->with('plan')->latest()->first();
+        $isSubscribed = (bool) $subscription?->grantsAccess();
 
         return response()->json([
             'success' => true,
-            'is_onboarding' => $user->profile ? true : false,
-            'subscription' => [
-                'is_subscribed' => $isSubscribed,
-                'plan_id' => $isSubscribed ? $subscription->plan_id : null,
-                'plan_name' => $isSubscribed ? $subscription->plan?->name : null,
-                'status' => $isSubscribed ? $subscription->status : null,
-                'features' => $isSubscribed ? ($subscription->plan?->features ?? []) : [],
-                'expires_at' => $isSubscribed ? $subscription->current_period_end?->toIso8601String() : null,
-                'will_renew' => $isSubscribed ? ! $subscription->cancel_at_period_end : null,
-            ],
+            'is_onboarding' => (bool) $user->profile,
+            // Lets a member whose plan ended still find their publications to delete them.
+            'my_publications_count' => $user->publications()->whereNull('industry_id')->count(),
+            'setup_checklist' => $this->setupChecklistService->resolveForUser($user),
             'user' => [
                 'id' => $user->id,
                 'username' => $user->username,
@@ -158,18 +259,20 @@ class AuthController extends Controller
                 'email' => $user->email,
                 'mobile' => $user->mobile,
                 'profile_image_url' => $user->profile_image_url,
+                'has_verified_badge' => (bool) $user?->has_verified_badge,
                 'cover_image_url' => $user->cover_image_url,
                 'role' => $user->roles->pluck('name')->implode(', '),
                 'member_since' => $user->created_at->toDateString(),
 
-                'two_factor_enabled' => $user->two_factor_confirmed_at ? true : false,
+                'two_factor_enabled' => (bool) $user->two_factor_confirmed_at,
                 'recovery_email' => $user->recovery_email,
-                'recovery_email_verified' => $user->recovery_email_verified_at ? true : false,
-                // 'recovery_email_pending' => !$user->recovery_email_verified_at && $user->recovery_email ? true : false,
+                'recovery_email_verified' => (bool) $user->recovery_email_verified_at,
+                'educations_count' => $user->educations->count(),
 
                 'profile' => $user->profile ? [
                     'privacy_profile_activity' => $user->profile->privacy_profile_activity,
                     'privacy_profile_visibility' => $user->profile->privacy_profile_visibility,
+                    'profile_viewing_mode' => $user->profile->profile_viewing_mode ?? 'full',
                     'address' => $user->profile->address,
                     'country' => $user->profile->country,
 
@@ -182,6 +285,10 @@ class AuthController extends Controller
                     'profession' => $user->profile->profession,
 
                     'interests' => $user->profile->interests,
+                    'notify_jobs' => (bool) ($user->profile->notify_jobs ?? true),
+                    'notify_publications' => (bool) ($user->profile->notify_publications ?? true),
+                    'notify_residency' => (bool) ($user->profile->notify_residency ?? true),
+                    'notify_offers' => (bool) ($user->profile->notify_offers ?? true),
 
                     'skills' => Skill::query()
                         ->whereIn('id', $user->profile->skills_id ?? [])
@@ -200,6 +307,39 @@ class AuthController extends Controller
                     ] : null,
 
                     'about' => $user->profile->about,
+                ] : null,
+            ],
+            'subscription' => [
+                'is_subscribed' => $isSubscribed,
+                'plan_id' => $isSubscribed ? $subscription->plan_id : null,
+                'plan_name' => $isSubscribed ? $subscription->plan?->name : null,
+                'plan_type' => $isSubscribed ? $subscription->plan?->plan_type : null,
+                'status' => $isSubscribed ? $subscription->status : null,
+                'features' => $isSubscribed ? ($subscription->plan?->features ?? []) : [],
+                'expires_at' => $isSubscribed ? $subscription->current_period_end?->toIso8601String() : null,
+                'will_renew' => $isSubscribed ? (! $subscription->cancel_at_period_end && ! $subscription->isComplimentary()) : null,
+                'is_complimentary' => $isSubscribed && $subscription->isComplimentary(),
+                // Set while a failed renewal is retried: access ends then unless the card is fixed.
+                'access_until' => $isSubscribed ? $subscription->graceEndsAt()?->toIso8601String() : null,
+            ],
+            'industry' => [
+                'can_create_company_page' => $user->canCreateCompanyPage(),
+                'has_company' => (bool) $industry,
+                'total_followers' => (int) ($industry?->followers_count ?? 0),
+                'company' => $industry ? [
+                    'id' => $industry->id,
+                    'name' => $industry->name,
+                    'slug' => $industry->slug,
+                    'industry' => $industry->industry,
+                    'website' => $industry->website,
+                    'address' => $industry->address,
+                    'company_size' => $industry->company_size,
+                    'tagline' => $industry->tagline,
+                    'description' => $industry->description,
+                    'logo' => $industry->logo,
+                    'has_verified_badge' => (bool) $industry?->has_verified_badge,
+                    'cover_image' => $industry->cover_image,
+                    'followers_count' => (int) $industry->followers_count,
                 ] : null,
             ],
         ]);
@@ -221,27 +361,79 @@ class AuthController extends Controller
             $payload = auth('api')->payload();
             if ($payload) {
                 $tokenId = $payload->get('jti');
-                LoginActivity::where('token_id', $tokenId)
+                $activity = LoginActivity::where('token_id', $tokenId)
                     ->where('user_id', $user->id)
-                    ->update(['is_active' => 0]);
+                    ->first();
+
+                if ($activity) {
+                    $activity->update(['is_active' => 0]);
+                    $this->refreshTokenService->revokeForActivities([$activity->id]);
+                }
+
+                if (is_string($tokenId) && $tokenId !== '') {
+                    Cache::put(
+                        "revoked_jti:{$tokenId}",
+                        true,
+                        now()->addMinutes((int) config('jwt.rolling_window', 43200)),
+                    );
+                }
             }
+
+            $this->refreshTokenService->revokeByPlainToken(
+                request()->cookie(RefreshTokenService::REFRESH_COOKIE_NAME) ?: request()->input('refresh_token')
+            );
+
+            $this->auditService->log($user, 'logout');
 
             auth('api')->logout();
 
-            return response()->json([
+            $response = response()->json([
                 'success' => true,
                 'message' => 'Successfully logged out',
             ]);
-        } catch (\Exception $e) {
-            return response()->json([
+
+            return $this->refreshTokenService->clearRefreshCookie($response, request());
+        } catch (\Exception) {
+            $response = response()->json([
                 'success' => true,
                 'message' => 'Successfully logged out',
             ]);
+
+            return $this->refreshTokenService->clearRefreshCookie($response, request());
         }
     }
 
-    public function refresh()
+    public function refresh(Request $request)
     {
+        $opaqueRefresh = $request->cookie(RefreshTokenService::REFRESH_COOKIE_NAME)
+            ?: $request->input('refresh_token');
+
+        if (is_string($opaqueRefresh) && trim($opaqueRefresh) !== '') {
+            $rotated = $this->refreshTokenService->rotate($opaqueRefresh, $request);
+
+            if ($rotated['status'] === 'reused') {
+                $resp = response()->json([
+                    'success' => false,
+                    'message' => 'Your session has expired or is no longer valid. Please sign in again.',
+                ], 401);
+
+                return $this->refreshTokenService->clearRefreshCookie($resp, $request);
+            }
+
+            if ($rotated['status'] !== 'ok') {
+                $resp = response()->json([
+                    'success' => false,
+                    'message' => 'Session is inactive or expired. Please login again.',
+                ], 401);
+
+                return $this->refreshTokenService->clearRefreshCookie($resp, $request);
+            }
+
+            $response = $this->respondWithToken($rotated['jwt'], $rotated['user']);
+
+            return $this->refreshTokenService->attachRefreshCookie($response, $rotated['plain'], $request);
+        }
+
         $token = auth('api')->getToken();
 
         if (! $token) {
@@ -280,16 +472,23 @@ class AuthController extends Controller
                 'is_active' => true,
             ]);
 
-            return $this->respondWithToken($newToken, $user);
-        } catch (TokenBlacklistedException $e) {
+            $issued = $this->refreshTokenService->issue($user, $loginActivity, is_string($newJti) ? $newJti : null, $request);
+            $response = $this->respondWithToken($newToken, $user);
+
+            return $this->refreshTokenService->attachRefreshCookie($response, $issued['plain'], $request);
+        } catch (TokenBlacklistedException) {
             return response()->json(['success' => false, 'message' => 'Session blacklisted. Please login again.'], 401);
-        } catch (\Exception $e) {
+        } catch (\Exception) {
             return response()->json(['success' => false, 'message' => 'Invalid token or session error'], 401);
         }
     }
 
-    private function getJtiFromToken($token)
+    private function getJtiFromToken(?string $token): ?string
     {
+        if (! $token) {
+            return null;
+        }
+
         try {
             $parts = explode('.', $token);
             if (count($parts) !== 3) {
@@ -298,12 +497,12 @@ class AuthController extends Controller
             $payload = json_decode(base64_decode($parts[1]), true);
 
             return $payload['jti'] ?? null;
-        } catch (\Exception $e) {
+        } catch (\Exception) {
             return null;
         }
     }
 
-    protected function respondWithToken($token, $user)
+    protected function respondWithToken(string $token, User $user): JsonResponse
     {
         $roleName = $user->getRoleNames()->first();
         $user->makeHidden('roles');
@@ -323,7 +522,7 @@ class AuthController extends Controller
     {
         $validator = Validator::make($request->all(), [
             'email' => 'required|email',
-            'password' => 'required|string|min:6',
+            'password' => ['required', 'string', Password::min(8)->letters()->numbers()],
             'terms' => 'required|accepted',
         ]);
 
@@ -334,75 +533,116 @@ class AuthController extends Controller
             ], 422);
         }
 
-        DB::beginTransaction();
+        $email = strtolower(trim((string) $request->email));
+
+        // Include soft-deleted accounts: the email stays unique while an account awaits purge,
+        // so creating a new user for it would fail on the unique index.
+        $existingUser = User::withTrashed()->where('email', $email)->first();
+        if ($existingUser?->trashed()) {
+            return $this->pendingDeletionRegisterResponse();
+        }
+
+        if ($existingUser && $existingUser->is_verified) {
+            return response()->json([
+                'status' => false,
+                'message' => 'This email is already registered.',
+            ], 409);
+        }
 
         try {
             $otp = random_int(1000, 9999);
-            $role = Role::where('name', 'user')->first();
+            $role = Role::firstOrCreate(['name' => 'user', 'guard_name' => 'api']);
 
-            $user = User::where('email', $request->email)->first();
+            $result = DB::transaction(function () use ($email, $request, $otp, $role) {
+                $user = User::withTrashed()->where('email', $email)->lockForUpdate()->first();
 
-            // ================= EXISTING USER =================
-            if ($user) {
+                if ($user) {
+                    if ($user->trashed()) {
+                        return [
+                            'code' => 409,
+                            'payload' => $this->pendingDeletionRegisterResponse()->getData(true),
+                        ];
+                    }
 
-                if ($user->is_verified) {
-                    return response()->json([
-                        'status' => false,
-                        'message' => 'This email is already registered.',
-                    ], 409);
+                    if ($user->is_verified) {
+                        return [
+                            'code' => 409,
+                            'payload' => [
+                                'status' => false,
+                                'message' => 'This email is already registered.',
+                            ],
+                        ];
+                    }
+
+                    $user->update([
+                        'password' => Hash::make($request->password),
+                        'is_verified' => false,
+                        'terms_accepted_at' => now(),
+                    ]);
+
+                    Otp::updateOrCreate(
+                        ['user_id' => $user->id, 'type' => OtpType::REGISTRATION->value],
+                        [
+                            'otp' => $otp,
+                            'expires_at' => now()->addMinutes(3),
+                            'verified_at' => null,
+                        ],
+                    );
+
+                    if (! $user->hasRole('user')) {
+                        $user->assignRole($role);
+                    }
+
+                    $user->notify(new RegisterOtpNotification($otp));
+
+                    return [
+                        'code' => 200,
+                        'payload' => [
+                            'status' => true,
+                            'message' => 'OTP resent to your email.',
+                        ],
+                    ];
                 }
 
-                $user->update([
+                $user = User::create([
+                    'email' => $email,
                     'password' => Hash::make($request->password),
-                    'otp' => $otp,
-                    'otp_expires_at' => now()->addMinutes(3),
                     'is_verified' => false,
                     'terms_accepted_at' => now(),
                 ]);
 
-                if ($role && ! $user->hasRole('user')) {
-                    $user->assignRole($role);
-                }
+                Otp::updateOrCreate(
+                    ['user_id' => $user->id, 'type' => OtpType::REGISTRATION->value],
+                    [
+                        'otp' => $otp,
+                        'expires_at' => now()->addMinutes(3),
+                        'verified_at' => null,
+                    ],
+                );
 
-                Mail::to($user->email)->queue(new RegisterOtpMail($otp));
-
-                DB::commit();
-
-                return response()->json([
-                    'status' => true,
-                    'message' => 'OTP resent to your email.',
-                ], 200);
-            }
-
-            // ================= NEW USER =================
-            $user = User::create([
-                'email' => $request->email,
-                'password' => Hash::make($request->password),
-                'otp' => $otp,
-                'otp_expires_at' => now()->addMinutes(3), // consistent
-                'is_verified' => false,
-                'terms_accepted_at' => now(),
-            ]);
-
-            if ($role) {
                 $user->assignRole($role);
-            }
 
-            Mail::to($user->email)->queue(new RegisterOtpMail($otp));
+                $user->notify(new RegisterOtpNotification($otp));
 
-            DB::commit();
+                return [
+                    'code' => 201,
+                    'payload' => [
+                        'status' => true,
+                        'message' => 'Registration successful. OTP sent to your email.',
+                    ],
+                ];
+            }, 3);
 
-            return response()->json([
-                'status' => true,
-                'message' => 'Registration successful. OTP sent to your email.',
-            ], 201);
-        } catch (\Exception $e) {
-            DB::rollBack();
+            return response()->json($result['payload'], $result['code']);
+        } catch (\Throwable $e) {
+            Log::error('Registration failed: '.$e->getMessage(), [
+                'exception' => $e,
+                'email' => $email,
+            ]);
 
             return response()->json([
                 'status' => false,
                 'message' => 'Registration failed.',
-
             ], 500);
         }
     }
@@ -411,7 +651,7 @@ class AuthController extends Controller
     {
         $validator = Validator::make($request->all(), [
             'email' => 'required|email|exists:users,email',
-            'otp' => 'required|digits:4',
+            'otp' => 'required|string|digits:4',
         ]);
 
         if ($validator->fails()) {
@@ -422,30 +662,62 @@ class AuthController extends Controller
             ], 422);
         }
 
-        $user = User::where('email', $request->email)->first();
+        $email = strtolower(trim((string) $request->email));
+        $user = User::where('email', $email)->first();
 
-        if ($user->is_verified) {
-            $token = auth('api')->login($user);
-
+        if (! $user) {
             return response()->json([
-                'status' => true,
-                'is_onboarding' => $user->profile()->exists(),
-                'message' => 'Email already verified.',
-                'user' => $user,
-                'token' => $token,
-                'token_type' => 'bearer',
-                'expires_in' => auth('api')->factory()->getTTL() * 60,
-            ]);
+                'status' => false,
+                'message' => 'User not found',
+            ], 404);
         }
 
-        if (! $user->otp || (string) $user->otp !== (string) $request->otp) {
+        if (($statusResponse = $this->sessionService->checkAccountStatus($user)) instanceof JsonResponse) {
+            return $statusResponse;
+        }
+
+        if ($user->is_verified) {
+            return response()->json([
+                'status' => false,
+                'message' => 'Email is already verified. Please sign in.',
+            ], 400);
+        }
+
+        $otpRecord = Otp::where('user_id', $user->id)
+            ->where('type', OtpType::REGISTRATION->value)
+            ->first();
+
+        $attemptKey = "otp_attempts:register:{$user->id}";
+
+        if ($this->otpGuard->isLocked('register', $user->email)) {
+            return response()->json([
+                'status' => false,
+                'message' => $this->otpGuard->lockedMessage(),
+            ], 429);
+        }
+
+        if (! $otpRecord || (string) $otpRecord->otp !== (string) $request->otp) {
+            if ($otpRecord) {
+                $this->otpGuard->recordFailure('register', $user->email);
+                $attempts = $this->otpGuard->incrementCounter($attemptKey, 300);
+                if ($attempts >= 5) {
+                    $otpRecord->delete();
+                    Cache::forget($attemptKey);
+
+                    return response()->json([
+                        'status' => false,
+                        'message' => 'Too many invalid OTP attempts. Please request a new code.',
+                    ], 429);
+                }
+            }
+
             return response()->json([
                 'status' => false,
                 'message' => 'Invalid OTP',
             ], 400);
         }
 
-        if (! $user->otp_expires_at || now()->gt($user->otp_expires_at)) {
+        if (! $otpRecord->expires_at || now()->gt($otpRecord->expires_at)) {
             return response()->json([
                 'status' => false,
                 'message' => 'OTP expired',
@@ -453,31 +725,29 @@ class AuthController extends Controller
             ], 400);
         }
 
-        $user->forceFill([
-            'is_verified' => true,
-            'otp' => null,
-            'otp_expires_at' => null,
-        ])->save();
+        Cache::forget($attemptKey);
+        $this->otpGuard->clear('register', $user->email);
 
-        $token = auth('api')->login($user);
+        return DB::transaction(function () use ($user, $otpRecord) {
+            $user->forceFill([
+                'is_verified' => true,
+            ])->save();
 
-        // -----------------------------------------
-        // Trigger the Login event to log the successful login activity
-        $payload = auth('api')->setToken($token)->getPayload(); // Get the payload of the token
-        $tokenId = $payload->get('jti'); // Get the token ID (jti) from the payload
-        request()->merge(['current_token_id' => $tokenId]); // Merge the token ID into the request for later use
-        event(new Login('api', $user, false)); // Trigger the Login event to log the successful login activity
-        // -----------------------------------------
+            $otpRecord->delete();
 
-        return response()->json([
-            'status' => true,
-            'is_onboarding' => $user->profile()->exists(),
-            'message' => 'Email verified successfully.',
-            'user' => $user,
-            'token' => $token,
-            'token_type' => 'bearer',
-            'expires_in' => auth('api')->factory()->getTTL() * 60,
-        ]);
+            if ($user->is_suspended) {
+                return response()->json([
+                    'status' => false,
+                    'message' => 'Your account has been suspended. Please contact support.',
+                ], 403);
+            }
+
+            return $this->sessionService->respondWithSession($user, null, [
+                'message' => 'Email verified successfully.',
+                'token_type' => 'bearer',
+                'expires_in' => auth('api')->factory()->getTTL() * 60,
+            ]);
+        });
     }
 
     public function resendRegisterOtp(Request $request)
@@ -494,7 +764,8 @@ class AuthController extends Controller
             ], 422);
         }
 
-        $user = User::where('email', $request->email)->first();
+        $email = strtolower(trim((string) $request->email));
+        $user = User::where('email', $email)->first();
         if (! $user) {
             return response()->json([
                 'status' => false,
@@ -509,36 +780,57 @@ class AuthController extends Controller
             ], 200);
         }
 
-        if ($user->otp_expires_at && now()->lt($user->otp_expires_at)) {
+        $otpRecord = Otp::where('user_id', $user->id)
+            ->where('type', OtpType::REGISTRATION->value)
+            ->first();
 
-            $remainingSeconds = (int) ceil(now()->diffInSeconds($user->otp_expires_at, false));
-
-            return response()->json([
-                'status' => false,
-                'message' => "Please wait {$remainingSeconds} seconds before requesting a new OTP.",
-            ], 429);
+        // 60-second cooldown between resend requests (not the full 3 minute validity!)
+        if ($otpRecord?->updated_at && $otpRecord->updated_at->gt(now()->subSeconds(60))) {
+            $remainingSeconds = 60 - (int) now()->diffInSeconds($otpRecord->updated_at);
+            if ($remainingSeconds > 0) {
+                return response()->json([
+                    'status' => false,
+                    'message' => "Please wait {$remainingSeconds} seconds before requesting a new OTP.",
+                ], 429);
+            }
         }
 
         try {
-            $otp = rand(1000, 9999);
+            $otp = random_int(1000, 9999);
 
-            $user->forceFill([
-                'otp' => $otp,
-                'otp_expires_at' => now()->addMinutes(3),
-                'is_verified' => false,
-            ])->save();
+            Otp::updateOrCreate(
+                ['user_id' => $user->id, 'type' => OtpType::REGISTRATION->value],
+                [
+                    'otp' => $otp,
+                    'expires_at' => now()->addMinutes(3),
+                    'verified_at' => null,
+                ],
+            );
 
-            Mail::to($user->email)->queue(new RegisterOtpMail($otp));
+            $user->notify(new RegisterOtpNotification($otp));
 
             return response()->json([
                 'status' => true,
                 'message' => 'OTP resent to your email.',
             ], 200);
-        } catch (\Exception $e) {
+        } catch (\Throwable $e) {
+            Log::error('Resend OTP failed: '.$e->getMessage(), [
+                'exception' => $e,
+                'email' => $email,
+            ]);
+
             return response()->json([
                 'status' => false,
                 'message' => 'Failed to resend OTP.',
             ], 500);
         }
+    }
+
+    private function pendingDeletionRegisterResponse(): JsonResponse
+    {
+        return response()->json([
+            'status' => 'pending_deletion',
+            'message' => 'An account with this email is scheduled for deletion. Sign in with your existing password to restore it, or wait until the deletion is complete to register again.',
+        ], 409);
     }
 }

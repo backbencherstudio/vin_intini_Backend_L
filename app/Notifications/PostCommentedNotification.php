@@ -2,6 +2,7 @@
 
 namespace App\Notifications;
 
+use App\Notifications\Concerns\ChecksBroadcastConfig;
 use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Notifications\Messages\BroadcastMessage;
@@ -9,27 +10,24 @@ use Illuminate\Notifications\Notification;
 
 class PostCommentedNotification extends Notification implements ShouldQueue
 {
-    use Queueable;
+    use ChecksBroadcastConfig, Queueable;
 
-    protected $sender;
+    public bool $deleteWhenMissingModels = true;
 
-    protected $post;
+    public function __construct(protected $sender, protected $post, protected $comment) {}
 
-    protected $comment;
-
-    public function __construct($sender, $post, $comment)
+    public function via($notifiable): array
     {
-        $this->sender = $sender;
-        $this->post = $post;
-        $this->comment = $comment;
+        $channels = ['database'];
+
+        if ($this->hasValidBroadcastConfig()) {
+            $channels[] = 'broadcast';
+        }
+
+        return $channels;
     }
 
-    public function via($notifiable)
-    {
-        return ['database', 'broadcast'];
-    }
-
-    public function notificationData($notifiable)
+    public function notificationData($notifiable): array
     {
         $unreadCount = $notifiable
             ->unreadNotifications()
@@ -42,18 +40,19 @@ class PostCommentedNotification extends Notification implements ShouldQueue
             'sender_profile_image_url' => $this->sender->profile_image_url,
             'post_id' => $this->post->id,
             'comment_id' => $this->comment->id,
+            'action_url' => '/mu/post/'.$this->post->id.'?comment_id='.$this->comment->id,
             'type' => class_basename(self::class),
             'message' => 'commented on your post',
             'unread_count' => $unreadCount + 1,
         ];
     }
 
-    public function toDatabase($notifiable)
+    public function toDatabase($notifiable): array
     {
         return $this->notificationData($notifiable);
     }
 
-    public function toBroadcast($notifiable)
+    public function toBroadcast($notifiable): BroadcastMessage
     {
         return new BroadcastMessage(
             $this->notificationData($notifiable)
