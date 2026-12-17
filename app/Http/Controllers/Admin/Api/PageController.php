@@ -4,11 +4,10 @@ namespace App\Http\Controllers\Admin\Api;
 
 use App\Http\Controllers\Controller;
 use App\Models\Page;
+use App\Services\Media\MediaUploadService;
 use App\Services\Media\OptimizedImageUploadService;
 use Illuminate\Http\Request;
-use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Storage;
-use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
 
 class PageController extends Controller
@@ -132,7 +131,7 @@ class PageController extends Controller
         ], 200);
     }
 
-    public function update(Request $request, $slug, OptimizedImageUploadService $imageUploadService)
+    public function update(Request $request, $slug, OptimizedImageUploadService $imageUploadService, MediaUploadService $mediaUploadService)
     {
         $page = Page::where('slug', $slug)->firstOrFail();
 
@@ -187,7 +186,8 @@ class PageController extends Controller
                 if ($request->hasFile("videos.$index.file")) {
                     $fileValidator = validator(
                         ['file' => $request->file("videos.$index.file")],
-                        ['file' => 'mimes:mp4,mov,avi,wmv|max:102400']
+                        // Same rules as post videos.
+                        ['file' => 'file|max:204800|mimes:mp4,mov,m4v,webm,avi,mkv']
                     );
                     if ($fileValidator->fails()) {
                         throw new ValidationException($fileValidator);
@@ -366,7 +366,8 @@ class PageController extends Controller
                     $path = $this->keptPath($video['path'] ?? null, $oldPaths);
 
                     if ($request->hasFile("videos.$index.file")) {
-                        $path = $this->processAboutVideo($request->file("videos.$index.file"));
+                        // Optimized the same way as post videos.
+                        $path = $mediaUploadService->processVideo($request->file("videos.$index.file"), 'pages/videos')['file_path'];
                     }
                 }
 
@@ -489,37 +490,5 @@ class PageController extends Controller
                 Storage::disk('public')->delete($path);
             }
         }
-    }
-
-    private function processAboutVideo($file)
-    {
-        $filename = 'pages/videos/'.Str::uuid().'.mp4';
-        $inputPath = $file->getRealPath();
-        $outputPath = storage_path('app/public/'.$filename);
-
-        if (! Storage::disk('public')->exists('pages/videos')) {
-            Storage::disk('public')->makeDirectory('pages/videos');
-        }
-
-        $ffmpegPath = strtoupper(substr(PHP_OS, 0, 3)) === 'WIN'
-            ? 'C:/ffmpeg/bin/ffmpeg.exe'
-            : '/usr/bin/ffmpeg';
-
-        $command = sprintf(
-            '"%s" -i %s -vf "scale=\'min(1280,iw)\':-2" -c:v libx264 -preset superfast -crf 28 -movflags +faststart -c:a aac -b:a 128k %s -y 2>&1',
-            $ffmpegPath,
-            escapeshellarg($inputPath),
-            escapeshellarg($outputPath)
-        );
-
-        exec($command, $output, $status);
-
-        if ($status !== 0) {
-            Log::error('FFmpeg Error: '.implode("\n", $output));
-
-            return $file->store('pages/videos', 'public');
-        }
-
-        return $filename;
     }
 }
