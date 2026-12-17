@@ -333,18 +333,44 @@ class PagesController extends Controller
         }
 
         // 4. Team Members
+        // Only active rows are public, and a section an admin turned off comes back empty.
         if ($sections === [] || in_array('team', $sections)) {
-            $responseData['team'] = collect($page->team_members ?? [])->map(fn ($member): array => [
-                'name' => $member['name'] ?? '',
-                'title' => $member['title'] ?? '',
-                'bio' => $member['bio'] ?? '',
-                'photo_url' => ! empty($member['photo']) ? asset('storage/'.$member['photo']) : null,
-            ]);
+            $responseData['team'] = $page->sectionEnabled('team')
+                ? collect($page->team_members ?? [])
+                    ->filter(fn ($member): bool => is_array($member) && Page::rowIsActive($member))
+                    ->map(fn ($member): array => [
+                        'name' => $member['name'] ?? '',
+                        'title' => $member['title'] ?? '',
+                        'bio' => $member['bio'] ?? '',
+                        'photo_url' => ! empty($member['photo']) ? asset('storage/'.$member['photo']) : null,
+                        'is_featured' => Page::rowIsFeatured($member),
+                    ])->values()
+                : [];
+        }
+
+        // 4b. Testimonies
+        if ($sections === [] || in_array('testimonials', $sections)) {
+            $responseData['testimonials'] = $page->sectionEnabled('testimonials')
+                ? collect($page->testimonials ?? [])
+                    ->filter(fn ($item): bool => is_array($item) && Page::rowIsActive($item))
+                    ->map(fn ($item): array => [
+                        'name' => $item['name'] ?? '',
+                        'title' => $item['title'] ?? '',
+                        'location' => $item['location'] ?? '',
+                        'review' => $item['review'] ?? '',
+                        'rating' => (int) ($item['rating'] ?? 5),
+                        'photo_url' => ! empty($item['photo']) ? asset('storage/'.$item['photo']) : null,
+                    ])->values()
+                : [];
+        }
+
+        if ($sections === [] || in_array('section_settings', $sections)) {
+            $responseData['section_settings'] = $page->sectionSettings();
         }
 
         // 5. Videos
         if ($sections === [] || in_array('videos', $sections)) {
-            $responseData['videos'] = collect($page->features_videos ?? [])->map(fn ($video): array => [
+            $responseData['videos'] = ! $page->sectionEnabled('videos') ? [] : collect($page->features_videos ?? [])->map(fn ($video): array => [
                 'title' => $video['title'] ?? '',
                 'source' => $video['source'] ?? '',
                 'type' => $video['type'] ?? '',
@@ -356,12 +382,12 @@ class PagesController extends Controller
 
         // 6. FAQs
         if ($sections === [] || in_array('faqs', $sections)) {
-            $responseData['faqs'] = $page->faqs ?? [];
+            $responseData['faqs'] = $page->sectionEnabled('faqs') ? ($page->faqs ?? []) : [];
         }
 
         // 7. Leading Institutions
         if ($sections === [] || in_array('leading_institutions', $sections)) {
-            $responseData['leading_institutions'] = collect($page->leading_institutions ?? [])
+            $responseData['leading_institutions'] = collect($page->sectionEnabled('leading_institutions') ? ($page->leading_institutions ?? []) : [])
                 ->where('is_active', true)
                 ->map(fn ($item): array => [
                     'name' => $item['name'] ?? '',

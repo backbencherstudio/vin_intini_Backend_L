@@ -4,11 +4,10 @@ namespace App\Http\Controllers\Admin\Api;
 
 use App\Http\Controllers\Controller;
 use App\Models\Page;
+use App\Services\Media\MediaUploadService;
 use App\Services\Media\OptimizedImageUploadService;
 use Illuminate\Http\Request;
-use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Storage;
-use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
 
 class PageController extends Controller
@@ -70,7 +69,27 @@ class PageController extends Controller
                 'bio' => $member['bio'] ?? '',
                 'photo' => $member['photo'] ?? null,
                 'photo_url' => ! empty($member['photo']) ? asset('storage/'.$member['photo']) : null,
+                'is_active' => Page::rowIsActive($member),
+                'is_featured' => Page::rowIsFeatured($member),
             ]);
+        }
+
+        // 4b. Testimonies
+        if ($sections === [] || in_array('testimonials', $sections)) {
+            $responseData['testimonials'] = collect($page->testimonials ?? [])->map(fn ($item): array => [
+                'name' => $item['name'] ?? '',
+                'title' => $item['title'] ?? '',
+                'location' => $item['location'] ?? '',
+                'review' => $item['review'] ?? '',
+                'rating' => (int) ($item['rating'] ?? 5),
+                'photo' => $item['photo'] ?? null,
+                'photo_url' => ! empty($item['photo']) ? asset('storage/'.$item['photo']) : null,
+                'is_active' => Page::rowIsActive($item),
+            ])->values();
+        }
+
+        if ($sections === [] || in_array('section_settings', $sections)) {
+            $responseData['section_settings'] = $page->sectionSettings();
         }
 
         // 5. Videos
@@ -113,7 +132,7 @@ class PageController extends Controller
         ], 200);
     }
 
-    public function update(Request $request, $slug, OptimizedImageUploadService $imageUploadService)
+    public function update(Request $request, $slug, OptimizedImageUploadService $imageUploadService, MediaUploadService $mediaUploadService)
     {
         $page = Page::where('slug', $slug)->firstOrFail();
 
@@ -124,6 +143,13 @@ class PageController extends Controller
             'videos.*.file' => 'sometimes|nullable',
             'videos.*.thumbnail' => 'sometimes|nullable',
             'leading_institutions.*.logo' => 'sometimes|nullable',
+            'testimonials.*.photo' => 'sometimes|nullable',
+            'testimonials.*.name' => 'sometimes|nullable|string|max:255',
+            'testimonials.*.title' => 'sometimes|nullable|string|max:255',
+            'testimonials.*.location' => 'sometimes|nullable|string|max:255',
+            'testimonials.*.review' => 'sometimes|nullable|string|max:2000',
+            'testimonials.*.rating' => 'sometimes|nullable|integer|between:1,5',
+            'section_settings' => 'sometimes|nullable|array',
         ];
 
         $request->validate($rules);
@@ -142,12 +168,27 @@ class PageController extends Controller
             }
         }
 
+        if ($request->has('testimonials')) {
+            foreach ($this->requestRows($request, 'testimonials') as $index => $item) {
+                if ($request->hasFile("testimonials.$index.photo")) {
+                    $fileValidator = validator(
+                        ['photo' => $request->file("testimonials.$index.photo")],
+                        ['photo' => 'image|mimes:jpeg,png,jpg,webp|max:5120']
+                    );
+                    if ($fileValidator->fails()) {
+                        throw new ValidationException($fileValidator);
+                    }
+                }
+            }
+        }
+
         if ($request->has('videos')) {
             foreach ($this->requestRows($request, 'videos') as $index => $item) {
                 if ($request->hasFile("videos.$index.file")) {
                     $fileValidator = validator(
                         ['file' => $request->file("videos.$index.file")],
-                        ['file' => 'mimes:mp4,mov,avi,wmv|max:102400']
+                        // Same rules as post videos.
+                        ['file' => 'file|max:204800|mimes:mp4,mov,m4v,webm,avi,mkv']
                     );
                     if ($fileValidator->fails()) {
                         throw new ValidationException($fileValidator);
@@ -238,6 +279,7 @@ class PageController extends Controller
         if ($request->has('team')) {
             $oldTeam = $page->team_members ?? [];
             $newTeam = [];
+            $hasFeatured = false;
 
             foreach ($this->requestRows($request, 'team') as $index => $member) {
                 $photo = $this->keptPath($member['photo'] ?? null, array_column($oldTeam, 'photo'));
@@ -251,11 +293,59 @@ class PageController extends Controller
                     'title' => $member['title'] ?? null,
                     'bio' => $member['bio'] ?? null,
                     'photo' => $photo,
+                    // FormData sends booleans as strings, and (bool) "false" would be true.
+                    'is_active' => Page::rowIsActive($member),
+                    // Only one member can be featured: the first one marked wins.
+                    'is_featured' => ! $hasFeatured && ($hasFeatured = Page::rowIsFeatured($member)),
                 ];
             }
 
             $this->deleteUnusedFiles(array_column($oldTeam, 'photo'), array_column($newTeam, 'photo'));
             $page->team_members = $newTeam;
+        }
+
+        // Testimonies: rebuilt from the full list in the same way as team members.
+        if ($request->has('testimonials')) {
+            $oldTestimonials = $page->testimonials ?? [];
+            $newTestimonials = [];
+
+            foreach ($this->requestRows($request, 'testimonials') as $index => $item) {
+                $photo = $this->keptPath($item['photo'] ?? null, array_column($oldTestimonials, 'photo'));
+
+                if ($request->hasFile("testimonials.$index.photo")) {
+                    $photo = $imageUploadService->store($request->file("testimonials.$index.photo"), 'pages/testimonials');
+                }
+
+                $rating = (int) ($item['rating'] ?? 5);
+
+                $newTestimonials[] = [
+                    'name' => $item['name'] ?? null,
+                    'title' => $item['title'] ?? null,
+                    'location' => $item['location'] ?? null,
+                    'review' => $item['review'] ?? null,
+                    'rating' => $rating >= 1 && $rating <= 5 ? $rating : 5,
+                    'photo' => $photo,
+                    'is_active' => Page::rowIsActive($item),
+                ];
+            }
+
+            $this->deleteUnusedFiles(array_column($oldTestimonials, 'photo'), array_column($newTestimonials, 'photo'));
+            $page->testimonials = $newTestimonials;
+        }
+
+        // Whole-section switches; only known sections are stored.
+        if (is_array($request->input('section_settings'))) {
+            $settings = $page->section_settings ?? [];
+            foreach (Page::TOGGLEABLE_SECTIONS as $section) {
+                if (array_key_exists($section, $request->input('section_settings'))) {
+                    $settings[$section] = filter_var(
+                        $request->input("section_settings.$section"),
+                        FILTER_VALIDATE_BOOLEAN,
+                        FILTER_NULL_ON_FAILURE
+                    ) ?? true;
+                }
+            }
+            $page->section_settings = $settings;
         }
 
         // Videos: rebuilt from the request in the same way as team members.
@@ -280,7 +370,8 @@ class PageController extends Controller
                     $path = $this->keptPath($video['path'] ?? null, $oldPaths);
 
                     if ($request->hasFile("videos.$index.file")) {
-                        $path = $this->processAboutVideo($request->file("videos.$index.file"));
+                        // Optimized the same way as post videos.
+                        $path = $mediaUploadService->processVideo($request->file("videos.$index.file"), 'pages/videos')['file_path'];
                     }
                 }
 
@@ -403,37 +494,5 @@ class PageController extends Controller
                 Storage::disk('public')->delete($path);
             }
         }
-    }
-
-    private function processAboutVideo($file)
-    {
-        $filename = 'pages/videos/'.Str::uuid().'.mp4';
-        $inputPath = $file->getRealPath();
-        $outputPath = storage_path('app/public/'.$filename);
-
-        if (! Storage::disk('public')->exists('pages/videos')) {
-            Storage::disk('public')->makeDirectory('pages/videos');
-        }
-
-        $ffmpegPath = strtoupper(substr(PHP_OS, 0, 3)) === 'WIN'
-            ? 'C:/ffmpeg/bin/ffmpeg.exe'
-            : '/usr/bin/ffmpeg';
-
-        $command = sprintf(
-            '"%s" -i %s -vf "scale=\'min(1280,iw)\':-2" -c:v libx264 -preset superfast -crf 28 -movflags +faststart -c:a aac -b:a 128k %s -y 2>&1',
-            $ffmpegPath,
-            escapeshellarg($inputPath),
-            escapeshellarg($outputPath)
-        );
-
-        exec($command, $output, $status);
-
-        if ($status !== 0) {
-            Log::error('FFmpeg Error: '.implode("\n", $output));
-
-            return $file->store('pages/videos', 'public');
-        }
-
-        return $filename;
     }
 }
