@@ -19,6 +19,7 @@ class AcademiaController extends Controller
         'DO',
         'Residency',
     ];
+
     public function indexUniversities(Request $request)
     {
         $perPage = (int) $request->input('per_page', 20);
@@ -81,6 +82,8 @@ class AcademiaController extends Controller
 
     public function storeUniversity(Request $request)
     {
+        $this->normalizeAcademiaInput($request);
+
         $validated = $request->validate([
             'name' => 'required|string|max:255',
             'state_id' => 'required|exists:states,id',
@@ -96,12 +99,12 @@ class AcademiaController extends Controller
 
             'has_online_options' => 'nullable|boolean',
 
-            'latitude' => 'nullable|numeric',
-            'longitude' => 'nullable|numeric',
+            'latitude' => 'required|numeric|between:-90,90',
+            'longitude' => 'required|numeric|between:-180,180',
 
             'phone' => 'nullable|string|max:50',
             'location' => 'nullable|string|max:500',
-            'website' => 'nullable|url|max:500',
+            'website' => 'nullable|url:http,https|max:255',
         ]);
 
         $university = AcademiaUniversity::create([
@@ -114,8 +117,8 @@ class AcademiaController extends Controller
 
             'has_online_options' => $request->boolean('has_online_options'),
 
-            'latitude' => $validated['latitude'] ?? 0,
-            'longitude' => $validated['longitude'] ?? 0,
+            'latitude' => $validated['latitude'] ?? null,
+            'longitude' => $validated['longitude'] ?? null,
 
             'phone' => $validated['phone'] ?? null,
             'location' => $validated['location'] ?? null,
@@ -153,6 +156,8 @@ class AcademiaController extends Controller
 
     public function updateUniversity(Request $request, $id)
     {
+        $this->normalizeAcademiaInput($request);
+
         $university = AcademiaUniversity::find($id);
 
         if (! $university) {
@@ -177,12 +182,12 @@ class AcademiaController extends Controller
 
             'has_online_options' => 'sometimes|boolean',
 
-            'latitude' => 'sometimes|nullable|numeric',
-            'longitude' => 'sometimes|nullable|numeric',
+            'latitude' => 'sometimes|required|numeric|between:-90,90',
+            'longitude' => 'sometimes|required|numeric|between:-180,180',
 
             'phone' => 'sometimes|nullable|string|max:50',
             'location' => 'sometimes|nullable|string|max:500',
-            'website' => 'sometimes|nullable|url|max:500',
+            'website' => 'sometimes|nullable|url:http,https|max:255',
         ]);
 
         if ($request->has('name')) {
@@ -368,14 +373,16 @@ class AcademiaController extends Controller
 
     public function storeResidency(Request $request)
     {
+        $this->normalizeAcademiaInput($request);
+
         $validated = $request->validate([
             'program_name' => 'required|string|max:255',
             'state_id' => 'required|exists:states,id',
             'location' => 'nullable|string|max:255',
-            'latitude' => 'nullable|numeric|between:-90,90',
-            'longitude' => 'nullable|numeric|between:-180,180',
+            'latitude' => 'required|numeric|between:-90,90',
+            'longitude' => 'required|numeric|between:-180,180',
             'degree_types' => 'nullable',
-            'website' => 'nullable|string|max:255',
+            'website' => 'nullable|url:http,https|max:255',
             'phone' => 'nullable|string|max:255',
         ]);
 
@@ -416,16 +423,18 @@ class AcademiaController extends Controller
 
     public function updateResidency(Request $request, $id)
     {
+        $this->normalizeAcademiaInput($request);
+
         $residency = AcademiaMedicalResidency::findOrFail($id);
 
         $validated = $request->validate([
             'program_name' => 'sometimes|string|max:255',
             'state_id' => 'sometimes|exists:states,id',
             'location' => 'sometimes|nullable|string|max:255',
-            'latitude' => 'sometimes|nullable|numeric|between:-90,90',
-            'longitude' => 'sometimes|nullable|numeric|between:-180,180',
+            'latitude' => 'sometimes|required|numeric|between:-90,90',
+            'longitude' => 'sometimes|required|numeric|between:-180,180',
             'degree_types' => 'sometimes|nullable',
-            'website' => 'sometimes|nullable|string|max:255',
+            'website' => 'sometimes|nullable|url:http,https|max:255',
             'phone' => 'sometimes|nullable|string|max:255',
         ]);
 
@@ -597,14 +606,16 @@ class AcademiaController extends Controller
 
     public function storeFacility(Request $request)
     {
+        $this->normalizeAcademiaInput($request);
+
         $validated = $request->validate([
             'name' => 'required|string|max:255',
             'state_id' => 'required|exists:states,id',
             'type' => 'required|in:state_institution,university_hospital,va_facility',
             'location' => 'nullable|string|max:255',
-            'latitude' => 'nullable|numeric',
-            'longitude' => 'nullable|numeric',
-            'website' => 'nullable|string|max:255',
+            'latitude' => 'required|numeric|between:-90,90',
+            'longitude' => 'required|numeric|between:-180,180',
+            'website' => 'nullable|url:http,https|max:255',
             'phone' => 'nullable|string|max:255',
         ]);
 
@@ -613,8 +624,8 @@ class AcademiaController extends Controller
             'state_id' => $validated['state_id'],
             'type' => $validated['type'],
             'location' => $validated['location'] ?? null,
-            'latitude' => $validated['latitude'] ?? 0,
-            'longitude' => $validated['longitude'] ?? 0,
+            'latitude' => $validated['latitude'] ?? null,
+            'longitude' => $validated['longitude'] ?? null,
             'website' => $validated['website'] ?? null,
             'phone' => $validated['phone'] ?? null,
         ]);
@@ -642,6 +653,8 @@ class AcademiaController extends Controller
 
     public function updateFacility(Request $request, $id)
     {
+        $this->normalizeAcademiaInput($request);
+
         $facility = AcademiaFacility::findOrFail($id);
 
         $validated = $request->validate([
@@ -649,9 +662,9 @@ class AcademiaController extends Controller
             'state_id' => 'sometimes|exists:states,id',
             'type' => 'sometimes|in:state_institution,university_hospital,va_facility',
             'location' => 'sometimes|nullable|string|max:255',
-            'latitude' => 'sometimes|nullable|numeric',
-            'longitude' => 'sometimes|nullable|numeric',
-            'website' => 'sometimes|nullable|string|max:255',
+            'latitude' => 'sometimes|required|numeric|between:-90,90',
+            'longitude' => 'sometimes|required|numeric|between:-180,180',
+            'website' => 'sometimes|nullable|url:http,https|max:255',
             'phone' => 'sometimes|nullable|string|max:255',
         ]);
 
@@ -775,6 +788,8 @@ class AcademiaController extends Controller
 
     public function storeJob(Request $request)
     {
+        $this->normalizeAcademiaInput($request);
+
         $validated = $request->validate([
             'title' => 'required|string|max:255',
             'company_name' => 'required|string|max:255',
@@ -785,8 +800,8 @@ class AcademiaController extends Controller
             'salary_min' => 'nullable|numeric',
             'salary_max' => 'nullable|numeric',
 
-            'latitude' => 'nullable|numeric',
-            'longitude' => 'nullable|numeric',
+            'latitude' => 'required|numeric|between:-90,90',
+            'longitude' => 'required|numeric|between:-180,180',
 
             'employment_type' => 'nullable|string|max:255',
             'work_mode' => 'nullable|string|max:255',
@@ -800,8 +815,8 @@ class AcademiaController extends Controller
             'salary_min' => $validated['salary_min'] ?? null,
             'salary_max' => $validated['salary_max'] ?? null,
             'category' => $validated['category'],
-            'latitude' => $validated['latitude'] ?? 0,
-            'longitude' => $validated['longitude'] ?? 0,
+            'latitude' => $validated['latitude'] ?? null,
+            'longitude' => $validated['longitude'] ?? null,
             'employment_type' => $validated['employment_type'] ?? null,
             'work_mode' => $validated['work_mode'] ?? null,
         ]);
@@ -828,6 +843,8 @@ class AcademiaController extends Controller
 
     public function updateJob(Request $request, $id)
     {
+        $this->normalizeAcademiaInput($request);
+
         $job = AcademiaJob::findOrFail($id);
 
         $validated = $request->validate([
@@ -838,8 +855,8 @@ class AcademiaController extends Controller
             'salary_min' => 'sometimes|nullable|numeric',
             'salary_max' => 'sometimes|nullable|numeric',
             'category' => 'sometimes|in:state_institution,private_practice',
-            'latitude' => 'sometimes|nullable|numeric',
-            'longitude' => 'sometimes|nullable|numeric',
+            'latitude' => 'sometimes|required|numeric|between:-90,90',
+            'longitude' => 'sometimes|required|numeric|between:-180,180',
             'employment_type' => 'sometimes|nullable|string|max:255',
             'work_mode' => 'sometimes|nullable|string|max:255',
         ]);
@@ -900,5 +917,39 @@ class AcademiaController extends Controller
             'message' => 'States retrieved successfully.',
             'data' => $states,
         ]);
+    }
+
+    /**
+     * Tidy academia form input before validation: trim the website and add
+     * https:// when the scheme is missing, and round coordinates to 8 decimals
+     * (about 1 mm) so they always fit the varchar(20) columns.
+     */
+    private function normalizeAcademiaInput(Request $request): void
+    {
+        $updates = [];
+
+        if (is_string($request->input('website'))) {
+            $website = trim($request->input('website'));
+            if ($website !== '' && ! preg_match('~^[a-zA-Z][a-zA-Z0-9+.-]*://~', $website)) {
+                $website = 'https://'.$website;
+            }
+            $updates['website'] = $website === '' ? null : $website;
+        }
+
+        foreach (['latitude', 'longitude'] as $field) {
+            $value = $request->input($field);
+            if (is_string($value)) {
+                $value = trim($value);
+            }
+            if ($value === '') {
+                $updates[$field] = null;
+            } elseif (is_numeric($value)) {
+                $updates[$field] = rtrim(rtrim(number_format((float) $value, 8, '.', ''), '0'), '.');
+            }
+        }
+
+        if ($updates !== []) {
+            $request->merge($updates);
+        }
     }
 }
