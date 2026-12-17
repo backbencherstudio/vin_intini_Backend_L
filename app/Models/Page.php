@@ -74,4 +74,13 @@ class Page extends Model
 
         return filter_var($row['is_active'], FILTER_VALIDATE_BOOLEAN, FILTER_NULL_ON_FAILURE) ?? true;
     }
+
+    /**
+     * A team member shown on its own above the home page team carousel.
+     * Rows saved before the switch existed have no key and are not featured.
+     */
+    public static function rowIsFeatured(array $row): bool
+    {
+        return filter_var($row['is_featured'] ?? false, FILTER_VALIDATE_BOOLEAN, FILTER_NULL_ON_FAILURE) ?? false;
+    }
 }

@@ -157,6 +157,34 @@ test('team member status sent over multipart is saved', function (): void {
         ->and($team[1]['is_active'])->toBeTrue();
 });
 
+test('one team member can be featured for the home page', function (): void {
+    $this->getJson('/api/pages/about-us')
+        ->assertOk()
+        ->assertJsonPath('data.team.0.is_featured', false);
+
+    $this->actingAs($this->admin, 'api')
+        ->post('/api/admin/pages/about-us', [
+            '_method' => 'PUT',
+            'team' => [
+                ['name' => 'Ann', 'title' => 'CEO', 'is_featured' => '0'],
+                ['name' => 'Bob', 'title' => 'CTO', 'is_featured' => '1'],
+                ['name' => 'Cy', 'title' => 'CFO', 'is_featured' => '1'],
+            ],
+        ], ['Accept' => 'application/json'])
+        ->assertOk();
+
+    expect(array_column($this->page->fresh()->team_members, 'is_featured'))->toBe([false, true, false]);
+
+    $this->getJson('/api/pages/about-us')
+        ->assertJsonPath('data.team.1.name', 'Bob')
+        ->assertJsonPath('data.team.1.is_featured', true);
+
+    $this->actingAs($this->admin, 'api')
+        ->getJson('/api/admin/pages/about-us')
+        ->assertJsonPath('data.team.1.is_featured', true)
+        ->assertJsonPath('data.team.2.is_featured', false);
+});
+
 test('testimonies can be added, reordered and removed, keeping each photo with its row', function (): void {
     $this->actingAs($this->admin, 'api')
         ->post('/api/admin/pages/about-us', [

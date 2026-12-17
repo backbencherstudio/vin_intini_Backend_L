@@ -343,6 +343,7 @@ class PagesController extends Controller
                         'title' => $member['title'] ?? '',
                         'bio' => $member['bio'] ?? '',
                         'photo_url' => ! empty($member['photo']) ? asset('storage/'.$member['photo']) : null,
+                        'is_featured' => Page::rowIsFeatured($member),
                     ])->values()
                 : [];
         }

@@ -70,6 +70,7 @@ class PageController extends Controller
                 'photo' => $member['photo'] ?? null,
                 'photo_url' => ! empty($member['photo']) ? asset('storage/'.$member['photo']) : null,
                 'is_active' => Page::rowIsActive($member),
+                'is_featured' => Page::rowIsFeatured($member),
             ]);
         }
 
@@ -278,6 +279,7 @@ class PageController extends Controller
         if ($request->has('team')) {
             $oldTeam = $page->team_members ?? [];
             $newTeam = [];
+            $hasFeatured = false;
 
             foreach ($this->requestRows($request, 'team') as $index => $member) {
                 $photo = $this->keptPath($member['photo'] ?? null, array_column($oldTeam, 'photo'));
@@ -293,6 +295,8 @@ class PageController extends Controller
                     'photo' => $photo,
                     // FormData sends booleans as strings, and (bool) "false" would be true.
                     'is_active' => Page::rowIsActive($member),
+                    // Only one member can be featured: the first one marked wins.
+                    'is_featured' => ! $hasFeatured && ($hasFeatured = Page::rowIsFeatured($member)),
                 ];
             }
 
