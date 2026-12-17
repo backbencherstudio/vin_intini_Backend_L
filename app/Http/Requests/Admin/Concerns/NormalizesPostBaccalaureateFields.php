@@ -7,7 +7,7 @@ namespace App\Http\Requests\Admin\Concerns;
 trait NormalizesPostBaccalaureateFields
 {
     /**
-     * Normalize trimmed string values and ensure external websites include a scheme.
+     * Normalize trimmed string values, round coordinates and ensure external websites include a scheme.
      */
     protected function preparePostBaccalaureateProgramInput(): void
     {
@@ -17,6 +17,14 @@ trait NormalizesPostBaccalaureateFields
             if ($this->has($field) && is_string($this->input($field))) {
                 $trimmed = trim($this->input($field));
                 $updates[$field] = $trimmed === '' ? null : $trimmed;
+            }
+        }
+
+        // Round to 8 decimals (about 1 mm) so coordinates fit the varchar(20) columns.
+        foreach (['latitude', 'longitude'] as $field) {
+            $value = $updates[$field] ?? $this->input($field);
+            if (is_numeric($value)) {
+                $updates[$field] = rtrim(rtrim(number_format((float) $value, 8, '.', ''), '0'), '.');
             }
         }
 

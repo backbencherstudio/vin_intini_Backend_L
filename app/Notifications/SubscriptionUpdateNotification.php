@@ -141,7 +141,7 @@ class SubscriptionUpdateNotification extends Notification implements ShouldQueue
                 'subject' => "Welcome to {$plan}",
                 'heading' => "Welcome to {$plan}!",
                 'paragraphs' => [
-                    "Thank you for subscribing. Your payment went through and your {$plan} plan is now active, so all of its features are unlocked on your account.",
+                    "Thank you for subscribing. Your payment was successful, your {$plan} Membership is active, and all features are now unlocked. Thank you!",
                 ],
                 'rows' => array_filter([
                     'Plan' => $plan,
@@ -153,7 +153,9 @@ class SubscriptionUpdateNotification extends Notification implements ShouldQueue
                 'badge' => 'Active',
                 'buttonLabel' => 'View billing history',
                 'buttonUrl' => $billingUrl,
-                'note' => 'Your subscription renews automatically at the price above until you cancel. '.$manageNote,
+                'note' => $isStore
+                    ? 'Your subscription will renew automatically on the date listed above. '.$manageNote
+                    : 'Your subscription will renew automatically on the date listed above. You may cancel your subscription at any time by clicking your profile picture at the top of any page and selecting Billing History. You will keep your subscription benefits until the end of the period for which you paid.',
             ],
             self::RENEWED => [
                 ...$base,

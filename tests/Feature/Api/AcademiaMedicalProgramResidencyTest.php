@@ -184,6 +184,8 @@ test('admin can filter, create, and update medical programs and residencies with
         ->postJson('/api/admin/academia/residency/create', [
             'program_name' => 'Invalid Category Program',
             'state_id' => $state->id,
+            'latitude' => 35.6127,
+            'longitude' => -77.3664,
             'degree_types' => 'sdfsdf',
         ])
         ->assertStatus(422)
@@ -195,6 +197,8 @@ test('admin can filter, create, and update medical programs and residencies with
             'program_name' => 'ECU Brody Medical Program',
             'state_id' => $state->id,
             'location' => 'Greenville',
+            'latitude' => 35.6127,
+            'longitude' => -77.3664,
             'degree_types' => ['MD', 'MD-DO', 'Residencies'],
         ])
         ->assertCreated()

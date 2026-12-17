@@ -816,27 +816,27 @@ test('all boost email templates share identical header logo, footer, and styling
         ->and($activatedHtml)->toContain('Your Boost Campaign is Now Live!')
         ->and($activatedHtml)->toContain('SynapseBoost Pro')
         ->and($activatedHtml)->toContain('$19.99')
-        ->and($activatedHtml)->toContain('Psychology and Neuroscience Community');
+        ->and($activatedHtml)->toContain('A Brain Health Community');
 
     // 2. OTP Mail
     $otpHtml = (new BoostOtpNotification('4321'))->toMail($this->user)->render();
     expect($otpHtml)->toContain('assets/img/logo.png')
         ->and($otpHtml)->toContain('Confirm Your Boost Campaign')
         ->and($otpHtml)->toContain('4321')
-        ->and($otpHtml)->toContain('Psychology and Neuroscience Community');
+        ->and($otpHtml)->toContain('A Brain Health Community');
 
     // 3. Pause Reminder Mail
     $reminderHtml = (new CampaignPauseReminderNotification($campaign, 3))->toMail($this->user)->render();
     expect($reminderHtml)->toContain('assets/img/logo.png')
         ->and($reminderHtml)->toContain('Your Boost Campaign is Paused')
         ->and($reminderHtml)->toContain('3 days remaining')
-        ->and($reminderHtml)->toContain('Psychology and Neuroscience Community');
+        ->and($reminderHtml)->toContain('A Brain Health Community');
 
     // 4. Auto Expired Mail
     $expiredHtml = (new CampaignAutoExpiredNotification($campaign))->toMail($this->user)->render();
     expect($expiredHtml)->toContain('assets/img/logo.png')
         ->and($expiredHtml)->toContain('Boost Campaign Expired')
-        ->and($expiredHtml)->toContain('Psychology and Neuroscience Community');
+        ->and($expiredHtml)->toContain('A Brain Health Community');
 });
 
 test('industry advertiser can list all their boost campaigns with aggregate metrics', function (): void {

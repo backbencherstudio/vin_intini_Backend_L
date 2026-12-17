@@ -200,8 +200,8 @@
         <!-- Footer -->
         <div class="footer">
             &copy; {{ date('Y') }} <a href="{{ $frontendUrl }}" target="_blank"
-                style="text-decoration: none; color: #00c2cb; font-weight: bold;">Mind Unite</a>. All rights reserved.<br>
-            Psychology and Neuroscience Community.
+                style="text-decoration: none; color: #00c2cb; font-weight: bold;">Mind Unite</a>. All Rights Reserved.<br>
+            A Brain Health Community.
         </div>
     </div>
 </body>
