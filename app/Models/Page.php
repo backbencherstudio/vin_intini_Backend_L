@@ -41,7 +41,7 @@ class Page extends Model
     /**
      * About Us sections an admin can hide from the website as a whole.
      */
-    public const TOGGLEABLE_SECTIONS = ['team', 'testimonials'];
+    public const TOGGLEABLE_SECTIONS = ['team', 'testimonials', 'videos', 'faqs', 'leading_institutions'];
 
     /**
      * Whether a section is shown on the website. Sections are on until an admin turns them off.

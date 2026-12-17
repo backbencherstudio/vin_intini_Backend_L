@@ -369,7 +369,7 @@ class PagesController extends Controller
 
         // 5. Videos
         if ($sections === [] || in_array('videos', $sections)) {
-            $responseData['videos'] = collect($page->features_videos ?? [])->map(fn ($video): array => [
+            $responseData['videos'] = ! $page->sectionEnabled('videos') ? [] : collect($page->features_videos ?? [])->map(fn ($video): array => [
                 'title' => $video['title'] ?? '',
                 'source' => $video['source'] ?? '',
                 'type' => $video['type'] ?? '',
@@ -381,12 +381,12 @@ class PagesController extends Controller
 
         // 6. FAQs
         if ($sections === [] || in_array('faqs', $sections)) {
-            $responseData['faqs'] = $page->faqs ?? [];
+            $responseData['faqs'] = $page->sectionEnabled('faqs') ? ($page->faqs ?? []) : [];
         }
 
         // 7. Leading Institutions
         if ($sections === [] || in_array('leading_institutions', $sections)) {
-            $responseData['leading_institutions'] = collect($page->leading_institutions ?? [])
+            $responseData['leading_institutions'] = collect($page->sectionEnabled('leading_institutions') ? ($page->leading_institutions ?? []) : [])
                 ->where('is_active', true)
                 ->map(fn ($item): array => [
                     'name' => $item['name'] ?? '',

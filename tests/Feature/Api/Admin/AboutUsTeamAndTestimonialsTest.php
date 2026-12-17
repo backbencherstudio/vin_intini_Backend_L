@@ -47,7 +47,7 @@ test('admin sees every team member and testimony with its status, and the sectio
         ->assertJsonCount(2, 'data.testimonials')
         ->assertJsonPath('data.testimonials.0.photo', 'pages/testimonials/ann.jpg')
         ->assertJsonPath('data.testimonials.1.is_active', false)
-        ->assertJsonPath('data.section_settings', ['team' => true, 'testimonials' => true]);
+        ->assertJsonPath('data.section_settings', ['team' => true, 'testimonials' => true, 'videos' => true, 'faqs' => true, 'leading_institutions' => true]);
 });
 
 test('the public page shows only active team members and testimonies', function (): void {
@@ -70,6 +70,7 @@ test('a section turned off is empty on the public page but still editable by the
         ->assertOk();
 
     expect($this->page->fresh()->section_settings)->toBe(['team' => false, 'testimonials' => true]);
+    expect($this->page->fresh()->sectionEnabled('videos'))->toBeTrue();
 
     $this->getJson('/api/pages/about-us')
         ->assertOk()
@@ -80,6 +81,63 @@ test('a section turned off is empty on the public page but still editable by the
     $this->actingAs($this->admin, 'api')
         ->getJson('/api/admin/pages/about-us')
         ->assertJsonCount(2, 'data.team');
+});
+
+test('tutorial videos turned off are hidden on the public page but still listed for the admin', function (): void {
+    $this->page->update(['features_videos' => [
+        ['title' => 'Intro', 'source' => 'youtube', 'type' => 'url', 'url' => 'https://youtu.be/abc'],
+    ]]);
+
+    $this->getJson('/api/pages/about-us')->assertOk()->assertJsonCount(1, 'data.videos');
+
+    $this->actingAs($this->admin, 'api')
+        ->post('/api/admin/pages/about-us', [
+            '_method' => 'PUT',
+            'section_settings' => ['videos' => '0'],
+        ], ['Accept' => 'application/json'])
+        ->assertOk();
+
+    $this->getJson('/api/pages/about-us')
+        ->assertOk()
+        ->assertJsonCount(0, 'data.videos')
+        ->assertJsonPath('data.section_settings.videos', false);
+
+    $this->actingAs($this->admin, 'api')
+        ->getJson('/api/admin/pages/about-us')
+        ->assertJsonPath('data.section_settings.videos', false)
+        ->assertJsonCount(1, 'data.videos');
+});
+
+test('faq and leading institutions turned off are hidden on the public page but kept for the admin', function (): void {
+    $this->page->update([
+        'faqs' => [['question' => 'Why?', 'answer' => 'Because.']],
+        'leading_institutions' => [['name' => 'MIT', 'description' => '', 'website' => '', 'logo' => null, 'is_active' => true, 'order' => 0]],
+    ]);
+
+    $this->getJson('/api/pages/about-us')
+        ->assertOk()
+        ->assertJsonCount(1, 'data.faqs')
+        ->assertJsonCount(1, 'data.leading_institutions');
+
+    $this->actingAs($this->admin, 'api')
+        ->post('/api/admin/pages/about-us', [
+            '_method' => 'PUT',
+            'section_settings' => ['faqs' => '0', 'leading_institutions' => '0'],
+        ], ['Accept' => 'application/json'])
+        ->assertOk();
+
+    $this->getJson('/api/pages/about-us')
+        ->assertOk()
+        ->assertJsonCount(0, 'data.faqs')
+        ->assertJsonCount(0, 'data.leading_institutions')
+        ->assertJsonPath('data.section_settings.faqs', false)
+        ->assertJsonPath('data.section_settings.leading_institutions', false);
+
+    $this->actingAs($this->admin, 'api')
+        ->getJson('/api/admin/pages/about-us')
+        ->assertJsonPath('data.section_settings.faqs', false)
+        ->assertJsonCount(1, 'data.faqs')
+        ->assertJsonCount(1, 'data.leading_institutions');
 });
 
 test('team member status sent over multipart is saved', function (): void {
