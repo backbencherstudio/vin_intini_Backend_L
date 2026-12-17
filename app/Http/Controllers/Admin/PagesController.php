@@ -333,13 +333,38 @@ class PagesController extends Controller
         }
 
         // 4. Team Members
+        // Only active rows are public, and a section an admin turned off comes back empty.
         if ($sections === [] || in_array('team', $sections)) {
-            $responseData['team'] = collect($page->team_members ?? [])->map(fn ($member): array => [
-                'name' => $member['name'] ?? '',
-                'title' => $member['title'] ?? '',
-                'bio' => $member['bio'] ?? '',
-                'photo_url' => ! empty($member['photo']) ? asset('storage/'.$member['photo']) : null,
-            ]);
+            $responseData['team'] = $page->sectionEnabled('team')
+                ? collect($page->team_members ?? [])
+                    ->filter(fn ($member): bool => is_array($member) && Page::rowIsActive($member))
+                    ->map(fn ($member): array => [
+                        'name' => $member['name'] ?? '',
+                        'title' => $member['title'] ?? '',
+                        'bio' => $member['bio'] ?? '',
+                        'photo_url' => ! empty($member['photo']) ? asset('storage/'.$member['photo']) : null,
+                    ])->values()
+                : [];
+        }
+
+        // 4b. Testimonies
+        if ($sections === [] || in_array('testimonials', $sections)) {
+            $responseData['testimonials'] = $page->sectionEnabled('testimonials')
+                ? collect($page->testimonials ?? [])
+                    ->filter(fn ($item): bool => is_array($item) && Page::rowIsActive($item))
+                    ->map(fn ($item): array => [
+                        'name' => $item['name'] ?? '',
+                        'title' => $item['title'] ?? '',
+                        'location' => $item['location'] ?? '',
+                        'review' => $item['review'] ?? '',
+                        'rating' => (int) ($item['rating'] ?? 5),
+                        'photo_url' => ! empty($item['photo']) ? asset('storage/'.$item['photo']) : null,
+                    ])->values()
+                : [];
+        }
+
+        if ($sections === [] || in_array('section_settings', $sections)) {
+            $responseData['section_settings'] = $page->sectionSettings();
         }
 
         // 5. Videos

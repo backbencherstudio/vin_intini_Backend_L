@@ -70,7 +70,26 @@ class PageController extends Controller
                 'bio' => $member['bio'] ?? '',
                 'photo' => $member['photo'] ?? null,
                 'photo_url' => ! empty($member['photo']) ? asset('storage/'.$member['photo']) : null,
+                'is_active' => Page::rowIsActive($member),
             ]);
+        }
+
+        // 4b. Testimonies
+        if ($sections === [] || in_array('testimonials', $sections)) {
+            $responseData['testimonials'] = collect($page->testimonials ?? [])->map(fn ($item): array => [
+                'name' => $item['name'] ?? '',
+                'title' => $item['title'] ?? '',
+                'location' => $item['location'] ?? '',
+                'review' => $item['review'] ?? '',
+                'rating' => (int) ($item['rating'] ?? 5),
+                'photo' => $item['photo'] ?? null,
+                'photo_url' => ! empty($item['photo']) ? asset('storage/'.$item['photo']) : null,
+                'is_active' => Page::rowIsActive($item),
+            ])->values();
+        }
+
+        if ($sections === [] || in_array('section_settings', $sections)) {
+            $responseData['section_settings'] = $page->sectionSettings();
         }
 
         // 5. Videos
@@ -124,6 +143,13 @@ class PageController extends Controller
             'videos.*.file' => 'sometimes|nullable',
             'videos.*.thumbnail' => 'sometimes|nullable',
             'leading_institutions.*.logo' => 'sometimes|nullable',
+            'testimonials.*.photo' => 'sometimes|nullable',
+            'testimonials.*.name' => 'sometimes|nullable|string|max:255',
+            'testimonials.*.title' => 'sometimes|nullable|string|max:255',
+            'testimonials.*.location' => 'sometimes|nullable|string|max:255',
+            'testimonials.*.review' => 'sometimes|nullable|string|max:2000',
+            'testimonials.*.rating' => 'sometimes|nullable|integer|between:1,5',
+            'section_settings' => 'sometimes|nullable|array',
         ];
 
         $request->validate($rules);
@@ -133,6 +159,20 @@ class PageController extends Controller
                 if ($request->hasFile("team.$index.photo")) {
                     $fileValidator = validator(
                         ['photo' => $request->file("team.$index.photo")],
+                        ['photo' => 'image|mimes:jpeg,png,jpg,webp|max:5120']
+                    );
+                    if ($fileValidator->fails()) {
+                        throw new ValidationException($fileValidator);
+                    }
+                }
+            }
+        }
+
+        if ($request->has('testimonials')) {
+            foreach ($this->requestRows($request, 'testimonials') as $index => $item) {
+                if ($request->hasFile("testimonials.$index.photo")) {
+                    $fileValidator = validator(
+                        ['photo' => $request->file("testimonials.$index.photo")],
                         ['photo' => 'image|mimes:jpeg,png,jpg,webp|max:5120']
                     );
                     if ($fileValidator->fails()) {
@@ -251,11 +291,57 @@ class PageController extends Controller
                     'title' => $member['title'] ?? null,
                     'bio' => $member['bio'] ?? null,
                     'photo' => $photo,
+                    // FormData sends booleans as strings, and (bool) "false" would be true.
+                    'is_active' => Page::rowIsActive($member),
                 ];
             }
 
             $this->deleteUnusedFiles(array_column($oldTeam, 'photo'), array_column($newTeam, 'photo'));
             $page->team_members = $newTeam;
+        }
+
+        // Testimonies: rebuilt from the full list in the same way as team members.
+        if ($request->has('testimonials')) {
+            $oldTestimonials = $page->testimonials ?? [];
+            $newTestimonials = [];
+
+            foreach ($this->requestRows($request, 'testimonials') as $index => $item) {
+                $photo = $this->keptPath($item['photo'] ?? null, array_column($oldTestimonials, 'photo'));
+
+                if ($request->hasFile("testimonials.$index.photo")) {
+                    $photo = $imageUploadService->store($request->file("testimonials.$index.photo"), 'pages/testimonials');
+                }
+
+                $rating = (int) ($item['rating'] ?? 5);
+
+                $newTestimonials[] = [
+                    'name' => $item['name'] ?? null,
+                    'title' => $item['title'] ?? null,
+                    'location' => $item['location'] ?? null,
+                    'review' => $item['review'] ?? null,
+                    'rating' => $rating >= 1 && $rating <= 5 ? $rating : 5,
+                    'photo' => $photo,
+                    'is_active' => Page::rowIsActive($item),
+                ];
+            }
+
+            $this->deleteUnusedFiles(array_column($oldTestimonials, 'photo'), array_column($newTestimonials, 'photo'));
+            $page->testimonials = $newTestimonials;
+        }
+
+        // Whole-section switches; only known sections are stored.
+        if (is_array($request->input('section_settings'))) {
+            $settings = $page->section_settings ?? [];
+            foreach (Page::TOGGLEABLE_SECTIONS as $section) {
+                if (array_key_exists($section, $request->input('section_settings'))) {
+                    $settings[$section] = filter_var(
+                        $request->input("section_settings.$section"),
+                        FILTER_VALIDATE_BOOLEAN,
+                        FILTER_NULL_ON_FAILURE
+                    ) ?? true;
+                }
+            }
+            $page->section_settings = $settings;
         }
 
         // Videos: rebuilt from the request in the same way as team members.
