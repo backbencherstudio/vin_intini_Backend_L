@@ -157,6 +157,7 @@ class PostBaccalaureateController extends Controller
 
             $query->where(function ($q) use ($search): void {
                 $q->where('program_name', 'like', "%{$search}%")
+                    ->orWhere('program_details', 'like', "%{$search}%")
                     ->orWhere('location', 'like', "%{$search}%")
                     ->orWhereHas('categories', function ($catQuery) use ($search): void {
                         $catQuery->where('academia_post_baccalaureate_categories.name', 'like', "%{$search}%");
@@ -204,6 +205,7 @@ class PostBaccalaureateController extends Controller
             $program = AcademiaPostBaccalaureateProgram::query()->create([
                 'state_id' => $validated['state_id'],
                 'program_name' => $validated['program_name'],
+                'program_details' => $validated['program_details'] ?? null,
                 'location' => $validated['location'] ?? null,
                 'phone' => $validated['phone'] ?? null,
                 'website' => $validated['website'] ?? null,

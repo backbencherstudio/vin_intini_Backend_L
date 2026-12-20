@@ -393,6 +393,7 @@ class AcademiaController extends Controller
         if ($search !== '') {
             $query->where(function ($q) use ($search): void {
                 $q->where('academia_post_baccalaureate_programs.program_name', 'like', '%'.$search.'%')
+                    ->orWhere('academia_post_baccalaureate_programs.program_details', 'like', '%'.$search.'%')
                     ->orWhere('academia_post_baccalaureate_programs.location', 'like', '%'.$search.'%')
                     ->orWhereHas('categories', function ($catQuery) use ($search): void {
                         $catQuery->where('academia_post_baccalaureate_categories.name', 'like', '%'.$search.'%');
