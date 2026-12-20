@@ -160,3 +160,49 @@ test('the degree clean-up moves degrees into program details and deletes the emp
     expect($duke->fresh()->program_details)->toBe('MS')
         ->and(AcademiaPostBaccalaureateProgram::count())->toBe(5);
 });
+
+test('the website can filter programs by several categories at once', function (): void {
+    $user = makeProgramDetailsActor('user');
+    $state = State::create(['name' => 'North Carolina', 'code' => 'NC', 'slug' => 'north-carolina']);
+
+    pbdProgram($state, 'Campbell University', ['Career Changer Program']);
+    pbdProgram($state, 'Guilford College', ['Academic Enhancement Program']);
+    pbdProgram($state, 'Meredith College', ['Career Changer Program', 'Academic Enhancement Program']);
+    pbdProgram($state, 'Duke University', ["Special Master's Program (SMP)"]);
+
+    $career = pbdCategory('Career Changer Program')->id;
+    $enhancement = pbdCategory('Academic Enhancement Program')->id;
+
+    // Any of the chosen categories; a program with both is listed once.
+    $this->actingAs($user, 'api')
+        ->getJson("/api/states/NC/post-baccalaureate-programs?categories[]={$career}&categories[]={$enhancement}")
+        ->assertOk()
+        ->assertJsonPath('total', 3)
+        ->assertJsonPath('data.*.program_name', ['Campbell University', 'Guilford College', 'Meredith College'])
+        ->assertJsonPath('filters.applied_categories', [$career, $enhancement]);
+
+    // A comma-separated list works too.
+    $this->actingAs($user, 'api')
+        ->getJson("/api/states/NC/post-baccalaureate-programs?categories={$career},{$enhancement}")
+        ->assertOk()
+        ->assertJsonPath('total', 3);
+
+    // One category, the same as before.
+    $this->actingAs($user, 'api')
+        ->getJson("/api/states/NC/post-baccalaureate-programs?categories[]={$career}")
+        ->assertOk()
+        ->assertJsonPath('total', 2);
+
+    // The old single-category parameter still works.
+    $this->actingAs($user, 'api')
+        ->getJson('/api/states/NC/post-baccalaureate-programs?category='.urlencode("Special Master's Program (SMP)"))
+        ->assertOk()
+        ->assertJsonPath('total', 1)
+        ->assertJsonPath('data.0.program_name', 'Duke University');
+
+    // Junk values are ignored, so everything is listed.
+    $this->actingAs($user, 'api')
+        ->getJson('/api/states/NC/post-baccalaureate-programs?categories[]=abc&categories[]=-1')
+        ->assertOk()
+        ->assertJsonPath('total', 4);
+});

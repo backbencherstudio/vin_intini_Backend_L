@@ -401,7 +401,15 @@ class AcademiaController extends Controller
             });
         }
 
-        if ($categoryFilter !== '' && strcasecmp($categoryFilter, 'All') !== 0) {
+        // Several categories at once (?categories[]=3&categories[]=7 or ?categories=3,7): a program
+        // matches when it has any of them.
+        $categoryIds = $this->postBaccalaureateCategoryIds($request->query('categories'));
+
+        if ($categoryIds !== []) {
+            $query->whereHas('categories', function ($catQuery) use ($categoryIds): void {
+                $catQuery->whereIn('academia_post_baccalaureate_categories.id', $categoryIds);
+            });
+        } elseif ($categoryFilter !== '' && strcasecmp($categoryFilter, 'All') !== 0) {
             $query->whereHas('categories', function ($catQuery) use ($categoryFilter): void {
                 if (ctype_digit($categoryFilter)) {
                     $catQuery->where('academia_post_baccalaureate_categories.id', (int) $categoryFilter);
@@ -437,10 +445,27 @@ class AcademiaController extends Controller
             'last_page' => $paginator->lastPage(),
             'filters' => [
                 'applied_category' => $categoryFilter,
+                'applied_categories' => $categoryIds,
                 'search' => $search !== '' ? $search : null,
                 'sort' => $sortOrder,
             ],
         ], 200);
+    }
+
+    /**
+     * @return list<int>
+     */
+    private function postBaccalaureateCategoryIds(mixed $value): array
+    {
+        $values = is_array($value) ? $value : explode(',', (string) $value);
+
+        $ids = array_map(
+            fn ($id): int => (int) trim((string) $id),
+            array_filter($values, fn ($id): bool => is_scalar($id) && ctype_digit(trim((string) $id)) && (int) $id > 0)
+        );
+
+        // There are only a handful of categories; the cap keeps odd requests cheap.
+        return array_slice(array_values(array_unique($ids)), 0, 50);
     }
 
     public function getPostBaccalaureateCategories(Request $request): JsonResponse
