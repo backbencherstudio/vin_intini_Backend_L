@@ -33,6 +33,7 @@ class StorePostBaccalaureateProgramRequest extends FormRequest
     {
         return [
             'program_name' => ['required', 'string', 'max:255'],
+            'program_details' => ['nullable', 'string', 'max:255'],
             'state_id' => ['required', 'integer', 'exists:states,id'],
             'location' => ['nullable', 'string', 'max:255'],
             'latitude' => ['required', 'numeric', 'between:-90,90'],

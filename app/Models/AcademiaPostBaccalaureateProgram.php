@@ -18,6 +18,7 @@ class AcademiaPostBaccalaureateProgram extends Model
     protected $fillable = [
         'state_id',
         'program_name',
+        'program_details',
         'location',
         'phone',
         'website',

@@ -13,7 +13,7 @@ trait NormalizesPostBaccalaureateFields
     {
         $updates = [];
 
-        foreach (['program_name', 'location', 'phone', 'latitude', 'longitude'] as $field) {
+        foreach (['program_name', 'program_details', 'location', 'phone', 'latitude', 'longitude'] as $field) {
             if ($this->has($field) && is_string($this->input($field))) {
                 $trimmed = trim($this->input($field));
                 $updates[$field] = $trimmed === '' ? null : $trimmed;

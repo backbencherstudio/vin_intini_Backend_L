@@ -24,6 +24,7 @@ class PostBaccalaureateProgramResource extends JsonResource
             'id' => $this->id,
             'state_id' => $this->state_id,
             'program_name' => $this->program_name,
+            'program_details' => $this->program_details,
             'location' => $this->location,
             'phone' => $this->phone,
             'website' => $this->website,
