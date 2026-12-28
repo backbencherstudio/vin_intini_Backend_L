@@ -114,6 +114,7 @@ class RecruiterDashboardTest extends TestCase
         // Company news: an application to one of its jobs.
         $this->addNotification($user, JobApplicationReceivedNotification::class, [
             'industry_id' => $industry->id, 'message' => 'applied for your job position: Nurse',
+            'applicant_name' => 'Pat Lee', 'applicant_username' => 'pat-lee',
         ]);
         // Not company news: the owner's own application elsewhere, and another company's item.
         $this->addNotification($user, JobApplicationStatusUpdatedNotification::class, [
@@ -131,6 +132,8 @@ class RecruiterDashboardTest extends TestCase
         $this->assertCount(1, $feed);
         $this->assertSame('applied for your job position: Nurse', $feed[0]['message']);
         $this->assertNotEmpty($feed[0]['created_at']);
+        $this->assertSame('Pat Lee', $feed[0]['actor_name']);
+        $this->assertSame('pat-lee', $feed[0]['actor_username']);
     }
 
     public function test_full_activity_feed_is_paginated(): void

@@ -13,7 +13,6 @@ use App\Notifications\JobApplicationReceivedNotification;
 use App\Notifications\JobApplicationStatusUpdatedNotification;
 use App\Notifications\JobRejectedNotification;
 use App\Notifications\JobStatusUpdatedNotification;
-use App\Notifications\NewIndustryMessageNotification;
 use App\Notifications\ProductRejectedNotification;
 use App\Notifications\ProductStatusUpdatedNotification;
 use App\Services\Social\VerifiedBadges;
@@ -290,8 +289,8 @@ class IndustryDashboardService
     }
 
     /**
-     * Notifications that tell the company about its own business: applications to its jobs,
-     * changes an admin made to its jobs or products, and messages to the company. Notifications
+     * Notifications that tell the company about its own business: applications to its jobs and
+     * changes an admin made to its jobs or products. Notifications
      * the owner received as an applicant (status of their own application) are not company news.
      */
     public const ACTIVITY_TYPES = [
@@ -299,7 +298,6 @@ class IndustryDashboardService
         AdminCreatedJobNotification::class,
         JobRejectedNotification::class,
         JobStatusUpdatedNotification::class,
-        NewIndustryMessageNotification::class,
         ProductRejectedNotification::class,
         ProductStatusUpdatedNotification::class,
     ];
@@ -333,6 +331,9 @@ class IndustryDashboardService
             'type' => $n->type,
             'title' => $title,
             'message' => $data['message'] ?? $data['body'] ?? '',
+            // Who did it: the messages read "<actor> applied for ...", "<actor> rejected ...".
+            'actor_name' => $data['applicant_name'] ?? $data['sender_name'] ?? null,
+            'actor_username' => $data['applicant_username'] ?? $data['sender_username'] ?? null,
             'time' => $n->created_at?->format('h:i A') ?? '',
             'created_at' => $n->created_at?->toIso8601String(),
             'created_at_human' => $n->created_at?->diffForHumans() ?? '',
