@@ -38,11 +38,12 @@ test('visitors see the active web plans without signing in, and no payment ident
     expect($premium['billing_rate'])->toBe('8.00')
         ->and($premium['original_billing_rate'])->toBe('10.00')
         ->and($premium['discount_percent'])->toEqual(20)
-        ->and($premium['features'])->toContain(['key' => 'Direct Messaging', 'value' => true])
+        ->and($premium['features'])->toContain(['key' => 'Direct messaging with all platform users', 'value' => true])
+        ->and($premium['features'])->toContain(['key' => 'Direct messaging with connections', 'value' => true])
         ->and($premium['features'])->toContain(['key' => 'Company Profile', 'value' => false])
         ->and(array_keys($premium))->not->toContain('stripe_price_id', 'stripe_product_id', 'revenuecat_store_identifier_ios');
 
-    expect($response->json('data.feature_labels'))->toContain('Direct Messaging', 'Company Profile');
+    expect($response->json('data.feature_labels'))->toContain('Direct messaging with connections', 'Direct messaging with all platform users', 'Company Profile');
     expect($response->getContent())->not->toContain('price_test')->not->toContain('prod_test');
 });
 
@@ -56,4 +57,16 @@ test('an admin change to a plan shows to visitors at once', function (): void {
 
     $plan->update(['status' => 'inactive']);
     $this->getJson('/api/public/plans')->assertJsonCount(0, 'data.plans');
+});
+
+test('every plan lists messaging with connections, and only plans with direct messaging can message anyone', function (): void {
+    makePublicPlan(['features' => ['job_applications']]);
+
+    $features = $this->getJson('/api/public/plans')->assertOk()->json('data.plans.0.features');
+    $keys = array_column($features, 'key');
+
+    expect($features)->toContain(['key' => 'Direct messaging with connections', 'value' => true])
+        ->and($features)->toContain(['key' => 'Direct messaging with all platform users', 'value' => false])
+        ->and(array_search('Direct messaging with connections', $keys, true) + 1)
+        ->toBe(array_search('Direct messaging with all platform users', $keys, true));
 });

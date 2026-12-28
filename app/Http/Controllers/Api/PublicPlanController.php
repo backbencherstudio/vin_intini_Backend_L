@@ -48,7 +48,7 @@ class PublicPlanController extends Controller
             'data' => [
                 'plans' => $plans,
                 // Labels in order, so the page can draw the free Basic column without a paid plan.
-                'feature_labels' => array_values(PlanFeature::labels()),
+                'feature_labels' => PlanFeature::displayLabels(),
             ],
         ]);
     }
