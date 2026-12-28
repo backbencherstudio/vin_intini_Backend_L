@@ -135,7 +135,9 @@ class JobApplicationService
             'status' => $newStatus,
         ]);
 
-        if ($previousStatus !== $newStatus && $application->applicant) {
+        // No notification to a company owner who changes the status of their own application.
+        if ($previousStatus !== $newStatus && $application->applicant
+            && (int) $application->applicant_id !== (int) $actor->id) {
             $application->applicant->notify(
                 new JobApplicationStatusUpdatedNotification($application, $application->job, $newStatus, $actor)
             );

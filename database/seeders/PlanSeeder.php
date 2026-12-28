@@ -39,6 +39,7 @@ class PlanSeeder extends Seeder
             PlanFeature::DIRECT_MESSAGING->value,
             PlanFeature::POSTS_ARTICLES_PHOTOS_VIDEOS->value,
             PlanFeature::PROFILE_VIEWS_INSIGHTS->value,
+            PlanFeature::JOB_APPLICATIONS->value,
             PlanFeature::JOB_APPLICATIONS_RECEIVED->value,
             PlanFeature::CONNECT_ORGANIZATIONS->value,
             PlanFeature::PRODUCT_ADVERTISEMENT->value,

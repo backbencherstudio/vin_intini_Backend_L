@@ -167,11 +167,11 @@ class IndustryJobApplicationController extends Controller
             ], 401);
         }
 
-        // 1. Plan check: applying to jobs is a Premium feature (not Basic, not Industry Pro).
-        if (! $user->hasActiveSubscription(PlanType::PREMIUM)) {
+        // 1. Plan check: Premium and Industry Pro members can apply to jobs, Basic members cannot.
+        if (! $user->hasActiveSubscription(PlanType::PREMIUM) && ! $user->hasActiveSubscription(PlanType::INDUSTRY)) {
             return response()->json([
                 'success' => false,
-                'message' => 'You must have an active Premium subscription plan to apply for this job.',
+                'message' => 'You need an active Premium or Industry Pro plan to apply for jobs.',
             ], 403);
         }
 
@@ -215,20 +215,7 @@ class IndustryJobApplicationController extends Controller
             ], 422);
         }
 
-        // Nijer job e nije apply korte parbe na
-        if ((int) $jobPost->created_by === (int) $user->id) {
-            return response()->json([
-                'success' => false,
-                'message' => 'You cannot apply to your own job post.',
-            ], 422);
-        }
-
-        if ($jobPost->industry_id !== null && (int) $jobPost->industry_id === (int) $user->industry?->id) {
-            return response()->json([
-                'success' => false,
-                'message' => 'You cannot apply to a job posted by your own company.',
-            ], 422);
-        }
+        // An Industry Pro member may apply to a job of their own company too (client decision, 2026-12-28).
 
         // Already applied check
         $alreadyApplied = IndustryJobApplication::where('job_id', $jobPost->id)
@@ -507,7 +494,10 @@ class IndustryJobApplicationController extends Controller
             ? $application->status->value
             : $application->status;
 
-        $isCompanyViewer = $isJobCreator || $isIndustryOwner;
+        // A company owner opening their own application (they applied to their company's job) is
+        // reading it as the applicant: that is no review, and nobody is to be notified.
+        $isCompanyViewer = ($isJobCreator || $isIndustryOwner)
+            && (int) $application->applicant_id !== (int) $user->id;
 
         if ($isCompanyViewer && $appStatus === JobApplicationStatus::PENDING->value) {
             $appStatus = JobApplicationStatus::REVIEWING->value;

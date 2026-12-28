@@ -52,7 +52,10 @@ enum PlanFeature: string
                 PlanType::PREMIUM->value,
                 PlanType::INDUSTRY->value,
             ],
-            self::JOB_APPLICATIONS => [PlanType::PREMIUM->value],
+            self::JOB_APPLICATIONS => [
+                PlanType::PREMIUM->value,
+                PlanType::INDUSTRY->value,
+            ],
             self::JOB_APPLICATIONS_RECEIVED => [PlanType::INDUSTRY->value],
             self::PROFILE_VIEWS_INSIGHTS => [
                 PlanType::PREMIUM->value,
