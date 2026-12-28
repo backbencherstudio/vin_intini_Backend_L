@@ -144,7 +144,10 @@ class AcademiaController extends Controller
 
     public function getResidencies(Request $request, $code): JsonResponse
     {
-        $degreeFilter = $request->query('degree', 'All');
+        // One degree (?degree=MD) or several (?degree=MD,DO or ?degree[]=MD&degree[]=DO): a program
+        // matches when it has any of them.
+        $degreeFilters = $this->residencyDegreeFilters($request->query('degree'));
+        $degreeFilter = $degreeFilters === [] ? 'All' : implode(',', $degreeFilters);
         $search = trim((string) $request->query('search', ''));
         $perPage = $request->integer('limit', $request->integer('per_page', 15));
         $perPage = max(1, min($perPage, 100));
@@ -165,16 +168,18 @@ class AcademiaController extends Controller
             $query->where('academia_medical_residencies.program_name', 'like', '%'.$search.'%');
         }
 
-        if ($degreeFilter !== 'All' && ! empty($degreeFilter)) {
-            if (in_array(strtolower($degreeFilter), ['residency', 'residencies', 'md-do'], true)) {
-                $query->where(function ($q): void {
-                    $q->whereJsonContains('degree_types', 'Residency')
-                        ->orWhereJsonContains('degree_types', 'Residencies')
-                        ->orWhereJsonContains('degree_types', 'MD-DO');
-                });
-            } else {
-                $query->whereJsonContains('degree_types', $degreeFilter);
-            }
+        if ($degreeFilters !== []) {
+            $query->where(function ($q) use ($degreeFilters): void {
+                foreach ($degreeFilters as $degree) {
+                    if (in_array(strtolower($degree), ['residency', 'residencies', 'md-do'], true)) {
+                        $q->orWhereJsonContains('degree_types', 'Residency')
+                            ->orWhereJsonContains('degree_types', 'Residencies')
+                            ->orWhereJsonContains('degree_types', 'MD-DO');
+                    } else {
+                        $q->orWhereJsonContains('degree_types', $degree);
+                    }
+                }
+            });
         }
 
         // alphabetical order
@@ -466,6 +471,24 @@ class AcademiaController extends Controller
 
         // There are only a handful of categories; the cap keeps odd requests cheap.
         return array_slice(array_values(array_unique($ids)), 0, 50);
+    }
+
+    /**
+     * The degree filter of the residencies list; "All" or nothing means no filter.
+     *
+     * @return list<string>
+     */
+    private function residencyDegreeFilters(mixed $value): array
+    {
+        $values = is_array($value) ? $value : explode(',', (string) $value);
+
+        $degrees = array_filter(
+            array_map(fn ($degree): string => is_scalar($degree) ? trim((string) $degree) : '', $values),
+            fn (string $degree): bool => $degree !== '' && strcasecmp($degree, 'All') !== 0 && mb_strlen($degree) <= 50
+        );
+
+        // There are only a few degree types; the cap keeps odd requests cheap.
+        return array_slice(array_values(array_unique($degrees)), 0, 10);
     }
 
     public function getPostBaccalaureateCategories(Request $request): JsonResponse
