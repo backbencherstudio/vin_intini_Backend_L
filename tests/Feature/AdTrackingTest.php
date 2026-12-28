@@ -332,7 +332,7 @@ test('product creator viewing product details does not increment views or clicks
         ->and($this->campaign->fresh()->total_clicks)->toBe(0);
 });
 
-test('the owner sees how one boost did day by day, where it was shown and what it cost', function (): void {
+test('the owner sees how one boost did day by day and where it was shown', function (): void {
     $this->campaign->update(['starts_at' => now()->subDays(2)->startOfDay()->addHour(), 'amount_paid' => 10.00]);
     $guest = '203.0.113.9';
 
@@ -364,8 +364,8 @@ test('the owner sees how one boost did day by day, where it was shown and what i
         ->assertJsonPath('data.summary.clicks', 1)
         ->assertJsonPath('data.summary.reach', 2)
         ->assertJsonPath('data.summary.ctr', 25)
-        ->assertJsonPath('data.summary.cost_per_click', 10)
-        ->assertJsonPath('data.summary.cost_per_thousand_impressions', 2500)
+        ->assertJsonPath('data.summary.amount_paid', 10)
+        ->assertJsonMissingPath('data.summary.cost_per_click')
         ->assertJsonPath('data.summary.best_day', today()->toDateString());
 
     // Every day of the run so far, quiet days included, so the chart has no gaps.

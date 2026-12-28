@@ -10,6 +10,7 @@ use Illuminate\Support\Str;
 
 /**
  * How one boost campaign has done: day by day, by where it was shown, and in total.
+ * A boost is bought for a fixed price and time, never per view or click, so no per-view cost is given.
  */
 class AdCampaignInsightsService
 {
@@ -53,8 +54,6 @@ class AdCampaignInsightsService
                 'reach' => $reach,
                 'ctr' => $impressions > 0 ? round($clicks / $impressions * 100, 2) : 0.0,
                 'amount_paid' => round($amountPaid, 2),
-                'cost_per_click' => $clicks > 0 ? round($amountPaid / $clicks, 2) : null,
-                'cost_per_thousand_impressions' => $impressions > 0 ? round($amountPaid / $impressions * 1000, 2) : null,
                 'best_day' => $best && $best['impressions'] > 0 ? $best['date'] : null,
                 'best_day_impressions' => $best ? $best['impressions'] : 0,
             ],
