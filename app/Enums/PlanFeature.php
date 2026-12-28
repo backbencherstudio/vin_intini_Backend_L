@@ -76,4 +76,29 @@ enum PlanFeature: string
             self::PRODUCT_ADVERTISEMENT->value => 'Product Advertisement',
         ];
     }
+
+    /**
+     * Every known feature with whether the plan has it, in the order members see them; features
+     * stored on the plan but not known here are listed after, as included.
+     *
+     * @param  array<int, string>  $features
+     * @return list<array{key: string, value: bool}>
+     */
+    public static function listFor(array $features): array
+    {
+        $labels = self::labels();
+
+        $list = [];
+        foreach ($labels as $slug => $label) {
+            $list[] = ['key' => $label, 'value' => in_array($slug, $features, true)];
+        }
+
+        foreach ($features as $slug) {
+            if (! isset($labels[$slug])) {
+                $list[] = ['key' => str_replace('_', ' ', ucwords($slug, '_')), 'value' => true];
+            }
+        }
+
+        return $list;
+    }
 }

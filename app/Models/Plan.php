@@ -5,6 +5,7 @@ namespace App\Models;
 use App\Enums\PlanType;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\HasMany;
+use Illuminate\Support\Facades\Cache;
 
 class Plan extends Model
 {
@@ -31,6 +32,16 @@ class Plan extends Model
         'status' => 'active',
         'plan_type' => 'premium',
     ];
+
+    /** Cache key of the plans shown to visitors (`GET /api/public/plans`). */
+    public const PUBLIC_CACHE_KEY = 'public_plans:v1';
+
+    protected static function booted(): void
+    {
+        // An admin edit shows on the home page at once, not after the cache runs out.
+        static::saved(fn () => Cache::forget(self::PUBLIC_CACHE_KEY));
+        static::deleted(fn () => Cache::forget(self::PUBLIC_CACHE_KEY));
+    }
 
     protected function casts(): array
     {

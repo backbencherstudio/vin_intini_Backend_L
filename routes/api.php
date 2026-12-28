@@ -7,6 +7,7 @@ use App\Http\Controllers\Admin\PagesController;
 use App\Http\Controllers\Api\AcademiaController;
 use App\Http\Controllers\Api\ContactUsController;
 use App\Http\Controllers\Api\ProductBoostController;
+use App\Http\Controllers\Api\PublicPlanController;
 use App\Http\Controllers\Api\RevenueCatWebhookController;
 use App\Http\Controllers\Api\StripeWebhookController;
 use Illuminate\Support\Facades\Route;
@@ -15,6 +16,7 @@ use Illuminate\Support\Facades\Route;
 Route::post('/contact-submit', [ContactUsController::class, 'store'])->middleware('throttle:5,1');
 Route::get('/pages/{slug}', [PagesController::class, 'getPageData']);
 Route::get('/partners', [IndustryApiController::class, 'getAllPartners']);
+Route::get('/public/plans', [PublicPlanController::class, 'index'])->middleware('throttle:60,1');
 
 // Public Webhooks
 Route::post('/webhooks/stripe', [StripeWebhookController::class, 'handle']);
