@@ -10,6 +10,7 @@ use App\Models\IndustryJobApplication;
 use App\Models\IndustryJobPost;
 use App\Notifications\JobApplicationStatusUpdatedNotification;
 use App\Services\Job\JobApplicationService;
+use App\Services\Social\VerifiedBadges;
 use Carbon\Carbon;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -347,6 +348,7 @@ class IndustryJobApplicationController extends Controller
         }
 
         $paginated = $query->paginate($limit, ['*'], 'page', $page);
+        app(VerifiedBadges::class)->prime($paginated->getCollection()->pluck('applicant_id'));
 
         $formattedApplicants = $paginated->getCollection()->map(function (IndustryJobApplication $app) use ($jobPost): array {
             $avatar = null;
@@ -362,6 +364,9 @@ class IndustryJobApplicationController extends Controller
                 'job_id' => '#'.($jobPost->job_id ?? $jobPost->id),
                 'application_id' => $app->application_id,
                 'applicant_name' => $app->full_name ?: trim(($app->applicant->first_name ?? '').' '.($app->applicant->last_name ?? '')),
+                'applicant_id' => $app->applicant?->id,
+                'applicant_username' => $app->applicant?->username,
+                'has_verified_badge' => $app->applicant?->hasVerifiedBadge() ?? false,
                 'email' => $app->email ?: $app->applicant?->email,
                 'avatar' => $avatar,
                 'position' => $app->current_position ?: ($app->experiences ?? 'N/A'),
@@ -561,6 +566,7 @@ class IndustryJobApplicationController extends Controller
                 'username' => $application->applicant->username,
                 'email' => $application->applicant->email,
                 'profile_image' => $applicantAvatar,
+                'has_verified_badge' => $application->applicant->hasVerifiedBadge(),
             ] : null,
 
             'job' => $job ? [
