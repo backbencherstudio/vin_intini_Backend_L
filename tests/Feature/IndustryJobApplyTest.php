@@ -14,8 +14,11 @@ use App\Models\State;
 use App\Models\Subscription;
 use App\Models\User;
 use App\Models\UserProfile;
+use App\Notifications\JobApplicationReceivedNotification;
+use App\Notifications\JobApplicationStatusUpdatedNotification;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\UploadedFile;
+use Illuminate\Support\Facades\Notification;
 use Illuminate\Support\Facades\Storage;
 use Spatie\Permission\Models\Role;
 use Spatie\Permission\PermissionRegistrar;
@@ -113,6 +116,125 @@ class IndustryJobApplyTest extends TestCase
             'email' => 'jobs@betopia.com',
             'status' => IndustryJobPostStatus::PUBLISHED->value,
         ]);
+    }
+
+    /** Turns the applicant's Premium plan into an Industry Pro plan. */
+    private function makeIndustryPro(User $user): void
+    {
+        $user->subscriptions()->first()->plan->update(['plan_type' => 'industry', 'name' => 'Industry Pro']);
+    }
+
+    private function applyPayload(): array
+    {
+        return [
+            'application_type' => 'custom',
+            'full_name' => 'Industry Applicant',
+            'email' => 'industry@example.com',
+            'resume' => UploadedFile::fake()->create('resume.pdf', 100, 'application/pdf'),
+        ];
+    }
+
+    public function test_industry_pro_member_can_apply_to_another_companys_job(): void
+    {
+        Notification::fake();
+        $applicant = $this->createPremiumApplicant();
+        $this->makeIndustryPro($applicant);
+        $jobPost = $this->createJobPost();
+
+        $this->actingAs($applicant, 'api')
+            ->postJson("/api/industry/job-post/{$jobPost->id}/apply", $this->applyPayload())
+            ->assertCreated();
+
+        Notification::assertSentTo($jobPost->industry->creator, JobApplicationReceivedNotification::class);
+    }
+
+    public function test_industry_pro_member_applying_to_their_own_companys_job_follows_the_same_rules_as_everyone(): void
+    {
+        Notification::fake();
+        $owner = $this->createPremiumApplicant();
+        $this->makeIndustryPro($owner);
+        $jobPost = $this->createJobPost();
+        $jobPost->industry->update(['created_by' => $owner->id]);
+        $jobPost->update(['created_by' => $owner->id]);
+
+        $this->actingAs($owner, 'api')
+            ->postJson("/api/industry/job-post/{$jobPost->id}/apply", $this->applyPayload())
+            ->assertCreated();
+
+        // As the company owner they receive the new-application notification, as for anyone's.
+        Notification::assertSentTo($owner, JobApplicationReceivedNotification::class);
+
+        $application = IndustryJobApplication::where('applicant_id', $owner->id)->firstOrFail();
+
+        // Opening it from the company side marks it as in review and tells the applicant.
+        $this->actingAs($owner, 'api')->getJson("/api/industry/job-applications/{$application->id}")->assertOk();
+        $fresh = $application->fresh();
+        $this->assertSame('reviewing', $fresh->status->value ?? $fresh->status);
+        Notification::assertSentToTimes($owner, JobApplicationStatusUpdatedNotification::class, 1);
+
+        // A status change they make themselves is notified to them as the applicant.
+        $this->actingAs($owner, 'api')
+            ->patchJson("/api/industry/job-application/{$application->id}/status", ['status' => 'shortlisted'])
+            ->assertOk();
+        Notification::assertSentToTimes($owner, JobApplicationStatusUpdatedNotification::class, 2);
+
+        // Applying twice is still refused.
+        $this->actingAs($owner, 'api')
+            ->postJson("/api/industry/job-post/{$jobPost->id}/apply", $this->applyPayload())
+            ->assertStatus(422);
+    }
+
+    public function test_a_company_owner_reviewing_someone_elses_application_still_notifies_the_applicant(): void
+    {
+        Notification::fake();
+        $applicant = $this->createPremiumApplicant();
+        $jobPost = $this->createJobPost();
+
+        $this->actingAs($applicant, 'api')
+            ->postJson("/api/industry/job-post/{$jobPost->id}/apply", $this->applyPayload())
+            ->assertCreated();
+        $application = IndustryJobApplication::where('applicant_id', $applicant->id)->firstOrFail();
+
+        $owner = $jobPost->industry->creator;
+        $owner->assignRole(Role::firstOrCreate(['name' => 'user', 'guard_name' => 'api']));
+        UserProfile::create(['user_id' => $owner->id, 'country' => 'United States']);
+
+        $this->actingAs($owner, 'api')
+            ->getJson("/api/industry/job-applications/{$application->id}")
+            ->assertOk();
+
+        $this->assertSame('reviewing', $application->fresh()->status->value ?? $application->fresh()->status);
+        Notification::assertSentTo($applicant, JobApplicationStatusUpdatedNotification::class);
+    }
+
+    public function test_the_company_sees_who_each_applicant_is_with_their_verified_badge(): void
+    {
+        Notification::fake();
+        $applicant = $this->createPremiumApplicant();
+        $jobPost = $this->createJobPost();
+
+        $this->actingAs($applicant, 'api')
+            ->postJson("/api/industry/job-post/{$jobPost->id}/apply", $this->applyPayload())
+            ->assertCreated();
+        $application = IndustryJobApplication::where('applicant_id', $applicant->id)->firstOrFail();
+
+        $owner = $jobPost->industry->creator;
+        $owner->assignRole(Role::firstOrCreate(['name' => 'user', 'guard_name' => 'api']));
+        UserProfile::create(['user_id' => $owner->id, 'country' => 'United States']);
+
+        // The applicants list links each row to the member's profile and shows their badge.
+        $this->actingAs($owner, 'api')
+            ->getJson("/api/industry/job-post/{$jobPost->id}/applicants")
+            ->assertOk()
+            ->assertJsonPath('data.0.applicant_id', $applicant->id)
+            ->assertJsonPath('data.0.applicant_username', $applicant->username)
+            ->assertJsonPath('data.0.has_verified_badge', $applicant->hasVerifiedBadge());
+
+        $this->actingAs($owner, 'api')
+            ->getJson("/api/industry/job-applications/{$application->id}")
+            ->assertOk()
+            ->assertJsonPath('data.applicant.username', $applicant->username)
+            ->assertJsonPath('data.applicant.has_verified_badge', $applicant->hasVerifiedBadge());
     }
 
     public function test_custom_apply_saves_manual_input_data(): void

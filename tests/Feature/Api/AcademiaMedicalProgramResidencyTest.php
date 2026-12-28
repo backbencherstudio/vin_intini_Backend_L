@@ -226,3 +226,43 @@ test('admin can filter, create, and update medical programs and residencies with
         ->assertOk()
         ->assertJsonPath('pagination.total', 0);
 });
+
+test('public residencies endpoint matches any of several degrees at once', function (): void {
+    $user = makeResidencyActor('user');
+    $state = State::create(['name' => 'North Carolina', 'code' => 'NC', 'slug' => 'north-carolina']);
+
+    foreach ([
+        'A Residency' => ['Residency'],
+        'B Legacy Residency' => ['MD-DO'],
+        'C MD-PhD Program' => ['MD-PhD'],
+        'D MD Program' => ['MD'],
+        'E DO Program' => ['DO'],
+        'F MD and DO Program' => ['MD', 'DO'],
+    ] as $name => $degrees) {
+        AcademiaMedicalResidency::create([
+            'state_id' => $state->id,
+            'program_name' => $name,
+            'location' => 'Durham',
+            'degree_types' => $degrees,
+        ]);
+    }
+
+    $names = fn (string $query): array => collect(
+        $this->actingAs($user, 'api')->getJson('/api/states/NC/residencies?'.$query)->assertOk()->json('data')
+    )->pluck('program_name')->all();
+
+    // Comma list: a program with both degrees is listed once.
+    expect($names('degree=MD,DO'))->toBe(['D MD Program', 'E DO Program', 'F MD and DO Program']);
+
+    // Array form, with the residency group (legacy names included).
+    expect($names('degree[]=MD-PhD&degree[]=Residency'))->toBe(['A Residency', 'B Legacy Residency', 'C MD-PhD Program']);
+
+    // "All", blanks and repeats are ignored.
+    expect($names('degree=All'))->toHaveCount(6);
+    expect($names('degree=DO,,DO,%20'))->toBe(['E DO Program', 'F MD and DO Program']);
+
+    $this->actingAs($user, 'api')
+        ->getJson('/api/states/NC/residencies?degree=MD,DO')
+        ->assertJsonPath('filters.applied_degree', 'MD,DO')
+        ->assertJsonPath('total', 3);
+});

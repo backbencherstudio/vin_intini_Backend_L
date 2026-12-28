@@ -178,19 +178,19 @@ class ClientPlanRulesTest extends TestCase
 
     // ---------------------------------------------------------------- jobs
 
-    public function test_only_premium_members_can_apply_to_jobs(): void
+    public function test_premium_and_industry_pro_members_can_apply_to_jobs_but_basic_cannot(): void
     {
         $job = $this->job();
 
         $this->actingAs($this->member(), 'api')
             ->postJson("/api/industry/job-post/{$job->id}/apply", [])
-            ->assertForbidden();
+            ->assertForbidden()
+            ->assertJsonPath('message', 'You need an active Premium or Industry Pro plan to apply for jobs.');
 
+        // Industry Pro members may apply too (client decision, 2026-12-28).
         $industryUser = $this->member();
         $this->subscribe($industryUser, $this->industryPlan);
-        $this->actingAs($industryUser, 'api')
-            ->postJson("/api/industry/job-post/{$job->id}/apply", [])
-            ->assertForbidden();
+        $this->assertNotSame(403, $this->actingAs($industryUser, 'api')->postJson("/api/industry/job-post/{$job->id}/apply", [])->status());
 
         // Past the plan check: what is left is the application form itself.
         $premiumUser = $this->member();

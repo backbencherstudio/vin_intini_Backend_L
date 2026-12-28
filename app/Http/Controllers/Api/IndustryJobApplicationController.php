@@ -10,6 +10,7 @@ use App\Models\IndustryJobApplication;
 use App\Models\IndustryJobPost;
 use App\Notifications\JobApplicationStatusUpdatedNotification;
 use App\Services\Job\JobApplicationService;
+use App\Services\Social\VerifiedBadges;
 use Carbon\Carbon;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -167,11 +168,11 @@ class IndustryJobApplicationController extends Controller
             ], 401);
         }
 
-        // 1. Plan check: applying to jobs is a Premium feature (not Basic, not Industry Pro).
-        if (! $user->hasActiveSubscription(PlanType::PREMIUM)) {
+        // 1. Plan check: Premium and Industry Pro members can apply to jobs, Basic members cannot.
+        if (! $user->hasActiveSubscription(PlanType::PREMIUM) && ! $user->hasActiveSubscription(PlanType::INDUSTRY)) {
             return response()->json([
                 'success' => false,
-                'message' => 'You must have an active Premium subscription plan to apply for this job.',
+                'message' => 'You need an active Premium or Industry Pro plan to apply for jobs.',
             ], 403);
         }
 
@@ -215,20 +216,7 @@ class IndustryJobApplicationController extends Controller
             ], 422);
         }
 
-        // Nijer job e nije apply korte parbe na
-        if ((int) $jobPost->created_by === (int) $user->id) {
-            return response()->json([
-                'success' => false,
-                'message' => 'You cannot apply to your own job post.',
-            ], 422);
-        }
-
-        if ($jobPost->industry_id !== null && (int) $jobPost->industry_id === (int) $user->industry?->id) {
-            return response()->json([
-                'success' => false,
-                'message' => 'You cannot apply to a job posted by your own company.',
-            ], 422);
-        }
+        // An Industry Pro member may apply to a job of their own company too (client decision, 2026-12-28).
 
         // Already applied check
         $alreadyApplied = IndustryJobApplication::where('job_id', $jobPost->id)
@@ -360,6 +348,7 @@ class IndustryJobApplicationController extends Controller
         }
 
         $paginated = $query->paginate($limit, ['*'], 'page', $page);
+        app(VerifiedBadges::class)->prime($paginated->getCollection()->pluck('applicant_id'));
 
         $formattedApplicants = $paginated->getCollection()->map(function (IndustryJobApplication $app) use ($jobPost): array {
             $avatar = null;
@@ -375,6 +364,9 @@ class IndustryJobApplicationController extends Controller
                 'job_id' => '#'.($jobPost->job_id ?? $jobPost->id),
                 'application_id' => $app->application_id,
                 'applicant_name' => $app->full_name ?: trim(($app->applicant->first_name ?? '').' '.($app->applicant->last_name ?? '')),
+                'applicant_id' => $app->applicant?->id,
+                'applicant_username' => $app->applicant?->username,
+                'has_verified_badge' => $app->applicant?->hasVerifiedBadge() ?? false,
                 'email' => $app->email ?: $app->applicant?->email,
                 'avatar' => $avatar,
                 'position' => $app->current_position ?: ($app->experiences ?? 'N/A'),
@@ -507,6 +499,7 @@ class IndustryJobApplicationController extends Controller
             ? $application->status->value
             : $application->status;
 
+        // Same rule for every application, a company owner's own included (client decision, 2026-12-28).
         $isCompanyViewer = $isJobCreator || $isIndustryOwner;
 
         if ($isCompanyViewer && $appStatus === JobApplicationStatus::PENDING->value) {
@@ -573,6 +566,7 @@ class IndustryJobApplicationController extends Controller
                 'username' => $application->applicant->username,
                 'email' => $application->applicant->email,
                 'profile_image' => $applicantAvatar,
+                'has_verified_badge' => $application->applicant->hasVerifiedBadge(),
             ] : null,
 
             'job' => $job ? [

@@ -8,8 +8,11 @@ use App\Models\IndustryJobApplication;
 use App\Models\IndustryJobPost;
 use App\Models\User;
 use App\Models\UserProfile;
+use App\Notifications\JobApplicationReceivedNotification;
+use App\Notifications\JobApplicationStatusUpdatedNotification;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Str;
 use Spatie\Permission\Models\Role;
 use Spatie\Permission\PermissionRegistrar;
 use Tests\TestCase;
@@ -89,6 +92,83 @@ class RecruiterDashboardTest extends TestCase
         $response->assertStatus(422)
             ->assertJsonPath('success', false)
             ->assertJsonPath('message', 'Your account is not associated with any company profile. Please create a company profile first.');
+    }
+
+    private function addNotification(User $user, string $type, array $data, ?string $at = null): void
+    {
+        DB::table('notifications')->insert([
+            'id' => (string) Str::uuid(),
+            'type' => $type,
+            'notifiable_type' => User::class,
+            'notifiable_id' => $user->id,
+            'data' => json_encode($data),
+            'created_at' => $at ?? now(),
+            'updated_at' => $at ?? now(),
+        ]);
+    }
+
+    public function test_activity_feed_shows_only_this_companys_own_news(): void
+    {
+        [$user, $industry] = $this->createTestUserWithIndustry();
+
+        // Company news: an application to one of its jobs.
+        $this->addNotification($user, JobApplicationReceivedNotification::class, [
+            'industry_id' => $industry->id, 'message' => 'applied for your job position: Nurse',
+            'applicant_name' => 'Pat Lee', 'applicant_username' => 'pat-lee',
+        ]);
+        // Not company news: the owner's own application elsewhere, and another company's item.
+        $this->addNotification($user, JobApplicationStatusUpdatedNotification::class, [
+            'industry_id' => $industry->id, 'message' => 'updated your application to reviewing',
+        ]);
+        $this->addNotification($user, JobApplicationReceivedNotification::class, [
+            'industry_id' => $industry->id + 999, 'message' => 'someone else\'s company',
+        ]);
+
+        $feed = $this->actingAs($user, 'api')
+            ->getJson('/api/industry/recruiter-dashboard')
+            ->assertOk()
+            ->json('data.activity_feed');
+
+        $this->assertCount(1, $feed);
+        $this->assertSame('applied for your job position: Nurse', $feed[0]['message']);
+        $this->assertNotEmpty($feed[0]['created_at']);
+        $this->assertSame('Pat Lee', $feed[0]['actor_name']);
+        $this->assertSame('pat-lee', $feed[0]['actor_username']);
+    }
+
+    public function test_full_activity_feed_is_paginated(): void
+    {
+        [$user, $industry] = $this->createTestUserWithIndustry();
+
+        foreach (range(1, 5) as $i) {
+            $this->addNotification($user, JobApplicationReceivedNotification::class, [
+                'industry_id' => $industry->id, 'message' => "application {$i}",
+            ], now()->subMinutes(10 - $i)->toDateTimeString());
+        }
+
+        $response = $this->actingAs($user, 'api')
+            ->getJson('/api/industry/recruiter-dashboard/activity-feed?per_page=2')
+            ->assertOk()
+            ->assertJsonPath('pagination.total', 5)
+            ->assertJsonPath('pagination.last_page', 3)
+            ->assertJsonCount(2, 'data');
+
+        $this->assertSame('application 5', $response->json('data.0.message'));
+
+        $this->getJson('/api/industry/recruiter-dashboard/activity-feed?per_page=2&page=3')
+            ->assertOk()
+            ->assertJsonCount(1, 'data');
+    }
+
+    public function test_full_activity_feed_needs_a_company(): void
+    {
+        $user = User::factory()->create(['is_verified' => true]);
+        $user->assignRole(Role::firstOrCreate(['name' => 'user', 'guard_name' => 'api']));
+        UserProfile::create(['user_id' => $user->id]);
+
+        $this->actingAs($user, 'api')
+            ->getJson('/api/industry/recruiter-dashboard/activity-feed')
+            ->assertStatus(422);
     }
 
     public function test_recruiter_dashboard_returns_complete_composite_data(): void
@@ -240,6 +320,9 @@ class RecruiterDashboardTest extends TestCase
         $this->assertArrayNotHasKey('title', $data['recent_applicants'][0]);
         $this->assertSame('Pristia Candra', $data['recent_applicants'][0]['applicant_name']);
         $this->assertSame('shortlisted', $data['recent_applicants'][0]['status']);
+        $this->assertArrayHasKey('applicant_username', $data['recent_applicants'][0]);
+        $this->assertArrayHasKey('applicant_position', $data['recent_applicants'][0]);
+        $this->assertArrayHasKey('has_verified_badge', $data['recent_applicants'][0]);
     }
 
     public function test_recruiter_dashboard_supports_chart_range_filter(): void

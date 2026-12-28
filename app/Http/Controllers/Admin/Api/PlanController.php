@@ -11,6 +11,7 @@ use App\Models\Plan;
 use App\Services\Billing\StripeService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Validation\Rule;
@@ -229,6 +230,9 @@ class PlanController extends Controller
                 Plan::whereKey($planId)->update(['sort_order' => $index + 1]);
             }
         });
+
+        // A query update fires no model events, so the visitors' plan list is cleared here.
+        Cache::forget(Plan::PUBLIC_CACHE_KEY);
 
         return response()->json([
             'success' => true,

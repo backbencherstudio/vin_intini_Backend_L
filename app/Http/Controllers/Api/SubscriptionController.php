@@ -677,20 +677,7 @@ class SubscriptionController extends Controller
 
     private function featureList(array $features): array
     {
-        $labels = PlanFeature::labels();
-
-        $list = [];
-        foreach ($labels as $slug => $label) {
-            $list[] = ['key' => $label, 'value' => in_array($slug, $features, true)];
-        }
-
-        foreach ($features as $slug) {
-            if (! isset($labels[$slug])) {
-                $list[] = ['key' => str_replace('_', ' ', ucwords($slug, '_')), 'value' => true];
-            }
-        }
-
-        return $list;
+        return PlanFeature::listFor($features);
     }
 
     /**

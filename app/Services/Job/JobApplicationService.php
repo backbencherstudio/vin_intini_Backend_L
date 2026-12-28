@@ -84,9 +84,10 @@ class JobApplicationService
             ]);
 
             // The company owner manages applicants; the post creator may be an admin
-            // (admin-posted jobs) or a deleted user (transferred companies).
+            // (admin-posted jobs) or a deleted user (transferred companies). An owner applying to
+            // their own company's job is notified too: one rule for everyone (client, 2026-12-28).
             $recipient = $jobPost->industry?->creator ?? $jobPost->creator;
-            if ($recipient instanceof User && (int) $recipient->id !== (int) $user->id) {
+            if ($recipient instanceof User) {
                 $recipient->notify(new JobApplicationReceivedNotification($application, $jobPost, $user));
             }
 
@@ -135,6 +136,8 @@ class JobApplicationService
             'status' => $newStatus,
         ]);
 
+        // The applicant is told of every change, also when they changed it themselves as the
+        // company owner (client decision, 2026-12-28: one rule for everyone).
         if ($previousStatus !== $newStatus && $application->applicant) {
             $application->applicant->notify(
                 new JobApplicationStatusUpdatedNotification($application, $application->job, $newStatus, $actor)
