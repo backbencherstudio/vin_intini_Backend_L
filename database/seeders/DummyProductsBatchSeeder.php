@@ -409,6 +409,9 @@ class DummyProductsBatchSeeder extends Seeder
                     ? $industries[($section->id + $i) % $industries->count()]
                     : $defaultIndustry;
 
+                // Every unique visitor is also a view, so unique views never exceed total views.
+                $viewsCount = rand(45, 1200);
+
                 $product = IndustryProduct::create([
                     'creator_id' => $creator->id,
                     'industry_id' => $selectedIndustry ? $selectedIndustry->id : 1,
@@ -433,8 +436,8 @@ class DummyProductsBatchSeeder extends Seeder
                     'boost_score' => $isBoosted ? rand(100, 250) : 0,
                     'is_new_release' => $isNewRelease,
                     'new_release_expires_at' => $isNewRelease ? now()->addHours(rand(12, 48)) : null,
-                    'views_count' => rand(45, 1200),
-                    'unique_views_count' => rand(30, 800),
+                    'views_count' => $viewsCount,
+                    'unique_views_count' => rand(intdiv($viewsCount, 3), $viewsCount),
                     'likes_count' => rand(5, 180),
                     'impressions_count' => $isBoosted ? rand(600, 4500) : 0,
                     'clicks_count' => $isBoosted ? rand(30, 320) : 0,
