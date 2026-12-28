@@ -148,7 +148,7 @@ class IndustryJobApplyTest extends TestCase
         Notification::assertSentTo($jobPost->industry->creator, JobApplicationReceivedNotification::class);
     }
 
-    public function test_industry_pro_member_can_apply_to_their_own_companys_job_without_notifying_themselves(): void
+    public function test_industry_pro_member_applying_to_their_own_companys_job_follows_the_same_rules_as_everyone(): void
     {
         Notification::fake();
         $owner = $this->createPremiumApplicant();
@@ -161,18 +161,22 @@ class IndustryJobApplyTest extends TestCase
             ->postJson("/api/industry/job-post/{$jobPost->id}/apply", $this->applyPayload())
             ->assertCreated();
 
+        // As the company owner they receive the new-application notification, as for anyone's.
+        Notification::assertSentTo($owner, JobApplicationReceivedNotification::class);
+
         $application = IndustryJobApplication::where('applicant_id', $owner->id)->firstOrFail();
 
-        // Reading their own application is no review: it stays pending.
+        // Opening it from the company side marks it as in review and tells the applicant.
         $this->actingAs($owner, 'api')->getJson("/api/industry/job-applications/{$application->id}")->assertOk();
-        $this->assertSame('pending', $application->fresh()->status->value ?? $application->fresh()->status);
+        $fresh = $application->fresh();
+        $this->assertSame('reviewing', $fresh->status->value ?? $fresh->status);
+        Notification::assertSentToTimes($owner, JobApplicationStatusUpdatedNotification::class, 1);
 
-        // As the company owner they still manage it, but are not notified of their own change.
+        // A status change they make themselves is notified to them as the applicant.
         $this->actingAs($owner, 'api')
             ->patchJson("/api/industry/job-application/{$application->id}/status", ['status' => 'shortlisted'])
             ->assertOk();
-
-        Notification::assertNothingSentTo($owner);
+        Notification::assertSentToTimes($owner, JobApplicationStatusUpdatedNotification::class, 2);
 
         // Applying twice is still refused.
         $this->actingAs($owner, 'api')

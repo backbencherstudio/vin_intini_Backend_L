@@ -494,10 +494,8 @@ class IndustryJobApplicationController extends Controller
             ? $application->status->value
             : $application->status;
 
-        // A company owner opening their own application (they applied to their company's job) is
-        // reading it as the applicant: that is no review, and nobody is to be notified.
-        $isCompanyViewer = ($isJobCreator || $isIndustryOwner)
-            && (int) $application->applicant_id !== (int) $user->id;
+        // Same rule for every application, a company owner's own included (client decision, 2026-12-28).
+        $isCompanyViewer = $isJobCreator || $isIndustryOwner;
 
         if ($isCompanyViewer && $appStatus === JobApplicationStatus::PENDING->value) {
             $appStatus = JobApplicationStatus::REVIEWING->value;
