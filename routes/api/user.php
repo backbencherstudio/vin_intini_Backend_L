@@ -178,6 +178,7 @@ Route::middleware('profile_completed')->group(function (): void {
 
         // recruiter dashboard
         Route::get('recruiter-dashboard', [IndustryDashboardController::class, 'index']);
+        Route::get('recruiter-dashboard/activity-feed', [IndustryDashboardController::class, 'activityFeed']); // full, paginated activity feed
 
         // industry job post routes for the authenticated user (creator)
         Route::get('my-job-posts', [IndustryJobPostController::class, 'myJobs']); // my created job list

@@ -8,9 +8,18 @@ use App\Models\IndustryJobApplication;
 use App\Models\IndustryJobPost;
 use App\Models\IndustryJobPostView;
 use App\Models\User;
+use App\Notifications\AdminCreatedJobNotification;
 use App\Notifications\JobApplicationReceivedNotification;
 use App\Notifications\JobApplicationStatusUpdatedNotification;
+use App\Notifications\JobRejectedNotification;
+use App\Notifications\JobStatusUpdatedNotification;
+use App\Notifications\NewIndustryMessageNotification;
+use App\Notifications\ProductRejectedNotification;
+use App\Notifications\ProductStatusUpdatedNotification;
+use App\Services\Social\VerifiedBadges;
 use Carbon\Carbon;
+use Illuminate\Database\Eloquent\Relations\MorphMany;
+use Illuminate\Notifications\DatabaseNotification;
 use Illuminate\Support\Facades\DB;
 
 class IndustryDashboardService
@@ -281,39 +290,65 @@ class IndustryDashboardService
     }
 
     /**
+     * Notifications that tell the company about its own business: applications to its jobs,
+     * changes an admin made to its jobs or products, and messages to the company. Notifications
+     * the owner received as an applicant (status of their own application) are not company news.
+     */
+    public const ACTIVITY_TYPES = [
+        JobApplicationReceivedNotification::class,
+        AdminCreatedJobNotification::class,
+        JobRejectedNotification::class,
+        JobStatusUpdatedNotification::class,
+        NewIndustryMessageNotification::class,
+        ProductRejectedNotification::class,
+        ProductStatusUpdatedNotification::class,
+    ];
+
+    /**
+     * The company's activity notifications for its owner, newest first.
+     */
+    public function activityQuery(User $user, int $industryId): MorphMany
+    {
+        return $user->notifications()
+            ->whereIn('type', self::ACTIVITY_TYPES)
+            ->where('data->industry_id', $industryId)
+            ->orderByDesc('created_at');
+    }
+
+    /**
+     * Shape one notification as an activity feed item.
+     */
+    public function formatActivity(DatabaseNotification $n): array
+    {
+        $data = is_string($n->data) ? json_decode($n->data, true) : $n->data;
+
+        $title = $data['title'] ?? match ($n->type) {
+            JobApplicationReceivedNotification::class => 'New application received',
+            JobApplicationStatusUpdatedNotification::class => 'Application status updated',
+            default => 'Notification',
+        };
+
+        return [
+            'id' => $n->id,
+            'type' => $n->type,
+            'title' => $title,
+            'message' => $data['message'] ?? $data['body'] ?? '',
+            'time' => $n->created_at?->format('h:i A') ?? '',
+            'created_at' => $n->created_at?->toIso8601String(),
+            'created_at_human' => $n->created_at?->diffForHumans() ?? '',
+            'is_read' => $n->read_at !== null,
+        ];
+    }
+
+    /**
      * Fetch recent activity notifications for this industry (limit 3).
      */
     private function getActivityFeed(User $user, int $industryId): array
     {
-        return $user->notifications()
-            ->where(function ($q) use ($industryId): void {
-                $q->where('data->industry_id', $industryId)
-                    ->orWhereNotNull('data->industry_id');
-            })
-            ->orderByDesc('created_at')
+        return $this->activityQuery($user, $industryId)
             ->take(3)
             ->get()
-            ->map(function ($n): array {
-                $data = is_string($n->data) ? json_decode($n->data, true) : $n->data;
-
-                $title = $data['title'] ?? match ($n->type) {
-                    JobApplicationReceivedNotification::class => 'New application received',
-                    JobApplicationStatusUpdatedNotification::class => 'Application status updated',
-                    default => 'Notification',
-                };
-
-                $message = $data['message'] ?? $data['body'] ?? '';
-
-                return [
-                    'id' => $n->id,
-                    'type' => $n->type,
-                    'title' => $title,
-                    'message' => $message,
-                    'time' => $n->created_at?->format('h:i A') ?? '',
-                    'created_at_human' => $n->created_at?->diffForHumans() ?? '',
-                    'is_read' => $n->read_at !== null,
-                ];
-            })
+            ->map(fn (DatabaseNotification $n): array => $this->formatActivity($n))
             ->values()
             ->all();
     }
@@ -323,14 +358,18 @@ class IndustryDashboardService
      */
     private function getRecentApplicants($jobPostIds, int $limit = 10): array
     {
-        return IndustryJobApplication::whereIn('job_id', $jobPostIds)
+        $applications = IndustryJobApplication::whereIn('job_id', $jobPostIds)
             ->with([
                 'applicant:id,first_name,last_name,username,email,profile_image',
                 'job:id,job_id,job_title,position,network_type',
             ])
             ->latest('id')
             ->take($limit)
-            ->get()
+            ->get();
+
+        app(VerifiedBadges::class)->prime($applications->pluck('applicant_id'));
+
+        return $applications
             ->map(function (IndustryJobApplication $app): array {
                 $applicant = $app->applicant;
                 $job = $app->job;
@@ -355,6 +394,10 @@ class IndustryDashboardService
                     'applicant_name' => $app->full_name ?: trim(($applicant?->first_name ?? '').' '.($applicant?->last_name ?? '')),
                     'applicant_email' => $app->email ?: $applicant?->email,
                     'applicant_avatar' => $avatar,
+                    'applicant_id' => $applicant?->id,
+                    'applicant_username' => $applicant?->username,
+                    'applicant_position' => $app->current_position,
+                    'has_verified_badge' => $applicant?->hasVerifiedBadge() ?? false,
                     'network' => $job?->network_type ? ucfirst((string) $job->network_type) : null,
                     'status' => $app->status instanceof \BackedEnum ? $app->status->value : (string) $app->status,
                     'applied_on' => $app->created_at?->format('M d, Y'),
