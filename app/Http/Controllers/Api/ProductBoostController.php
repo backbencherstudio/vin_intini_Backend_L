@@ -22,6 +22,7 @@ use App\Notifications\BoostOtpNotification;
 use App\Services\Advertising\BoostSettingService;
 use App\Services\Advertising\ProductBoostProjection;
 use App\Services\Billing\ProductBoostPaymentService;
+use App\Services\Industry\AdCampaignInsightsService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Cache;
@@ -631,6 +632,30 @@ class ProductBoostController extends Controller
                 'campaign' => new AdCampaignResource($campaign->fresh()),
             ],
         ], 200);
+    }
+
+    /**
+     * How one boost has done: day by day, where it was shown, reach and cost, for its owner.
+     */
+    public function campaignInsights(Request $request, int|string $id, AdCampaignInsightsService $insights): JsonResponse
+    {
+        $campaign = AdCampaign::with(['boostPackage', 'boostable'])->find($id);
+        if (! $campaign) {
+            return response()->json(['success' => false, 'message' => 'Campaign not found.'], 404);
+        }
+
+        if (($authError = $this->authorizeCampaignAction($request->user(), $campaign)) instanceof JsonResponse) {
+            return $authError;
+        }
+
+        return response()->json([
+            'success' => true,
+            'message' => 'Campaign insights retrieved successfully.',
+            'data' => [
+                'campaign' => new AdCampaignResource($campaign),
+                ...$insights->for($campaign),
+            ],
+        ]);
     }
 
     /**

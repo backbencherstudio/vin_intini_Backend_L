@@ -331,3 +331,62 @@ test('product creator viewing product details does not increment views or clicks
         ->and($this->product->fresh()->views_count)->toBe(0)
         ->and($this->campaign->fresh()->total_clicks)->toBe(0);
 });
+
+test('the owner sees how one boost did day by day, where it was shown and what it cost', function (): void {
+    $this->campaign->update(['starts_at' => now()->subDays(2)->startOfDay()->addHour(), 'amount_paid' => 10.00]);
+    $guest = '203.0.113.9';
+
+    $impression = fn (array $extra) => AdImpression::create([
+        'ad_campaign_id' => $this->campaign->id,
+        'boostable_type' => IndustryProduct::class,
+        'boostable_id' => $this->product->id,
+        ...$extra,
+    ]);
+    $impression(['user_id' => $this->viewer->id, 'placement' => 'newsfeed', 'viewed_date' => today()->subDays(2), 'created_at' => now()->subDays(2)]);
+    $impression(['user_id' => $this->viewer->id, 'placement' => 'newsfeed', 'viewed_date' => today(), 'created_at' => now()]);
+    $impression(['user_id' => null, 'ip_address' => $guest, 'placement' => 'industry_product_feed', 'viewed_date' => today(), 'created_at' => now()]);
+    $impression(['user_id' => null, 'ip_address' => $guest, 'placement' => 'newsfeed', 'viewed_date' => today(), 'created_at' => now()]);
+    AdClick::create([
+        'ad_campaign_id' => $this->campaign->id,
+        'boostable_type' => IndustryProduct::class,
+        'boostable_id' => $this->product->id,
+        'user_id' => $this->viewer->id,
+        'placement' => 'newsfeed',
+        'created_at' => now(),
+    ]);
+
+    $response = $this->actingAs($this->user, 'api')
+        ->getJson("/api/industry/boost-campaigns/{$this->campaign->id}/insights");
+
+    $response->assertOk()
+        ->assertJsonPath('data.campaign.id', $this->campaign->id)
+        ->assertJsonPath('data.summary.impressions', 4)
+        ->assertJsonPath('data.summary.clicks', 1)
+        ->assertJsonPath('data.summary.reach', 2)
+        ->assertJsonPath('data.summary.ctr', 25)
+        ->assertJsonPath('data.summary.cost_per_click', 10)
+        ->assertJsonPath('data.summary.cost_per_thousand_impressions', 2500)
+        ->assertJsonPath('data.summary.best_day', today()->toDateString());
+
+    // Every day of the run so far, quiet days included, so the chart has no gaps.
+    expect($response->json('data.daily'))->toBe([
+        ['date' => today()->subDays(2)->toDateString(), 'impressions' => 1, 'clicks' => 0],
+        ['date' => today()->subDay()->toDateString(), 'impressions' => 0, 'clicks' => 0],
+        ['date' => today()->toDateString(), 'impressions' => 3, 'clicks' => 1],
+    ]);
+
+    expect($response->json('data.placements'))->toBe([
+        ['placement' => 'newsfeed', 'label' => 'Newsfeed', 'impressions' => 3, 'clicks' => 1, 'ctr' => 33.33, 'share' => 75],
+        ['placement' => 'industry_product_feed', 'label' => 'Product feed', 'impressions' => 1, 'clicks' => 0, 'ctr' => 0, 'share' => 25],
+    ]);
+});
+
+test('another company cannot see the insights of a boost', function (): void {
+    $this->actingAs($this->viewer, 'api')
+        ->getJson("/api/industry/boost-campaigns/{$this->campaign->id}/insights")
+        ->assertForbidden();
+
+    $this->actingAs($this->user, 'api')
+        ->getJson('/api/industry/boost-campaigns/999999/insights')
+        ->assertNotFound();
+});
