@@ -6,6 +6,7 @@ use App\Http\Controllers\Admin\IndustryApiController;
 use App\Http\Controllers\Admin\PagesController;
 use App\Http\Controllers\Api\AcademiaController;
 use App\Http\Controllers\Api\ContactUsController;
+use App\Http\Controllers\Api\JobApplicationResumeController;
 use App\Http\Controllers\Api\ProductBoostController;
 use App\Http\Controllers\Api\PublicPlanController;
 use App\Http\Controllers\Api\RevenueCatWebhookController;
@@ -17,6 +18,12 @@ Route::post('/contact-submit', [ContactUsController::class, 'store'])->middlewar
 Route::get('/pages/{slug}', [PagesController::class, 'getPageData']);
 Route::get('/partners', [IndustryApiController::class, 'getAllPartners']);
 Route::get('/public/plans', [PublicPlanController::class, 'index'])->middleware('throttle:60,1');
+
+// Applicants' CVs: opened through the short-lived signed link the application endpoints hand out.
+Route::get('/job-applications/{application}/resume', [JobApplicationResumeController::class, 'show'])
+    ->whereNumber('application')
+    ->middleware(['signed:relative', 'throttle:60,1'])
+    ->name('job-applications.resume');
 
 // Public Webhooks
 Route::post('/webhooks/stripe', [StripeWebhookController::class, 'handle']);

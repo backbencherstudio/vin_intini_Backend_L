@@ -3,6 +3,7 @@
 namespace App\Models;
 
 use App\Models\Concerns\GeneratesPrefixedPublicId;
+use App\Services\Job\ResumeStorage;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
@@ -69,8 +70,9 @@ class IndustryJobApplication extends Model
         return $this->belongsTo(User::class, 'applicant_id');
     }
 
+    /** A short-lived signed link: CVs are private files (see ResumeStorage). */
     public function getResumeUrlAttribute(): ?string
     {
-        return $this->resume_path ? asset('storage/'.ltrim($this->resume_path, '/')) : null;
+        return app(ResumeStorage::class)->temporaryUrl($this);
     }
 }

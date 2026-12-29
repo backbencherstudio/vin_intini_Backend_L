@@ -9,7 +9,6 @@ use App\Models\Conversation;
 use App\Models\Message;
 use App\Models\User;
 use App\Notifications\NewMessageNotification;
-use App\Services\Media\OptimizedImageUploadService;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
@@ -17,7 +16,7 @@ use Illuminate\Support\Facades\Storage;
 class MessageDeliveryService
 {
     public function __construct(
-        protected OptimizedImageUploadService $imageUploadService
+        protected MessageAttachmentService $attachments
     ) {}
 
     /**
@@ -36,7 +35,7 @@ class MessageDeliveryService
         $path = null;
         $storedMeta = null;
         if ($file instanceof UploadedFile) {
-            $storedMeta = $this->imageUploadService->storeWithMetadata($file, 'conversations/'.$conversation->id);
+            $storedMeta = $this->attachments->store($file, 'conversations/'.$conversation->id, $validated['type'] ?? null);
             $path = $storedMeta['path'];
         }
 
