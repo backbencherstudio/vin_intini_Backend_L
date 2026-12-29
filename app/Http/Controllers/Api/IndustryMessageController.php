@@ -14,7 +14,7 @@ use App\Models\IndustryMessage;
 use App\Models\IndustryMessageReaction;
 use App\Models\User;
 use App\Notifications\NewIndustryMessageNotification;
-use App\Services\Media\OptimizedImageUploadService;
+use App\Services\Messaging\MessageAttachmentService;
 use App\Services\Messaging\MessageSupportService;
 use Closure;
 use Illuminate\Database\UniqueConstraintViolationException;
@@ -199,7 +199,7 @@ class IndustryMessageController extends Controller
     /**
      * Send a new message in an industry conversation.
      */
-    public function store(Request $request, IndustryConversation $conversation, OptimizedImageUploadService $imageUploadService): JsonResponse
+    public function store(Request $request, IndustryConversation $conversation, MessageAttachmentService $attachments): JsonResponse
     {
         $currentUser = $request->user();
 
@@ -275,7 +275,7 @@ class IndustryMessageController extends Controller
 
         if ($request->hasFile('file')) {
             $file = $request->file('file');
-            $storedMeta = $imageUploadService->storeWithMetadata($file, 'industry-conversations/'.$conversation->id);
+            $storedMeta = $attachments->store($file, 'industry-conversations/'.$conversation->id, $validated['type']);
             $path = $storedMeta['path'];
             $data['file_path'] = $storedMeta['path'];
             $data['file_name'] = $storedMeta['name'];

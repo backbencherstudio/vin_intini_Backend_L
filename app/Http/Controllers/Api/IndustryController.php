@@ -34,7 +34,7 @@ class IndustryController extends Controller
      */
     private const POST_VISIBILITIES = ['public', 'followers', 'private'];
 
-    public function store(Request $request)
+    public function store(Request $request, OptimizedImageUploadService $imageUploadService)
     {
         $subscription = auth('api')->user()->activeSubscription();
 
@@ -86,19 +86,14 @@ class IndustryController extends Controller
             $validated['slug'] = $this->uniqueIndustrySlug($slug);
 
             if ($request->hasFile('logo')) {
-                $logoPath = $request->file('logo')->store(
-                    'industries/logos',
-                    'public'
-                );
+                // Scaled down and saved as WebP like every other uploaded image.
+                $logoPath = $imageUploadService->store($request->file('logo'), 'industries/logos');
 
                 $validated['logo'] = $logoPath;
             }
 
             if ($request->hasFile('cover_image')) {
-                $coverImagePath = $request->file('cover_image')->store(
-                    'industries/covers',
-                    'public'
-                );
+                $coverImagePath = $imageUploadService->store($request->file('cover_image'), 'industries/covers');
 
                 $validated['cover_image'] = $coverImagePath;
             }
@@ -278,7 +273,7 @@ class IndustryController extends Controller
         ], 200);
     }
 
-    public function update(Request $request)
+    public function update(Request $request, OptimizedImageUploadService $imageUploadService)
     {
         $subscription = auth('api')->user()->activeSubscription();
 
@@ -344,19 +339,13 @@ class IndustryController extends Controller
             }
 
             if ($request->hasFile('logo')) {
-                $newLogoPath = $request->file('logo')->store(
-                    'industries/logos',
-                    'public'
-                );
+                $newLogoPath = $imageUploadService->store($request->file('logo'), 'industries/logos');
 
                 $validated['logo'] = $newLogoPath;
             }
 
             if ($request->hasFile('cover_image')) {
-                $newCoverImagePath = $request->file('cover_image')->store(
-                    'industries/covers',
-                    'public'
-                );
+                $newCoverImagePath = $imageUploadService->store($request->file('cover_image'), 'industries/covers');
 
                 $validated['cover_image'] = $newCoverImagePath;
             }

@@ -3,6 +3,7 @@
 namespace Tests\Feature;
 
 use App\Enums\IndustryJobPostStatus;
+use App\Jobs\CleanupUserFiles;
 use App\Models\Education;
 use App\Models\Industry;
 use App\Models\IndustryJobApplication;
@@ -32,6 +33,7 @@ class IndustryJobApplyTest extends TestCase
     {
         parent::setUp();
         Storage::fake('public');
+        Storage::fake('local');
     }
 
     private function createPremiumApplicant(): User
@@ -385,5 +387,92 @@ class IndustryJobApplyTest extends TestCase
         $this->assertNotNull($app->application_id);
         $this->assertEquals(6, strlen($app->application_id));
         $this->assertStringStartsWith((string) $jobPost->id, $app->application_id);
+    }
+
+    public function test_a_cv_is_kept_private_and_opens_only_through_a_short_lived_signed_link(): void
+    {
+        Notification::fake();
+        $applicant = $this->createPremiumApplicant();
+        $jobPost = $this->createJobPost();
+
+        $this->actingAs($applicant, 'api')
+            ->postJson("/api/industry/job-post/{$jobPost->id}/apply", $this->applyPayload())
+            ->assertCreated();
+        $application = IndustryJobApplication::where('applicant_id', $applicant->id)->firstOrFail();
+
+        // Stored on the private disk, nothing on the public one.
+        Storage::disk('local')->assertExists($application->resume_path);
+        Storage::disk('public')->assertMissing($application->resume_path);
+        $this->assertStringStartsWith('resumes/industry_jobs/', $application->resume_path);
+
+        $owner = $jobPost->industry->creator;
+        $owner->assignRole(Role::firstOrCreate(['name' => 'user', 'guard_name' => 'api']));
+        UserProfile::create(['user_id' => $owner->id, 'country' => 'United States']);
+
+        $url = $this->actingAs($owner, 'api')
+            ->getJson("/api/industry/job-applications/{$application->id}")
+            ->assertOk()
+            ->json('data.resume_url');
+
+        $this->assertStringContainsString("/api/job-applications/{$application->id}/resume", $url);
+        $this->assertStringContainsString('signature=', $url);
+        $this->assertStringNotContainsString('/storage/', $url);
+
+        // The link opens the file without a login (a new browser tab has no token)...
+        $response = $this->get($url);
+        $response->assertOk();
+        $this->assertStringContainsString('private', (string) $response->headers->get('Cache-Control'));
+        $this->assertStringContainsString('CV - Industry Applicant.pdf', (string) $response->headers->get('Content-Disposition'));
+
+        // ...but not with a changed signature, without one, or once it has expired.
+        $this->get(preg_replace('/signature=[^&]+/', 'signature=forged', $url))->assertForbidden();
+        $this->get("/api/job-applications/{$application->id}/resume")->assertForbidden();
+        $this->travel(61)->minutes();
+        $this->get($url)->assertForbidden();
+    }
+
+    public function test_a_cv_uploaded_while_cvs_were_public_still_opens_and_the_command_moves_it_to_the_private_disk(): void
+    {
+        $applicant = $this->createPremiumApplicant();
+        $jobPost = $this->createJobPost();
+        Storage::disk('public')->put('resumes/industry_jobs/old-cv.pdf', 'old cv bytes');
+        $application = IndustryJobApplication::create([
+            'job_id' => $jobPost->id,
+            'applicant_id' => $applicant->id,
+            'full_name' => 'Old Applicant',
+            'email' => 'old@example.com',
+            'resume_path' => 'resumes/industry_jobs/old-cv.pdf',
+            'status' => 'pending',
+        ]);
+
+        $this->get($application->resume_url)->assertOk();
+
+        // A dry run changes nothing.
+        $this->artisan('resumes:make-private', ['--dry-run' => true])->assertSuccessful();
+        Storage::disk('public')->assertExists('resumes/industry_jobs/old-cv.pdf');
+        Storage::disk('local')->assertMissing('resumes/industry_jobs/old-cv.pdf');
+
+        $this->artisan('resumes:make-private')
+            ->expectsOutputToContain('1 moved, 0 already private, 0 failed')
+            ->assertSuccessful();
+        Storage::disk('public')->assertMissing('resumes/industry_jobs/old-cv.pdf');
+        $this->assertSame('old cv bytes', Storage::disk('local')->get('resumes/industry_jobs/old-cv.pdf'));
+
+        // Same path, so the database is untouched and the link still works.
+        $this->get($application->fresh()->resume_url)->assertOk();
+
+        // Running it again is harmless.
+        $this->artisan('resumes:make-private')->expectsOutputToContain('0 moved')->assertSuccessful();
+    }
+
+    public function test_deleting_a_members_files_also_removes_their_private_cv(): void
+    {
+        Storage::disk('local')->put('resumes/industry_jobs/gone.pdf', 'cv');
+        Storage::disk('public')->put('posts/photo.webp', 'img');
+
+        (new CleanupUserFiles(['resumes/industry_jobs/gone.pdf', 'posts/photo.webp']))->handle();
+
+        Storage::disk('local')->assertMissing('resumes/industry_jobs/gone.pdf');
+        Storage::disk('public')->assertMissing('posts/photo.webp');
     }
 }

@@ -3,12 +3,15 @@
 namespace Tests\Feature\Api;
 
 use App\Models\Education;
+use App\Models\Industry;
 use App\Models\Institution;
 use App\Models\Plan;
 use App\Models\Subscription;
 use App\Models\User;
 use App\Models\UserProfile;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Http\UploadedFile;
+use Illuminate\Support\Facades\Storage;
 use Spatie\Permission\Models\Role;
 use Spatie\Permission\PermissionRegistrar;
 use Tests\TestCase;
@@ -51,6 +54,41 @@ class IndustryCompanyProfileEnhancementsTest extends TestCase
         ])
             ->assertOk()
             ->assertJsonPath('data.industry', 'biotechnology');
+    }
+
+    public function test_company_logo_and_cover_are_scaled_down_and_saved_as_webp(): void
+    {
+        Storage::fake('public');
+        $owner = $this->makeCompletedCompanyOwner();
+
+        $this->actingAs($owner, 'api')->postJson('/api/industry/create', [
+            'name' => 'Webp Labs',
+            'industry' => 'biotechnology',
+            'authorization_confirmed' => true,
+            'logo' => UploadedFile::fake()->image('logo.png', 600, 600),
+            'cover_image' => UploadedFile::fake()->image('cover.jpg', 2400, 800),
+        ])->assertCreated();
+
+        $industry = Industry::where('created_by', $owner->id)->firstOrFail();
+        $logo = $industry->getRawOriginal('logo');
+        $cover = $industry->getRawOriginal('cover_image');
+
+        $this->assertStringStartsWith('industries/logos/', $logo);
+        $this->assertStringEndsWith('.webp', $logo);
+        $this->assertStringEndsWith('.webp', $cover);
+        Storage::disk('public')->assertExists([$logo, $cover]);
+        // Wider than 1920px is scaled down.
+        $this->assertSame(1920, getimagesize(Storage::disk('public')->path($cover))[0]);
+
+        // A new logo on update is optimized too, and the old file is removed.
+        $this->actingAs($owner, 'api')->postJson('/api/industry/update', [
+            'logo' => UploadedFile::fake()->image('new-logo.jpg', 300, 300),
+        ])->assertOk();
+
+        $newLogo = $industry->fresh()->getRawOriginal('logo');
+        $this->assertStringEndsWith('.webp', $newLogo);
+        Storage::disk('public')->assertExists($newLogo);
+        Storage::disk('public')->assertMissing($logo);
     }
 
     private function makeCompletedCompanyOwner(): User

@@ -10,10 +10,11 @@ use App\Models\User;
 use App\Notifications\JobApplicationReceivedNotification;
 use App\Notifications\JobApplicationStatusUpdatedNotification;
 use Illuminate\Http\UploadedFile;
-use Illuminate\Support\Facades\Storage;
 
 class JobApplicationService
 {
+    public function __construct(private readonly ResumeStorage $resumes) {}
+
     /**
      * Submit an application for an industry job post with safe file handling.
      *
@@ -23,7 +24,7 @@ class JobApplicationService
     {
         $resumePath = null;
         if ($resumeFile instanceof UploadedFile) {
-            $resumePath = $resumeFile->store('resumes/industry_jobs', 'public');
+            $resumePath = $this->resumes->store($resumeFile);
         }
 
         try {
@@ -93,9 +94,7 @@ class JobApplicationService
 
             return $application;
         } catch (\Throwable $e) {
-            if ($resumePath && Storage::disk('public')->exists($resumePath)) {
-                Storage::disk('public')->delete($resumePath);
-            }
+            $this->resumes->delete($resumePath);
 
             throw $e;
         }

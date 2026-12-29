@@ -201,7 +201,7 @@ class AccountPurgeService
             ...DB::table('post_media')->whereIn('post_id', $postIds)->pluck('file_path')->all(),
             ...DB::table('comments')->where('user_id', $user->id)->whereNotNull('image')->pluck('image')->all(),
             ...DB::table('replies')->where('user_id', $user->id)->whereNotNull('image')->pluck('image')->all(),
-            // Resumes are public files; their application rows are deleted below.
+            // CVs (private disk; CleanupUserFiles removes them there too); their application rows are deleted below.
             ...DB::table('industry_job_applications')->where('applicant_id', $user->id)->whereNotNull('resume_path')->pluck('resume_path')->all(),
         ], fn ($path): bool => is_string($path) && $path !== '' && ! Str::startsWith($path, ['http://', 'https://'])));
     }

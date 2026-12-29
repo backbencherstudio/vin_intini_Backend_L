@@ -1,0 +1,34 @@
+<?php
+
+declare(strict_types=1);
+
+namespace App\Http\Controllers\Api;
+
+use App\Http\Controllers\Controller;
+use App\Models\IndustryJobApplication;
+use App\Services\Job\ResumeStorage;
+use Illuminate\Support\Facades\Storage;
+use Symfony\Component\HttpFoundation\StreamedResponse;
+
+class JobApplicationResumeController extends Controller
+{
+    /**
+     * Opens an applicant's CV. The route only accepts a valid, unexpired signature, which the
+     * application endpoints hand out to the people allowed to see the application.
+     */
+    public function show(IndustryJobApplication $application, ResumeStorage $resumes): StreamedResponse
+    {
+        $disk = $resumes->diskFor($application->resume_path);
+        abort_if($disk === null, 404);
+
+        return Storage::disk($disk)->response(
+            (string) $application->resume_path,
+            $resumes->downloadName($application),
+            [
+                'Cache-Control' => 'private, no-store',
+                'X-Robots-Tag' => 'noindex, nofollow',
+                'X-Content-Type-Options' => 'nosniff',
+            ],
+        );
+    }
+}
