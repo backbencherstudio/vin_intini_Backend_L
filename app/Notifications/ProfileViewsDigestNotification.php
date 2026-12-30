@@ -10,7 +10,7 @@ use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Notifications\Notification;
 
 /**
- * Weekly "Your profile was viewed by N people in the past week", like LinkedIn's digest.
+ * Weekly "Your profile was viewed by N people last week" (Monday to Sunday), like LinkedIn's digest.
  */
 class ProfileViewsDigestNotification extends Notification implements ShouldQueue
 {
@@ -34,13 +34,13 @@ class ProfileViewsDigestNotification extends Notification implements ShouldQueue
 
     protected function pushTitle(): string
     {
-        return 'Your profile views this week';
+        return 'Your profile views last week';
     }
 
     protected function pushBody(): string
     {
         $people = $this->viewerCount === 1 ? '1 person' : "{$this->viewerCount} people";
 
-        return "Your profile was viewed by {$people} in the past week.";
+        return "Your profile was viewed by {$people} last week.";
     }
 }

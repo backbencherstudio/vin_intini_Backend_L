@@ -10,6 +10,7 @@ use App\Models\User;
 use App\Models\UserBlock;
 use App\Models\UserProfileView;
 use App\Notifications\ProfileViewedNotification;
+use Carbon\CarbonInterface;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
@@ -119,16 +120,40 @@ class ProfileViews
     }
 
     /**
-     * Viewers per week across the 90-day period, oldest week first, for the chart on the
-     * viewers page. The last week ends today; every week is present, empty ones as 0.
+     * How many different people viewed the member's profile in the Monday–Sunday week that
+     * starts on $weekStart (UTC dates). The weekly digest reports this number, so it always
+     * equals one bar of the chart below.
+     */
+    public function viewerCountForWeek(User $member, CarbonInterface $weekStart): int
+    {
+        $start = $weekStart->copy()->startOfDay();
+
+        return (int) $this->visits($member, (int) $start->diffInDays(now(), true) + 1)
+            ->whereBetween('viewed_on', [$start->toDateString(), $start->copy()->addDays(6)->toDateString()])
+            ->distinct()
+            ->count('viewer_id');
+    }
+
+    /**
+     * Monday of the current week (UTC), where the chart's last bar and a new digest week begin.
+     */
+    public function currentWeekStart(): CarbonInterface
+    {
+        return today()->startOfWeek(CarbonInterface::MONDAY);
+    }
+
+    /**
+     * Viewers per Monday–Sunday week, oldest first, for the chart on the viewers page.
+     * The last bar is the current week (it ends next Sunday); the one before it is the week
+     * the latest Monday digest reported. Every week is present, empty ones as 0.
      *
      * @return list<array{week_start: string, week_end: string, viewers: int}>
      */
     public function weeklyViewers(User $member): array
     {
-        $start = today()->subDays(self::TREND_WEEKS * 7 - 1);
+        $start = $this->currentWeekStart()->subWeeks(self::TREND_WEEKS - 1);
 
-        $counts = $this->visits($member, self::TREND_WEEKS * 7)
+        $counts = $this->visits($member, (int) $start->diffInDays(now(), true) + 1)
             ->where('viewed_on', '>=', $start->toDateString())
             ->selectRaw('FLOOR(DATEDIFF(viewed_on, ?) / 7) as week_index, COUNT(DISTINCT viewer_id) as viewers', [$start->toDateString()])
             ->groupBy('week_index')
