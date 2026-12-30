@@ -372,19 +372,34 @@ class ProfileViewersTest extends TestCase
         Notification::assertSentToTimes($this->owner, ProfileViewedNotification::class, 3);
     }
 
-    public function test_the_weekly_digest_counts_last_weeks_viewers_once_per_week(): void
+    public function test_the_weekly_digest_reports_last_monday_to_sunday_once_per_week(): void
     {
         Notification::fake();
-        $this->visit($this->person());
-        $this->visit($this->person());
+        [$alice, $bob, $carol, $dave] = [$this->person(), $this->person(), $this->person(), $this->person()];
         $quiet = $this->person();
 
+        $this->travelTo('2026-12-20 23:30:00'); // Sunday of the week before: not reported
+        $this->visit($dave);
+        $this->travelTo('2026-12-21 00:10:00'); // Monday: first day of the reported week
+        $this->visit($alice);
+        $this->travelTo('2026-12-27 23:50:00'); // Sunday: last day of it
+        $this->visit($alice);
+        $this->visit($bob);
+        $this->travelTo('2026-12-28 08:00:00'); // Monday morning: already the new week
+        $this->visit($carol);
+
+        $this->travelTo('2026-12-28 14:00:00'); // when the schedule runs (Monday 9:00 New York)
         $this->artisan('profile-views:send-weekly-digest')->assertSuccessful();
         $this->artisan('profile-views:send-weekly-digest')->assertSuccessful();
 
         Notification::assertSentToTimes($this->owner, ProfileViewsDigestNotification::class, 1);
         Notification::assertSentTo($this->owner, ProfileViewsDigestNotification::class, fn (ProfileViewsDigestNotification $notification): bool => $notification->viewerCount === 2);
         Notification::assertNotSentTo($quiet, ProfileViewsDigestNotification::class);
+
+        // The digest's number is the chart's bar for that week.
+        $weeks = $this->viewers()->json('data.weekly_viewers');
+        $this->assertSame(['2026-12-21', '2026-12-27', 2], array_values($weeks[11]));
+        $this->assertSame(['2026-12-28', '2027-01-03', 1], array_values($weeks[12]));
     }
 
     public function test_every_member_gets_weekly_viewer_counts_for_the_chart(): void
@@ -393,25 +408,28 @@ class ProfileViewersTest extends TestCase
         $bob = $this->person();
         $carol = $this->person();
 
-        $this->travel(-20)->days();
+        $this->travelTo('2026-12-10 12:00:00'); // Thursday, week of Dec 7
         $this->visit($alice);
-        $this->travelBack();
-        $this->travel(-1)->days();
-        $this->visit($alice);
+        $this->travelTo('2026-12-27 12:00:00'); // Sunday, week of Dec 21
         $this->visit($bob);
-        $this->travelBack();
+        $this->travelTo('2026-12-28 12:00:00'); // Monday, this week
+        $this->visit($alice);
+        $this->travelTo('2026-12-30 12:00:00'); // Wednesday, this week (today)
         $this->visit($alice);
         $this->visit($carol);
 
         // A member without the plan still gets the chart: it holds counts, never who.
         $weeks = $this->viewers()->json('data.weekly_viewers');
 
+        // 13 Monday–Sunday weeks; the last one is the current week, still running.
         $this->assertCount(13, $weeks);
-        $this->assertSame(today()->toDateString(), $weeks[12]['week_end']);
-        $this->assertSame(today()->subDays(90)->toDateString(), $weeks[0]['week_start']);
-        $this->assertSame(3, $weeks[12]['viewers']);
-        $this->assertSame(1, $weeks[10]['viewers']); // 20 days ago: day 70 of the period, week 10
-        $this->assertSame(1, array_sum(array_column($weeks, 'viewers')) - 3);
+        $this->assertSame('2026-10-05', $weeks[0]['week_start']);
+        $this->assertSame('2026-12-28', $weeks[12]['week_start']);
+        $this->assertSame('2027-01-03', $weeks[12]['week_end']);
+        $this->assertSame(2, $weeks[12]['viewers']); // alice twice counts once, carol
+        $this->assertSame(1, $weeks[11]['viewers']); // bob on the Sunday
+        $this->assertSame(1, $weeks[9]['viewers']); // alice on Dec 10
+        $this->assertSame(4, array_sum(array_column($weeks, 'viewers')));
         $this->assertNull($this->viewers(null, '?page=2')->json('data.weekly_viewers'));
     }
 
