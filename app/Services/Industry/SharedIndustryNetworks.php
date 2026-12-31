@@ -56,6 +56,16 @@ final class SharedIndustryNetworks
         });
     }
 
+    /** The network name to show for a product: both names for a shared industry. */
+    public static function networkLabel(?string $networkType, ?string $industryType): ?string
+    {
+        if (self::isShared($industryType)) {
+            return 'Psychology & Neuroscience';
+        }
+
+        return $networkType === null || $networkType === '' ? null : ucfirst($networkType);
+    }
+
     /** Network for a boost campaign: shared products show in both networks. */
     public static function campaignNetwork(IndustryProduct $product): ?string
     {

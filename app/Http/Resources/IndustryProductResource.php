@@ -3,6 +3,7 @@
 namespace App\Http\Resources;
 
 use App\Models\IndustryProduct;
+use App\Services\Industry\SharedIndustryNetworks;
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\JsonResource;
 use Illuminate\Support\Str;
@@ -91,6 +92,9 @@ class IndustryProductResource extends JsonResource
             'product_name' => $this->product_name,
             'slug' => $this->slug,
             'network_type' => $this->network_type,
+            // Shared industries (config/industry.php) show on both networks: display this, not network_type.
+            'network_label' => SharedIndustryNetworks::networkLabel($this->network_type, $this->industry_type),
+            'shared_across_networks' => SharedIndustryNetworks::isShared($this->industry_type),
             'industry_type' => $this->industry_type,
             'section_id' => $this->section_id,
             'section_name' => $this->section?->name,

@@ -5,6 +5,8 @@ namespace App\Http\Resources;
 use App\Enums\AdCampaignStatus;
 use App\Models\AdCampaign;
 use App\Models\IndustryProduct;
+use App\Models\Publication;
+use App\Services\Industry\SharedIndustryNetworks;
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\JsonResource;
 
@@ -127,6 +129,7 @@ class AdCampaignResource extends JsonResource
                         'slug' => $this->boostable->slug,
                         'image_url' => $this->boostable->image_url,
                         'network_type' => $this->boostable->network_type,
+                        'network_label' => SharedIndustryNetworks::networkLabel($this->boostable->network_type, $this->boostable->industry_type),
                         'industry_type' => $this->boostable->industry_type,
                         'status' => $this->boostable->status,
                         'is_boosted' => $this->boostable->isBoosted(),
@@ -137,7 +140,7 @@ class AdCampaignResource extends JsonResource
                     ];
                 }
 
-                if ($this->boostable instanceof \App\Models\Publication) {
+                if ($this->boostable instanceof Publication) {
                     return [
                         'id' => $this->boostable->id,
                         'publication_id' => $this->boostable->publication_id,

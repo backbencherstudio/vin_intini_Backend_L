@@ -179,7 +179,9 @@ class SharedPsychotropicsNetworkTest extends TestCase
                 ->assertJsonCount(1, 'data')
                 ->assertJsonPath('data.0.section_id', $this->psychSection->id)
                 ->assertJsonPath('data.0.network_type', $network)
-                ->assertJsonPath('data.0.products.0.id', $product->id);
+                ->assertJsonPath('data.0.products.0.id', $product->id)
+                ->assertJsonPath('data.0.products.0.network_label', 'Psychology & Neuroscience')
+                ->assertJsonPath('data.0.products.0.shared_across_networks', true);
 
             $section = $this->actingAs($this->creator, 'api')
                 ->getJson("/api/industry/product-feed?network_type={$network}&industry_type=psychotropics&section_id={$this->psychSection->id}");
