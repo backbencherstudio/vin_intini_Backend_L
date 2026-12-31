@@ -349,4 +349,53 @@ class SharedPsychotropicsNetworkTest extends TestCase
         $this->assertSame(2, $campaign->fresh()->total_impressions);
         $this->assertSame(2, (int) $product->fresh()->impressions_count);
     }
+
+    public function test_admin_creates_psychotropics_from_the_neuroscience_page_and_it_is_shared(): void
+    {
+        Role::firstOrCreate(['name' => 'admin', 'guard_name' => 'api']);
+        $admin = User::factory()->create(['is_verified' => true]);
+        $admin->assignRole('admin');
+
+        $owner = User::factory()->create(['is_verified' => true, 'is_suspended' => false]);
+        $company = Industry::create([
+            'name' => 'Verified Pharma',
+            'slug' => 'verified-pharma',
+            'industry' => 'psychotropics',
+            'status' => 'active',
+            'authorization_confirmed' => true,
+            'authorization_confirmed_at' => now(),
+            'created_by' => $owner->id,
+        ]);
+
+        // The admin Neuroscience → Psychotropics page lists the shared (psychology) sections.
+        $sectionIds = collect($this->actingAs($admin, 'api')
+            ->getJson('/api/admin/products?network_type=neuroscience&industry_type=psychotropics')
+            ->assertOk()
+            ->json('data.sections'))->pluck('id')->all();
+        $this->assertSame([$this->psychSection->id], $sectionIds);
+
+        $this->actingAs($admin, 'api')
+            ->post('/api/admin/products/create', [
+                'industry_id' => $company->id,
+                'product_name' => 'Admin Calmex',
+                'network_type' => 'neuroscience',
+                'industry_type' => 'psychotropics',
+                'section_id' => $this->psychSection->id,
+                'category_id' => $this->psychCategory->id,
+                'description' => 'Added by an admin.',
+                'image' => UploadedFile::fake()->image('admin.jpg'),
+            ], ['Accept' => 'application/json'])
+            ->assertCreated();
+
+        $product = IndustryProduct::where('product_name', 'Admin Calmex')->firstOrFail();
+        $this->assertSame('psychology', $product->network_type);
+
+        foreach (['psychology', 'neuroscience'] as $network) {
+            $ids = collect($this->actingAs($this->creator, 'api')
+                ->getJson("/api/industry/product-feed?network_type={$network}&industry_type=psychotropics&section_id={$this->psychSection->id}")
+                ->assertOk()
+                ->json('data'))->pluck('id')->all();
+            $this->assertContains($product->id, $ids, "missing on {$network}");
+        }
+    }
 }
