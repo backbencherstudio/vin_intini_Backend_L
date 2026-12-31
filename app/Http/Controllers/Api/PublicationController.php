@@ -55,6 +55,7 @@ class PublicationController extends Controller
             'publication_focus' => ['nullable', 'string', 'max:2000'],
             'per_page' => ['nullable', 'integer', 'min:1', 'max:100'],
             'cursor' => ['nullable', 'string'],
+            'page' => ['nullable', 'integer', 'min:1'],
         ]);
 
         // Auto-expire publications whose boost or new release expired
@@ -89,7 +90,12 @@ class PublicationController extends Controller
         }
 
         $perPage = min(max($request->integer('per_page', 12), 1), 100);
-        $paginated = $query->cursorPaginate(perPage: $perPage, cursor: $request->input('cursor'));
+        // Numbered pages (web Publications page) when `page` is sent;
+        // otherwise the cursor "load more" list as before (mobile app).
+        $numbered = $request->filled('page') && ! $request->filled('cursor');
+        $paginated = $numbered
+            ? $query->paginate(perPage: $perPage, page: $request->integer('page'))
+            : $query->cursorPaginate(perPage: $perPage, cursor: $request->input('cursor'));
 
         // Batch load likes for authenticated user to prevent N+1
         $likedIds = [];
@@ -105,12 +111,22 @@ class PublicationController extends Controller
             'success' => true,
             'message' => 'Publications retrieved successfully.',
             'data' => PublicationResource::collection($paginated->items())->map(fn ($res) => (new PublicationResource($res->resource, $likedIds))->resolve()),
-            'pagination' => [
-                'per_page' => $paginated->perPage(),
-                'next_cursor' => $paginated->nextCursor()?->encode(),
-                'prev_cursor' => $paginated->previousCursor()?->encode(),
-                'has_more_pages' => $paginated->hasMorePages(),
-            ],
+            'pagination' => $numbered
+                ? [
+                    'per_page' => $paginated->perPage(),
+                    'current_page' => $paginated->currentPage(),
+                    'last_page' => $paginated->lastPage(),
+                    'from' => $paginated->firstItem(),
+                    'to' => $paginated->lastItem(),
+                    'has_more_pages' => $paginated->hasMorePages(),
+                    'total' => $paginated->total(),
+                ]
+                : [
+                    'per_page' => $paginated->perPage(),
+                    'next_cursor' => $paginated->nextCursor()?->encode(),
+                    'prev_cursor' => $paginated->previousCursor()?->encode(),
+                    'has_more_pages' => $paginated->hasMorePages(),
+                ],
         ]);
     }
 
