@@ -154,6 +154,7 @@ class IndustryProductController extends Controller
             'category_id' => ['nullable', 'integer', 'exists:industry_categories,id'],
             'search' => ['nullable', 'string', 'max:100'],
             'cursor' => ['nullable', 'string'],
+            'page' => ['nullable', 'integer', 'min:1'],
             'per_page' => ['nullable', 'integer', 'min:1', 'max:100'],
             'flat' => ['nullable', 'boolean'],
             'view' => ['nullable', 'string', 'in:all,section,overview'],
@@ -265,7 +266,12 @@ class IndustryProductController extends Controller
                 $perPage = 12;
             }
 
-            $paginated = $query->cursorPaginate(perPage: $perPage, cursor: $request->input('cursor'));
+            // Numbered pages (All Products / View All with page numbers) when
+            // `page` is sent; otherwise the cursor "load more" list as before.
+            $numbered = $request->filled('page') && ! $request->filled('cursor');
+            $paginated = $numbered
+                ? $query->paginate(perPage: $perPage, page: $request->integer('page'), total: $totalCount)
+                : $query->cursorPaginate(perPage: $perPage, cursor: $request->input('cursor'));
 
             // Fetch liked ids in a single fast query to avoid N+1
             $likedProductIds = [];
@@ -297,14 +303,25 @@ class IndustryProductController extends Controller
 
             $responseData['total_products'] = $totalCount;
             $responseData['data'] = $data;
-            $responseData['pagination'] = [
-                'limit' => $paginated->perPage(),
-                'per_page' => $paginated->perPage(),
-                'next_cursor' => $paginated->nextCursor()?->encode(),
-                'prev_cursor' => $paginated->previousCursor()?->encode(),
-                'has_more_pages' => $paginated->hasMorePages(),
-                'total' => $totalCount,
-            ];
+            $responseData['pagination'] = $numbered
+                ? [
+                    'limit' => $paginated->perPage(),
+                    'per_page' => $paginated->perPage(),
+                    'current_page' => $paginated->currentPage(),
+                    'last_page' => $paginated->lastPage(),
+                    'from' => $paginated->firstItem(),
+                    'to' => $paginated->lastItem(),
+                    'has_more_pages' => $paginated->hasMorePages(),
+                    'total' => $totalCount,
+                ]
+                : [
+                    'limit' => $paginated->perPage(),
+                    'per_page' => $paginated->perPage(),
+                    'next_cursor' => $paginated->nextCursor()?->encode(),
+                    'prev_cursor' => $paginated->previousCursor()?->encode(),
+                    'has_more_pages' => $paginated->hasMorePages(),
+                    'total' => $totalCount,
+                ];
 
             return response()->json($responseData);
         }

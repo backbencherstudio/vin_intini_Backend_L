@@ -295,3 +295,48 @@ test('expired boost automatically drops down ranking', function (): void {
         ->and($items[1]['badge'])->toBeNull()
         ->and($items[1]['is_boosted'])->toBeFalse();
 });
+
+test('product feed returns numbered pages when a page is asked for', function (): void {
+    foreach (range(1, 25) as $i) {
+        IndustryProduct::create([
+            'creator_id' => $this->creator->id,
+            'industry_id' => $this->industry->id,
+            'section_id' => $this->section->id,
+            'category_id' => $this->category->id,
+            'network_type' => 'psychology',
+            'industry_type' => 'biotechnology',
+            'product_name' => "Paged Product {$i}",
+            'slug' => "paged-product-{$i}",
+            'description' => 'A paged test product.',
+            'status' => 'active',
+        ]);
+    }
+
+    $first = $this->actingAs($this->creator, 'api')
+        ->getJson('/api/industry/product-feed?network_type=psychology&industry_type=biotechnology&view=all&per_page=10&page=1')
+        ->assertOk()
+        ->assertJsonCount(10, 'data')
+        ->assertJsonPath('pagination.current_page', 1)
+        ->assertJsonPath('pagination.last_page', 3)
+        ->assertJsonPath('pagination.total', 25)
+        ->assertJsonPath('pagination.from', 1)
+        ->assertJsonPath('pagination.to', 10);
+
+    $last = $this->actingAs($this->creator, 'api')
+        ->getJson('/api/industry/product-feed?network_type=psychology&industry_type=biotechnology&view=all&per_page=10&page=3')
+        ->assertOk()
+        ->assertJsonCount(5, 'data')
+        ->assertJsonPath('pagination.from', 21)
+        ->assertJsonPath('pagination.to', 25)
+        ->assertJsonPath('pagination.has_more_pages', false);
+
+    $ids = collect($first->json('data'))->pluck('id')->merge(collect($last->json('data'))->pluck('id'));
+    expect($ids->unique())->toHaveCount(15);
+
+    // Without a page the list stays cursor based.
+    $this->actingAs($this->creator, 'api')
+        ->getJson('/api/industry/product-feed?network_type=psychology&industry_type=biotechnology&view=all&per_page=10')
+        ->assertOk()
+        ->assertJsonMissingPath('pagination.current_page')
+        ->assertJsonPath('pagination.has_more_pages', true);
+});
