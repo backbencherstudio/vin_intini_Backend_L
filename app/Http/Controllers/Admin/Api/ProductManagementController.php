@@ -13,6 +13,7 @@ use App\Models\IndustryProduct;
 use App\Models\IndustrySections;
 use App\Models\User;
 use App\Services\Industry\IndustryProductService;
+use App\Services\Industry\SharedIndustryNetworks;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -444,6 +445,11 @@ class ProductManagementController extends Controller
                 $request->merge(['industry_type' => 'biotechnology']);
             }
         }
+
+        // A shared industry's sections and products live under one network.
+        if ($request->filled('network_type') && SharedIndustryNetworks::isShared($request->input('industry_type'))) {
+            $request->merge(['network_type' => SharedIndustryNetworks::canonicalNetwork()]);
+        }
     }
 
     protected function expireProductFlags(): void
@@ -545,4 +551,3 @@ class ProductManagementController extends Controller
         return $query->firstOrFail();
     }
 }
-

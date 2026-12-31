@@ -14,6 +14,7 @@ use App\Models\IndustryProduct;
 use App\Models\IndustryProductLike;
 use App\Models\Publication;
 use App\Models\PublicationLike;
+use App\Services\Industry\SharedIndustryNetworks;
 use Carbon\Carbon;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -224,7 +225,7 @@ class IndustryProfileController extends Controller
         }
 
         if ($request->filled('network_type')) {
-            $query->where('network_type', $request->input('network_type'));
+            SharedIndustryNetworks::whereProductInNetwork($query, (string) $request->input('network_type'));
         }
 
         if ($request->filled('industry_type')) {

@@ -23,6 +23,7 @@ use App\Services\Advertising\BoostSettingService;
 use App\Services\Advertising\ProductBoostProjection;
 use App\Services\Billing\ProductBoostPaymentService;
 use App\Services\Industry\AdCampaignInsightsService;
+use App\Services\Industry\SharedIndustryNetworks;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Cache;
@@ -470,7 +471,10 @@ class ProductBoostController extends Controller
                             })->whereHasMorph(
                                 'boostable',
                                 [IndustryProduct::class, Publication::class],
-                                fn ($sq) => $sq->where('network_type', $network)
+                                // Shared-industry products (config/industry.php) belong to both networks.
+                                fn ($sq, string $type) => $type === IndustryProduct::class
+                                    ? SharedIndustryNetworks::whereProductInNetwork($sq, $network)
+                                    : $sq->where('network_type', $network)
                             );
                         });
                 });

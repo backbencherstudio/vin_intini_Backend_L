@@ -13,6 +13,7 @@ use App\Models\User;
 use App\Notifications\CampaignActivatedNotification;
 use App\Services\Advertising\BoostSettingService;
 use App\Services\Advertising\ProductBoostProjection;
+use App\Services\Industry\SharedIndustryNetworks;
 use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Cache;
@@ -53,7 +54,10 @@ class ProductBoostPaymentService
     {
         [$package, $durationDays, $amount, $priorityWeight] = $this->resolvePricingAndDuration($params);
 
-        $networkType = $product->network_type;
+        // A shared-industry product (config/industry.php) is boosted on both networks.
+        $networkType = $product instanceof IndustryProduct
+            ? SharedIndustryNetworks::campaignNetwork($product)
+            : $product->network_type;
         // Where the boost shows is part of what the package is priced on: never taken from the request.
         $placements = $package ? $package->resolvedPlacements() : ($product instanceof Publication ? ['publication_feed', 'newsfeed'] : BoostPackage::DEFAULT_PLACEMENTS);
         $paymentMethodId = $params['payment_method'];
@@ -441,7 +445,10 @@ class ProductBoostPaymentService
             return $this->alreadyActivatedBoost($existing, $user, $product);
         }
 
-        $networkType = $product->network_type;
+        // A shared-industry product (config/industry.php) is boosted on both networks.
+        $networkType = $product instanceof IndustryProduct
+            ? SharedIndustryNetworks::campaignNetwork($product)
+            : $product->network_type;
         $placements = $package->resolvedPlacements();
         $durationDays = $package->duration_days;
         $amount = (float) $package->price;

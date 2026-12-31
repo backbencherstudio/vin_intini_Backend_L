@@ -5,6 +5,7 @@ namespace App\Http\Requests;
 use App\Models\IndustryCategory;
 use App\Models\IndustryProduct;
 use App\Models\IndustrySections;
+use App\Services\Industry\SharedIndustryNetworks;
 use Illuminate\Foundation\Http\FormRequest;
 use Illuminate\Validation\Validator;
 
@@ -31,6 +32,18 @@ class UpdateIndustryProductRequest extends FormRequest
             if ($rawInd === 'biotech') {
                 $this->merge(['industry_type' => 'biotechnology']);
             }
+        }
+
+        // A shared industry is listed on both networks and stored under one.
+        $industryType = $this->input('industry_type');
+        if ($industryType === null) {
+            $productId = $this->route('id');
+            $industryType = $productId
+                ? IndustryProduct::where('id', $productId)->orWhere('product_id', $productId)->value('industry_type')
+                : null;
+        }
+        if (SharedIndustryNetworks::isShared($industryType)) {
+            $this->merge(['network_type' => SharedIndustryNetworks::canonicalNetwork()]);
         }
     }
 
