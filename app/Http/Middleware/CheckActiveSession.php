@@ -65,14 +65,16 @@ class CheckActiveSession
                     // Fail closed: if a valid JWT lacks a LoginActivity row (e.g. deleted or missed),
                     // register it as untrusted & unresolved until verified rather than auto-trusting.
                     $deviceHash = app(\App\Services\Auth\DeviceTrustService::class)->extractDeviceHash($request);
+                    $describer = app(\App\Services\Auth\LoginDeviceDescriber::class);
+                    $seen = $describer->describe($request->userAgent());
                     LoginActivity::create([
                         'user_id' => $user->id,
                         'token_id' => $tokenId,
                         'device_token_hash' => $deviceHash,
-                        'device' => 'Web Browser',
-                        'browser' => 'Web',
+                        'device' => $seen['device'],
+                        'browser' => $seen['browser'],
                         'ip_address' => $request->ip(),
-                        'location' => 'Unknown',
+                        'location' => $describer->locate($request->ip()),
                         'login_at' => now(),
                         'status' => 'Successful',
                         'is_active' => true,

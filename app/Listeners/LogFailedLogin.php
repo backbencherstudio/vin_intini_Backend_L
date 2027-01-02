@@ -26,7 +26,7 @@ class LogFailedLogin
                 null,
                 'Failed',
                 request('device_name'),
-                request('platform')
+                request('platform') ?: request('device_platform')
             );
         }
     }

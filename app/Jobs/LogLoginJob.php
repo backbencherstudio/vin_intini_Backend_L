@@ -4,13 +4,12 @@ namespace App\Jobs;
 
 use App\Models\LoginActivity;
 use App\Models\User;
+use App\Services\Auth\LoginDeviceDescriber;
 use App\Services\Security\SecurityAuditService;
 use Illuminate\Bus\Queueable;
 use Illuminate\Foundation\Bus\Dispatchable;
 use Illuminate\Queue\InteractsWithQueue;
 use Illuminate\Queue\SerializesModels;
-use Jenssegers\Agent\Agent;
-use Stevebauman\Location\Facades\Location;
 
 class LogLoginJob
 {
@@ -29,26 +28,9 @@ class LogLoginJob
 
     public function handle(): void
     {
-        $agent = new Agent;
-        $agent->setUserAgent($this->userAgent);
-
-        $platform = $agent->platform();
-
-        if ($this->customDevice) {
-            $device = $this->customDevice.($this->customPlatform ? ' ('.$this->customPlatform.')' : '');
-            $browser = 'Native Mobile App';
-        } else {
-            if ($agent->isPhone() || $agent->isTablet()) {
-                $brand = $agent->device();
-                $device = ($brand && $brand != 'WebKit') ? $brand.' ('.$platform.')' : $platform;
-            } else {
-                $device = $platform ?: 'Unknown Device';
-            }
-            $browser = $agent->browser() ?: 'Unknown Browser';
-        }
-
-        $loc = Location::get($this->ip);
-        $locationName = $loc ? $loc->cityName.', '.$loc->countryName : 'Unknown';
+        $describer = app(LoginDeviceDescriber::class);
+        ['device' => $device, 'browser' => $browser] = $describer->describe($this->userAgent, $this->customDevice, $this->customPlatform);
+        $locationName = $describer->locate($this->ip);
 
         $user = User::find($this->userId);
         if (! $user) {

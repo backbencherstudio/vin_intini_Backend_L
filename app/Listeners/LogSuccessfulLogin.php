@@ -26,7 +26,7 @@ class LogSuccessfulLogin
             $tokenId,
             'Successful',
             request('device_name'),
-            request('platform'),
+            request('platform') ?: request('device_platform'),
             $deviceHash,
         );
     }
