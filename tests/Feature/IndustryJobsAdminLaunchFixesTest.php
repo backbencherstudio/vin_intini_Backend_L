@@ -131,7 +131,7 @@ test('new applications notify the company owner instead of the admin who posted 
         'application_type' => 'custom',
         'full_name' => 'Applicant Name',
         'email' => 'applicant@example.com',
-    ], UploadedFile::fake()->create('cv.pdf', 20, 'application/pdf'));
+    ], [UploadedFile::fake()->create('cv.pdf', 20, 'application/pdf')]);
 
     Notification::assertSentTo($this->owner, JobApplicationReceivedNotification::class);
     Notification::assertNotSentTo($this->admin, JobApplicationReceivedNotification::class);

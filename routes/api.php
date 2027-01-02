@@ -24,6 +24,10 @@ Route::get('/job-applications/{application}/resume', [JobApplicationResumeContro
     ->whereNumber('application')
     ->middleware(['signed:relative', 'throttle:60,1'])
     ->name('job-applications.resume');
+Route::get('/job-applications/{application}/attachments/{attachment}', [JobApplicationResumeController::class, 'attachment'])
+    ->whereNumber(['application', 'attachment'])
+    ->middleware(['signed:relative', 'throttle:60,1'])
+    ->name('job-applications.attachment');
 
 // Public Webhooks
 Route::post('/webhooks/stripe', [StripeWebhookController::class, 'handle']);

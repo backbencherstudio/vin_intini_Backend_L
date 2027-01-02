@@ -7,6 +7,7 @@ use App\Services\Job\ResumeStorage;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
+use Illuminate\Database\Eloquent\Relations\HasMany;
 
 class IndustryJobApplication extends Model
 {
@@ -68,6 +69,43 @@ class IndustryJobApplication extends Model
     public function applicant(): BelongsTo
     {
         return $this->belongsTo(User::class, 'applicant_id');
+    }
+
+    public function attachments(): HasMany
+    {
+        return $this->hasMany(IndustryJobApplicationAttachment::class, 'application_id')
+            ->orderBy('position')
+            ->orderBy('id');
+    }
+
+    /**
+     * Every file sent with the application, each with a short-lived signed link. An application
+     * from before multiple files has only its CV, listed as the one file.
+     *
+     * @return list<array{id: int|null, name: string, size: int|null, url: string|null}>
+     */
+    public function attachmentList(): array
+    {
+        $resumes = app(ResumeStorage::class);
+        $files = $this->relationLoaded('attachments') ? $this->attachments : $this->attachments()->get();
+
+        if ($files->isEmpty()) {
+            $url = $this->resume_url;
+
+            return $url === null ? [] : [[
+                'id' => null,
+                'name' => $resumes->downloadName($this),
+                'size' => null,
+                'url' => $url,
+            ]];
+        }
+
+        return $files->map(fn (IndustryJobApplicationAttachment $file): array => [
+            'id' => $file->id,
+            'name' => $file->original_name,
+            'size' => $file->size,
+            'url' => $resumes->temporaryAttachmentUrl($file),
+        ])->values()->all();
     }
 
     /** A short-lived signed link: CVs are private files (see ResumeStorage). */
