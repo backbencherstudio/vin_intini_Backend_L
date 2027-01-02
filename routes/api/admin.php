@@ -14,6 +14,7 @@ use App\Http\Controllers\Admin\Api\IndustryCategoryController;
 use App\Http\Controllers\Admin\Api\InstitutionReportController;
 use App\Http\Controllers\Admin\Api\IntegrationSettingController;
 use App\Http\Controllers\Admin\Api\JobManagementController;
+use App\Http\Controllers\Admin\Api\MemberEmailController;
 use App\Http\Controllers\Admin\Api\ModerationAppealController;
 use App\Http\Controllers\Admin\Api\PageController;
 use App\Http\Controllers\Admin\Api\PartnerManagementController;
@@ -47,6 +48,14 @@ Route::prefix('admin')->group(function (): void {
         Route::delete('{notificationId}', [NotificationController::class, 'delete'])->defaults('audience', 'admin');
         Route::delete('/', [NotificationController::class, 'deleteAll'])->defaults('audience', 'admin');
     });
+
+    // Offer emails to members who agreed to them (Premium features and offers).
+    Route::get('/member-emails', [MemberEmailController::class, 'index']);
+    Route::get('/member-emails/{memberEmail}', [MemberEmailController::class, 'show'])->whereNumber('memberEmail');
+    Route::get('/member-emails/{memberEmail}/recipients', [MemberEmailController::class, 'recipients'])->whereNumber('memberEmail');
+    Route::get('/member-emails/offer/audience', [MemberEmailController::class, 'offerAudience']);
+    Route::post('/member-emails/offer/preview', [MemberEmailController::class, 'previewOffer'])->middleware('throttle:120,1');
+    Route::post('/member-emails/offer', [MemberEmailController::class, 'sendOffer'])->middleware('throttle:10,1');
 
     // Admin password update
     Route::post('/update-password', [UserController::class, 'updatePass'])->middleware('trusted_session');

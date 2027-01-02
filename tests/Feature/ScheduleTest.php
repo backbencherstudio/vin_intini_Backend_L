@@ -17,4 +17,5 @@ test('member-facing scheduled commands are registered once', function (string $c
     'deletion reminders' => ['account:send-deletion-reminders'],
     'purge closed accounts' => ['accounts:purge-closed'],
     'data retention pruning' => ['model:prune'],
+    'member alert digests' => ['member-alerts:send-weekly'],
 ]);

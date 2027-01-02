@@ -24,6 +24,7 @@ use App\Http\Controllers\Api\MessageController;
 use App\Http\Controllers\Api\ModeratedPostController;
 use App\Http\Controllers\Api\NewsfeedController;
 use App\Http\Controllers\Api\NotificationController;
+use App\Http\Controllers\Api\NotificationPreferenceController;
 use App\Http\Controllers\Api\PostController;
 use App\Http\Controllers\Api\ProductBoostController;
 use App\Http\Controllers\Api\ProfileViewerController;
@@ -123,6 +124,10 @@ Route::middleware('profile_completed')->group(function (): void {
     Route::post('/notifications/mark-all-as-read', [NotificationController::class, 'markAllAsRead']);
     Route::delete('/notifications/{notificationId}', [NotificationController::class, 'delete']);
     Route::delete('/notifications', [NotificationController::class, 'deleteAll']);
+
+    // notification settings: which categories reach the member on which channel
+    Route::get('/user/notification-preferences', [NotificationPreferenceController::class, 'index']);
+    Route::put('/user/notification-preferences', [NotificationPreferenceController::class, 'update']);
 
     // academia routes (states & cities are registered publicly in api.php)
     Route::get('/states/{code}/universities', [AcademiaController::class, 'getUniversities']);

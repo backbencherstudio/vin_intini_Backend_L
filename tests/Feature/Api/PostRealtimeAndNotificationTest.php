@@ -225,6 +225,7 @@ test('group post notifies and broadcasts only to active non-banned group members
     $author = createVerifiedMember();
     $activeMember = createVerifiedMember();
     $bannedMember = createVerifiedMember();
+    $mutedMember = createVerifiedMember();
 
     $group = Group::create([
         'name' => 'Cognitive Behavioral Researchers',
@@ -236,6 +237,7 @@ test('group post notifies and broadcasts only to active non-banned group members
     $group->users()->attach($author->id, ['role' => 'admin', 'status' => 'approved']);
     $group->users()->attach($activeMember->id, ['role' => 'member', 'status' => 'approved']);
     $group->users()->attach($bannedMember->id, ['role' => 'member', 'status' => 'banned']);
+    $group->users()->attach($mutedMember->id, ['role' => 'member', 'status' => 'approved', 'notification_status' => false]);
 
     $res = $this->actingAs($author, 'api')
         ->postJson('/api/posts', [
@@ -255,13 +257,16 @@ test('group post notifies and broadcasts only to active non-banned group members
     });
     Notification::assertNotSentTo($bannedMember, NewPostCreatedNotification::class);
     Notification::assertNotSentTo($author, NewPostCreatedNotification::class);
+    // Turned this group's notifications off: no notification, but the post still reaches their feed.
+    Notification::assertNotSentTo($mutedMember, NewPostCreatedNotification::class);
 
-    Event::assertDispatched(NewsfeedPostCreated::class, function (NewsfeedPostCreated $event) use ($postId, $activeMember, $bannedMember): bool {
+    Event::assertDispatched(NewsfeedPostCreated::class, function (NewsfeedPostCreated $event) use ($postId, $activeMember, $bannedMember, $mutedMember): bool {
         $channelNames = array_map(static fn ($ch) => $ch->name, $event->broadcastOn());
 
         return $event->postId === $postId
             && $event->visibility === 'groups'
             && in_array('private-App.Models.User.'.$activeMember->id, $channelNames, true)
+            && in_array('private-App.Models.User.'.$mutedMember->id, $channelNames, true)
             && ! in_array('private-App.Models.User.'.$bannedMember->id, $channelNames, true)
             && ! in_array('private-newsfeed', $channelNames, true);
     });

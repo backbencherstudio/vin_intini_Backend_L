@@ -208,6 +208,19 @@ class User extends Authenticatable implements JWTSubject
         return $this->hasMany(Experience::class);
     }
 
+    public function notificationPreferences(): HasMany
+    {
+        return $this->hasMany(UserNotificationPreference::class);
+    }
+
+    /**
+     * Admin emails (Dashboard > Member Emails) this member received.
+     */
+    public function memberEmailsReceived(): HasMany
+    {
+        return $this->hasMany(MemberEmailRecipient::class);
+    }
+
     public function fcmTokens(): HasMany
     {
         return $this->hasMany(FcmToken::class);

@@ -153,6 +153,6 @@ class Group extends Model
     public function users(): BelongsToMany
     {
         return $this->belongsToMany(User::class, 'group_users')
-            ->withPivot('status');
+            ->withPivot('status', 'notification_status');
     }
 }
