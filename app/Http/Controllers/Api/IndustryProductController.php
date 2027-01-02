@@ -703,6 +703,14 @@ class IndustryProductController extends Controller
             }
         }
 
+        // Product type, as the second part of each row's meta line (Biotechnology, Psychotropics).
+        if ($request->filled('industry_type')) {
+            $type = strtolower(trim((string) $request->input('industry_type')));
+            if (in_array($type, ['biotechnology', 'psychotropics'], true)) {
+                $query->where('industry_type', $type);
+            }
+        }
+
         if ($request->filled('boost_status')) {
             $boostStatus = $request->input('boost_status');
             if ($boostStatus === 'active') {
