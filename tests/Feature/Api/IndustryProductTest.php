@@ -889,7 +889,7 @@ class IndustryProductTest extends TestCase
             'creator_id' => $this->creator->id,
             'industry_id' => $this->industry->id,
             'network_type' => 'neuroscience',
-            'industry_type' => 'psychotropics',
+            'industry_type' => 'biotechnology',
             'section_id' => $this->section->id,
             'category_id' => $this->subCategory2->id,
             'product_name' => 'Neuroscience Filter Item',

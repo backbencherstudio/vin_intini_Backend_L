@@ -4,28 +4,38 @@ namespace App\Services\Job;
 
 use App\Enums\JobApplicationStatus;
 use App\Models\IndustryJobApplication;
+use App\Models\IndustryJobApplicationAttachment;
 use App\Models\IndustryJobPost;
 use App\Models\Skill;
 use App\Models\User;
 use App\Notifications\JobApplicationReceivedNotification;
 use App\Notifications\JobApplicationStatusUpdatedNotification;
 use Illuminate\Http\UploadedFile;
+use Illuminate\Support\Facades\DB;
 
 class JobApplicationService
 {
     public function __construct(private readonly ResumeStorage $resumes) {}
 
+    /** The most files one application may carry (the web adds them one by one). */
+    public const MAX_FILES = 10;
+
     /**
-     * Submit an application for an industry job post with safe file handling.
+     * Submit an application for an industry job post with safe file handling. Every file is
+     * stored as an attachment; the first one is also the application's resume_path, which
+     * older clients read.
      *
      * @param  array<string, mixed>  $validated
+     * @param  list<UploadedFile>  $files
      */
-    public function apply(User $user, IndustryJobPost $jobPost, array $validated, ?UploadedFile $resumeFile = null): IndustryJobApplication
+    public function apply(User $user, IndustryJobPost $jobPost, array $validated, array $files = []): IndustryJobApplication
     {
-        $resumePath = null;
-        if ($resumeFile instanceof UploadedFile) {
-            $resumePath = $this->resumes->store($resumeFile);
+        /** @var list<array{file: UploadedFile, path: string}> $stored */
+        $stored = [];
+        foreach ($files as $file) {
+            $stored[] = ['file' => $file, 'path' => $this->resumes->store($file)];
         }
+        $resumePath = $stored[0]['path'] ?? null;
 
         try {
             $applicationId = $this->generateUniqueApplicationId((int) $jobPost->id);
@@ -63,26 +73,41 @@ class JobApplicationService
                 $location = $validated['location'] ?? null;
             }
 
-            $application = IndustryJobApplication::create([
-                'application_id' => $applicationId,
-                'job_id' => $jobPost->id,
-                'applicant_id' => $user->id,
-                'application_type' => $validated['application_type'] ?? 'custom',
-                'full_name' => $fullName,
-                'email' => $validated['email'],
-                'phone_number' => $validated['phone_number'] ?? null,
-                'experiences' => $validated['experiences'] ?? null,
-                'current_position' => $currentPosition,
-                'expected_salary' => $validated['expected_salary'] ?? null,
-                'location' => $location,
-                'linkedin_url' => $validated['linkedin_url'] ?? null,
-                'portfolio_url' => $validated['portfolio_url'] ?? null,
-                'cover_letter' => $validated['cover_letter'] ?? null,
-                'about_yourself' => $aboutYourself,
-                'skills' => $skills,
-                'resume_path' => $resumePath,
-                'status' => JobApplicationStatus::PENDING->value,
-            ]);
+            $application = DB::transaction(function () use ($applicationId, $jobPost, $user, $validated, $fullName, $currentPosition, $location, $aboutYourself, $skills, $resumePath, $stored): IndustryJobApplication {
+                $application = IndustryJobApplication::create([
+                    'application_id' => $applicationId,
+                    'job_id' => $jobPost->id,
+                    'applicant_id' => $user->id,
+                    'application_type' => $validated['application_type'] ?? 'custom',
+                    'full_name' => $fullName,
+                    'email' => $validated['email'],
+                    'phone_number' => $validated['phone_number'] ?? null,
+                    'experiences' => $validated['experiences'] ?? null,
+                    'current_position' => $currentPosition,
+                    'expected_salary' => $validated['expected_salary'] ?? null,
+                    'location' => $location,
+                    'linkedin_url' => $validated['linkedin_url'] ?? null,
+                    'portfolio_url' => $validated['portfolio_url'] ?? null,
+                    'cover_letter' => $validated['cover_letter'] ?? null,
+                    'about_yourself' => $aboutYourself,
+                    'skills' => $skills,
+                    'resume_path' => $resumePath,
+                    'status' => JobApplicationStatus::PENDING->value,
+                ]);
+
+                foreach ($stored as $position => $entry) {
+                    IndustryJobApplicationAttachment::create([
+                        'application_id' => $application->id,
+                        'path' => $entry['path'],
+                        'original_name' => mb_substr($entry['file']->getClientOriginalName() ?: 'Attachment', 0, 255),
+                        'mime_type' => $entry['file']->getClientMimeType(),
+                        'size' => $entry['file']->getSize() ?: null,
+                        'position' => $position,
+                    ]);
+                }
+
+                return $application;
+            });
 
             // The company owner manages applicants; the post creator may be an admin
             // (admin-posted jobs) or a deleted user (transferred companies). An owner applying to
@@ -94,7 +119,9 @@ class JobApplicationService
 
             return $application;
         } catch (\Throwable $e) {
-            $this->resumes->delete($resumePath);
+            foreach ($stored as $entry) {
+                $this->resumes->delete($entry['path']);
+            }
 
             throw $e;
         }

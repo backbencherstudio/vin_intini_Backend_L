@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Services\Job;
 
 use App\Models\IndustryJobApplication;
+use App\Models\IndustryJobApplicationAttachment;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Facades\URL;
@@ -77,6 +78,31 @@ class ResumeStorage
             ['application' => $application->getKey()],
             absolute: false,
         ));
+    }
+
+    /** A signed link to one of an application's files, like temporaryUrl(). */
+    public function temporaryAttachmentUrl(IndustryJobApplicationAttachment $attachment): ?string
+    {
+        if (! $this->isStoredPath($attachment->path) || ! $attachment->getKey()) {
+            return null;
+        }
+
+        return url(URL::temporarySignedRoute(
+            'job-applications.attachment',
+            now()->addMinutes(self::LINK_MINUTES),
+            ['application' => $attachment->application_id, 'attachment' => $attachment->getKey()],
+            absolute: false,
+        ));
+    }
+
+    /** The name the applicant gave the file, without characters unsafe in a download header. */
+    public function attachmentDownloadName(IndustryJobApplicationAttachment $attachment): string
+    {
+        $extension = strtolower(pathinfo((string) $attachment->path, PATHINFO_EXTENSION)) ?: 'pdf';
+        $base = Str::of(pathinfo((string) $attachment->original_name, PATHINFO_FILENAME))
+            ->ascii()->replaceMatches('/[^A-Za-z0-9 ._-]/', '')->squish()->limit(80, '');
+
+        return ($base->isNotEmpty() ? (string) $base : 'Attachment').'.'.$extension;
     }
 
     /** "CV - Jane Doe.pdf": a readable name for the browser's download, without unsafe characters. */

@@ -431,6 +431,110 @@ class IndustryJobApplyTest extends TestCase
         $this->get($url)->assertForbidden();
     }
 
+    public function test_an_applicant_can_send_several_files_and_each_opens_through_its_own_signed_link(): void
+    {
+        Notification::fake();
+        $applicant = $this->createPremiumApplicant();
+        $jobPost = $this->createJobPost();
+
+        $payload = $this->applyPayload();
+        unset($payload['resume']);
+        $payload['resumes'] = [
+            UploadedFile::fake()->create('Jane Resume.pdf', 120, 'application/pdf'),
+            UploadedFile::fake()->create('Jane CV (2026).docx', 80, 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'),
+            UploadedFile::fake()->image('Licence.png'),
+        ];
+
+        $files = $this->actingAs($applicant, 'api')
+            ->postJson("/api/industry/job-post/{$jobPost->id}/apply", $payload)
+            ->assertCreated()
+            ->json('data.attachments');
+
+        $application = IndustryJobApplication::where('applicant_id', $applicant->id)->firstOrFail();
+
+        // Kept in the order given; the first is also the CV older clients read.
+        $this->assertSame(['Jane Resume.pdf', 'Jane CV (2026).docx', 'Licence.png'], array_column($files, 'name'));
+        $this->assertSame($application->attachments()->first()->path, $application->resume_path);
+        foreach ($application->attachments as $attachment) {
+            Storage::disk('local')->assertExists($attachment->path);
+        }
+
+        // The company sees every file; each link opens that file under the name it was sent with.
+        $owner = $jobPost->industry->creator;
+        $owner->assignRole(Role::firstOrCreate(['name' => 'user', 'guard_name' => 'api']));
+        UserProfile::create(['user_id' => $owner->id, 'country' => 'United States']);
+        $shown = $this->actingAs($owner, 'api')
+            ->getJson("/api/industry/job-applications/{$application->id}")
+            ->assertOk()
+            ->json('data.attachments');
+        $this->assertCount(3, $shown);
+
+        $response = $this->get($shown[1]['url']);
+        $response->assertOk();
+        $this->assertStringContainsString('Jane CV 2026.docx', (string) $response->headers->get('Content-Disposition'));
+
+        // A link only works signed, and only for a file of that application.
+        $this->get(preg_replace('/signature=[^&]+/', 'signature=forged', $shown[0]['url']))->assertForbidden();
+        $other = IndustryJobApplication::create([
+            'job_id' => $jobPost->id, 'applicant_id' => $owner->id, 'full_name' => 'Other', 'email' => 'o@example.com',
+            'resume_path' => 'resumes/industry_jobs/other.pdf', 'status' => 'pending',
+        ]);
+        $foreign = url(\Illuminate\Support\Facades\URL::temporarySignedRoute('job-applications.attachment', now()->addMinutes(5), [
+            'application' => $other->id, 'attachment' => $shown[0]['id'],
+        ], absolute: false));
+        $this->get($foreign)->assertNotFound();
+
+        // The applicant sees them in My Applications too.
+        $this->assertCount(3, $this->actingAs($applicant, 'api')->getJson('/api/industry/my-job-applications')->json('data.0.attachments'));
+    }
+
+    public function test_one_file_as_before_still_works_and_too_many_files_are_refused(): void
+    {
+        Notification::fake();
+        $applicant = $this->createPremiumApplicant();
+        $jobPost = $this->createJobPost();
+
+        // No file at all.
+        $payload = $this->applyPayload();
+        unset($payload['resume']);
+        $this->actingAs($applicant, 'api')
+            ->postJson("/api/industry/job-post/{$jobPost->id}/apply", $payload)
+            ->assertUnprocessable();
+
+        // More than the limit.
+        $payload['resumes'] = array_map(fn (int $i) => UploadedFile::fake()->create("file{$i}.pdf", 10, 'application/pdf'), range(1, 11));
+        $this->actingAs($applicant, 'api')
+            ->postJson("/api/industry/job-post/{$jobPost->id}/apply", $payload)
+            ->assertUnprocessable()
+            ->assertJsonValidationErrors('resumes');
+        $this->assertSame(0, IndustryJobApplication::count());
+
+        // The single `resume` older apps send.
+        $files = $this->actingAs($applicant, 'api')
+            ->postJson("/api/industry/job-post/{$jobPost->id}/apply", $this->applyPayload())
+            ->assertCreated()
+            ->json('data.attachments');
+        $this->assertSame(['resume.pdf'], array_column($files, 'name'));
+    }
+
+    public function test_an_application_from_before_attachments_lists_its_cv_as_the_one_file(): void
+    {
+        $applicant = $this->createPremiumApplicant();
+        $jobPost = $this->createJobPost();
+        Storage::disk('local')->put('resumes/industry_jobs/legacy.pdf', 'cv');
+        $application = IndustryJobApplication::create([
+            'job_id' => $jobPost->id, 'applicant_id' => $applicant->id, 'full_name' => 'Legacy Person', 'email' => 'l@example.com',
+            'resume_path' => 'resumes/industry_jobs/legacy.pdf', 'status' => 'pending',
+        ]);
+
+        $files = $application->attachmentList();
+
+        $this->assertCount(1, $files);
+        $this->assertNull($files[0]['id']);
+        $this->assertSame('CV - Legacy Person.pdf', $files[0]['name']);
+        $this->get($files[0]['url'])->assertOk();
+    }
+
     public function test_a_cv_uploaded_while_cvs_were_public_still_opens_and_the_command_moves_it_to_the_private_disk(): void
     {
         $applicant = $this->createPremiumApplicant();

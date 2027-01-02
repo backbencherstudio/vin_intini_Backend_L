@@ -14,6 +14,7 @@ use App\Models\IndustryProductLike;
 use App\Models\IndustrySections;
 use App\Models\User;
 use App\Services\Industry\IndustryProductService;
+use App\Services\Industry\SharedIndustryNetworks;
 use App\Services\Media\OptimizedImageUploadService;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\ModelNotFoundException;
@@ -57,13 +58,28 @@ class IndustryProductController extends Controller
         ]);
 
         $query = IndustrySections::query()->where('is_active', true)->ordered();
+        $industryType = $request->input('industry_type');
 
         if ($request->filled('network_type')) {
-            $query->where('network_type', $request->input('network_type'));
+            $network = (string) $request->input('network_type');
+            if ($industryType !== null) {
+                // A shared industry has one set of sections, under the canonical network.
+                $query->where('network_type', SharedIndustryNetworks::storageNetwork($network, $industryType));
+            } else {
+                $shared = SharedIndustryNetworks::industries();
+                $query->where(function (Builder $q) use ($network, $shared): void {
+                    $q->where(function (Builder $own) use ($network, $shared): void {
+                        $own->where('network_type', $network)->whereNotIn('industry_type', $shared);
+                    })->orWhere(function (Builder $common) use ($shared): void {
+                        $common->where('network_type', SharedIndustryNetworks::canonicalNetwork())
+                            ->whereIn('industry_type', $shared);
+                    });
+                });
+            }
         }
 
-        if ($request->filled('industry_type')) {
-            $query->where('industry_type', $request->input('industry_type'));
+        if ($industryType !== null) {
+            $query->where('industry_type', $industryType);
         }
 
         $sections = $query->get(['id', 'name', 'network_type', 'industry_type', 'sort_order', 'is_active']);
@@ -72,6 +88,8 @@ class IndustryProductController extends Controller
             'success' => true,
             'message' => 'Sections retrieved successfully.',
             'data' => $sections,
+            // The intake form shows "both networks" instead of a network choice when true.
+            'shared_across_networks' => SharedIndustryNetworks::isShared($industryType),
         ]);
     }
 
@@ -154,6 +172,7 @@ class IndustryProductController extends Controller
             'category_id' => ['nullable', 'integer', 'exists:industry_categories,id'],
             'search' => ['nullable', 'string', 'max:100'],
             'cursor' => ['nullable', 'string'],
+            'page' => ['nullable', 'integer', 'min:1'],
             'per_page' => ['nullable', 'integer', 'min:1', 'max:100'],
             'flat' => ['nullable', 'boolean'],
             'view' => ['nullable', 'string', 'in:all,section,overview'],
@@ -161,6 +180,11 @@ class IndustryProductController extends Controller
         ]);
 
         $currentUser = auth('api')->user();
+
+        // A shared industry (config/industry.php) is stored under one network and
+        // shown on both: query that network, but answer with the one asked for.
+        $requestedNetwork = (string) $request->input('network_type');
+        $storageNetwork = SharedIndustryNetworks::storageNetwork($requestedNetwork, $request->input('industry_type'));
 
         // Auto-expire products whose boost or new release expired
         IndustryProduct::where('is_boosted', true)
@@ -184,7 +208,7 @@ class IndustryProductController extends Controller
             $query = IndustryProduct::query()
                 ->visibleToMembers()
                 ->where('status', 'active')
-                ->where('network_type', $request->input('network_type'))
+                ->where('network_type', $storageNetwork)
                 ->where('industry_type', $request->input('industry_type'))
                 ->where(function ($q): void {
                     $q->whereNull('section_id')
@@ -265,7 +289,12 @@ class IndustryProductController extends Controller
                 $perPage = 12;
             }
 
-            $paginated = $query->cursorPaginate(perPage: $perPage, cursor: $request->input('cursor'));
+            // Numbered pages (All Products / View All with page numbers) when
+            // `page` is sent; otherwise the cursor "load more" list as before.
+            $numbered = $request->filled('page') && ! $request->filled('cursor');
+            $paginated = $numbered
+                ? $query->paginate(perPage: $perPage, page: $request->integer('page'), total: $totalCount)
+                : $query->cursorPaginate(perPage: $perPage, cursor: $request->input('cursor'));
 
             // Fetch liked ids in a single fast query to avoid N+1
             $likedProductIds = [];
@@ -290,27 +319,40 @@ class IndustryProductController extends Controller
             if ($sectionObj) {
                 $responseData['section_id'] = $sectionObj->id;
                 $responseData['section_name'] = $sectionObj->name;
-                $responseData['network_type'] = $sectionObj->network_type;
+                $responseData['network_type'] = SharedIndustryNetworks::isShared($sectionObj->industry_type)
+                    ? $requestedNetwork
+                    : $sectionObj->network_type;
                 $responseData['industry_type'] = $sectionObj->industry_type;
                 $responseData['categories'] = $sectionCategories;
             }
 
             $responseData['total_products'] = $totalCount;
             $responseData['data'] = $data;
-            $responseData['pagination'] = [
-                'limit' => $paginated->perPage(),
-                'per_page' => $paginated->perPage(),
-                'next_cursor' => $paginated->nextCursor()?->encode(),
-                'prev_cursor' => $paginated->previousCursor()?->encode(),
-                'has_more_pages' => $paginated->hasMorePages(),
-                'total' => $totalCount,
-            ];
+            $responseData['pagination'] = $numbered
+                ? [
+                    'limit' => $paginated->perPage(),
+                    'per_page' => $paginated->perPage(),
+                    'current_page' => $paginated->currentPage(),
+                    'last_page' => $paginated->lastPage(),
+                    'from' => $paginated->firstItem(),
+                    'to' => $paginated->lastItem(),
+                    'has_more_pages' => $paginated->hasMorePages(),
+                    'total' => $totalCount,
+                ]
+                : [
+                    'limit' => $paginated->perPage(),
+                    'per_page' => $paginated->perPage(),
+                    'next_cursor' => $paginated->nextCursor()?->encode(),
+                    'prev_cursor' => $paginated->previousCursor()?->encode(),
+                    'has_more_pages' => $paginated->hasMorePages(),
+                    'total' => $totalCount,
+                ];
 
             return response()->json($responseData);
         }
 
         // 2. Default Section-wise feed view (Renders the entire MindUnite feed page with section blocks & tabs)
-        $networkType = $request->input('network_type');
+        $networkType = $storageNetwork;
         $industryType = $request->input('industry_type');
 
         $sections = IndustrySections::query()
@@ -463,7 +505,7 @@ class IndustryProductController extends Controller
                 ->values();
         }
 
-        $data = $sections->map(function ($section) use ($groupedProducts, $likedProductIds, $productCounts, $limitPerSection, $request): array {
+        $data = $sections->map(function ($section) use ($groupedProducts, $likedProductIds, $productCounts, $limitPerSection, $request, $requestedNetwork): array {
             $sectionProducts = $groupedProducts->get((int) $section->id, collect())
                 ->map(fn ($product) => (new IndustryProductResource($product, $likedProductIds, isFeed: true))->resolve($request))->values();
 
@@ -472,7 +514,7 @@ class IndustryProductController extends Controller
             return [
                 'section_id' => $section->id,
                 'section_name' => $section->name,
-                'network_type' => $section->network_type,
+                'network_type' => SharedIndustryNetworks::isShared($section->industry_type) ? $requestedNetwork : $section->network_type,
                 'industry_type' => $section->industry_type,
                 'total_products' => $totalProducts,
                 'has_more' => $totalProducts > $limitPerSection,
@@ -657,7 +699,15 @@ class IndustryProductController extends Controller
         if ($request->filled('network_type')) {
             $network = strtolower(trim((string) $request->input('network_type')));
             if (in_array($network, ['psychology', 'neuroscience'], true)) {
-                $query->where('network_type', $network);
+                SharedIndustryNetworks::whereProductInNetwork($query, $network);
+            }
+        }
+
+        // Product type, as the second part of each row's meta line (Biotechnology, Psychotropics).
+        if ($request->filled('industry_type')) {
+            $type = strtolower(trim((string) $request->input('industry_type')));
+            if (in_array($type, ['biotechnology', 'psychotropics'], true)) {
+                $query->where('industry_type', $type);
             }
         }
 

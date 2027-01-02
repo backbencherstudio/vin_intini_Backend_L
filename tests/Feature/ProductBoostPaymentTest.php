@@ -1456,3 +1456,35 @@ test('advertiser cannot resume a campaign paused by an admin until an admin resu
         ->status->toBe(AdCampaignStatus::ACTIVE)
         ->paused_by_admin_at->toBeNull();
 });
+
+test('my listings can be filtered by product type', function (): void {
+    $psychotropic = IndustryProduct::create([
+        'creator_id' => $this->user->id,
+        'industry_id' => $this->industry->id,
+        'section_id' => $this->section->id,
+        'category_id' => $this->category->id,
+        'network_type' => 'psychology',
+        'industry_type' => 'psychotropics',
+        'product_name' => 'Psychotropic Product',
+        'slug' => 'psychotropic-product-789',
+        'description' => 'Psychotropic product description',
+        'status' => 'active',
+    ]);
+
+    $psychotropics = $this->actingAs($this->user, 'api')
+        ->getJson('/api/industry/products/my-listings?industry_type=Psychotropics')
+        ->assertOk();
+    expect(collect($psychotropics->json('data'))->pluck('id')->all())->toBe([$psychotropic->id]);
+
+    $biotech = $this->actingAs($this->user, 'api')
+        ->getJson('/api/industry/products/my-listings?industry_type=biotechnology')
+        ->assertOk();
+    expect(collect($biotech->json('data'))->pluck('id'))->not->toContain($psychotropic->id)
+        ->and($biotech->json('data'))->not->toBeEmpty();
+
+    // An unknown type is ignored rather than hiding everything.
+    $this->actingAs($this->user, 'api')
+        ->getJson('/api/industry/products/my-listings?industry_type=other')
+        ->assertOk()
+        ->assertJsonCount(2, 'data');
+});

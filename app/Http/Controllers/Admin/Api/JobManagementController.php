@@ -678,11 +678,13 @@ class JobManagementController extends Controller
 
         $perPage = $request->integer('per_page', 15);
         $applicants = $query->orderByDesc('id')->paginate($perPage);
+        $applicants->getCollection()->load('attachments');
 
         // Transform with resume url
         $items = collect($applicants->items())->map(function ($app) {
             $arr = $app->toArray();
             $arr['resume_url'] = $app->resume_url;
+            $arr['attachments'] = $app->attachmentList();
 
             return $arr;
         });

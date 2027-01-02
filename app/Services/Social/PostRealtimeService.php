@@ -58,7 +58,12 @@ class PostRealtimeService
             $members = $this->eligibleGroupMembers($group, $author, $blockedIds);
 
             if ($members->isNotEmpty()) {
-                Notification::send($members, new NewPostCreatedNotification($author, $post, null, $group));
+                // Members who turned this group's notifications off (group menu) still see the
+                // post arrive in their feed, but get no notification for it.
+                $notified = $members->filter(fn (User $member): bool => (bool) ($member->pivot->notification_status ?? true));
+                if ($notified->isNotEmpty()) {
+                    Notification::send($notified, new NewPostCreatedNotification($author, $post, null, $group));
+                }
                 $this->broadcastToUserIds(
                     $post,
                     $author,

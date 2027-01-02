@@ -7,6 +7,7 @@ use App\Http\Controllers\Admin\PagesController;
 use App\Http\Controllers\Api\AcademiaController;
 use App\Http\Controllers\Api\ContactUsController;
 use App\Http\Controllers\Api\JobApplicationResumeController;
+use App\Http\Controllers\Api\NotificationUnsubscribeController;
 use App\Http\Controllers\Api\ProductBoostController;
 use App\Http\Controllers\Api\PublicPlanController;
 use App\Http\Controllers\Api\RevenueCatWebhookController;
@@ -24,6 +25,17 @@ Route::get('/job-applications/{application}/resume', [JobApplicationResumeContro
     ->whereNumber('application')
     ->middleware(['signed:relative', 'throttle:60,1'])
     ->name('job-applications.resume');
+Route::get('/job-applications/{application}/attachments/{attachment}', [JobApplicationResumeController::class, 'attachment'])
+    ->whereNumber(['application', 'attachment'])
+    ->middleware(['signed:relative', 'throttle:60,1'])
+    ->name('job-applications.attachment');
+
+// One-click unsubscribe from alert emails: signed per member and category, no sign-in.
+// POST is the mail apps' one-click button (RFC 8058).
+Route::match(['get', 'post'], '/notifications/unsubscribe/{user}/{category}', NotificationUnsubscribeController::class)
+    ->whereNumber('user')
+    ->middleware(['signed:relative', 'throttle:30,1'])
+    ->name('notifications.unsubscribe');
 
 // Public Webhooks
 Route::post('/webhooks/stripe', [StripeWebhookController::class, 'handle']);

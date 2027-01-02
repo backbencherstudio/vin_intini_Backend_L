@@ -18,6 +18,7 @@ use App\Models\PublicationLike;
 use App\Models\User;
 use App\Models\UserProfile;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Str;
 use Spatie\Permission\Models\Role;
 use Spatie\Permission\PermissionRegistrar;
 use Tests\TestCase;
@@ -180,6 +181,66 @@ class IndustryProfileTabsTest extends TestCase
         $this->assertEquals('WALT-PUB', $response->json('data.0.job_id'));
     }
 
+    public function test_jobs_tab_numbered_pages_filters_and_choices(): void
+    {
+        $make = function (string $title, ?string $type, ?string $mode, string $network = 'psychology', IndustryJobPostStatus $status = IndustryJobPostStatus::PUBLISHED): void {
+            IndustryJobPost::create([
+                'job_id' => 'J'.Str::random(6),
+                'industry_id' => $this->industry->id,
+                'created_by' => $this->authUser->id,
+                'job_title' => $title,
+                'slug' => Str::slug($title).'-'.Str::random(4),
+                'job_description' => $title,
+                'work_mode' => $mode,
+                'employment_type' => $type,
+                'network_type' => $network,
+                'email' => 'careers@walton.com',
+                'status' => $status,
+            ]);
+        };
+
+        $make('Research Assistant', 'Full-time', 'remote');
+        $make('Lab Manager', 'Full-Time', 'on_site', 'neuroscience');
+        $make('Data Analyst', 'full_time', 'hybrid');
+        $make('Summer Intern', 'internship', 'remote', 'neuroscience');
+        $make('Part Coder', 'Part-time', null);
+        $make('Hidden Draft', 'contract', 'remote', 'psychology', IndustryJobPostStatus::DRAFT);
+
+        $get = fn (string $query) => $this->actingAs($this->visitorUser, 'api')
+            ->getJson("/api/industry/{$this->industry->id}/jobs?{$query}")
+            ->assertOk();
+
+        // Numbered pages
+        $page = $get('page=2&per_page=2');
+        $this->assertSame(2, $page->json('pagination.current_page'));
+        $this->assertSame(3, $page->json('pagination.last_page'));
+        $this->assertSame(3, $page->json('pagination.from'));
+        $this->assertSame(5, $page->json('pagination.total'));
+        $this->assertCount(2, $page->json('data'));
+
+        // Choices: each spelling once, the draft's "contract" left out
+        $this->assertSame(['neuroscience', 'psychology'], $page->json('filters.networks'));
+        $this->assertSame(
+            [['value' => 'full_time', 'label' => 'Full-time'], ['value' => 'internship', 'label' => 'Internship'], ['value' => 'part_time', 'label' => 'Part-time']],
+            $page->json('filters.employment_types'),
+        );
+        $this->assertSame(['hybrid', 'on_site', 'remote'], array_column($page->json('filters.work_modes'), 'value'));
+        $this->assertSame('On-site', $page->json('filters.work_modes.1.label'));
+
+        // Filters match every spelling
+        $this->assertSame(3, $get('page=1&employment_type=full_time')->json('total'));
+        $this->assertSame(3, $get('page=1&employment_type=Full-Time')->json('total'));
+        $this->assertSame(2, $get('page=1&work_mode=remote')->json('total'));
+        $this->assertSame(1, $get('page=1&network_type=neuroscience&employment_type=full_time')->json('total'));
+        $this->assertSame('Lab Manager', $get('page=1&search=lab')->json('data.0.job_title'));
+        $this->assertSame(0, $get('page=1&search=%25')->json('total'));
+
+        // Cursor mode unchanged
+        $cursor = $get('per_page=2');
+        $this->assertNotNull($cursor->json('pagination.next_cursor'));
+        $this->assertNull($cursor->json('pagination.current_page'));
+    }
+
     public function test_can_fetch_industry_products_with_cursor_pagination(): void
     {
         $section = IndustrySections::create([
@@ -257,6 +318,81 @@ class IndustryProfileTabsTest extends TestCase
 
         $this->assertTrue($response->json('pagination.has_more_pages'));
         $this->assertNotNull($response->json('pagination.next_cursor'));
+    }
+
+    public function test_products_tab_numbered_pages_filters_and_choices(): void
+    {
+        config(['industry.shared_across_networks' => ['psychotropics']]);
+
+        $devices = IndustrySections::create(['network_type' => 'psychology', 'industry_type' => 'biotechnology', 'name' => 'Devices']);
+        $labs = IndustrySections::create(['network_type' => 'neuroscience', 'industry_type' => 'biotechnology', 'name' => 'Labs']);
+        $drugs = IndustrySections::create(['network_type' => 'psychology', 'industry_type' => 'psychotropics', 'name' => 'Drugs']);
+        IndustrySections::create(['network_type' => 'psychology', 'industry_type' => 'biotechnology', 'name' => 'Unused']);
+        $papers = IndustrySections::create(['network_type' => 'psychology', 'industry_type' => 'publications', 'name' => 'Newly Published']);
+        $scanners = IndustryCategory::create(['section_id' => $devices->id, 'category_name' => 'Scanners']);
+        $trackers = IndustryCategory::create(['section_id' => $devices->id, 'category_name' => 'Trackers']);
+        IndustryCategory::create(['section_id' => $devices->id, 'category_name' => 'Empty']);
+        $benches = IndustryCategory::create(['section_id' => $labs->id, 'category_name' => 'Benches']);
+        $pills = IndustryCategory::create(['section_id' => $drugs->id, 'category_name' => 'Pills']);
+        $journals = IndustryCategory::create(['section_id' => $papers->id, 'category_name' => 'Journals']);
+
+        $make = function (string $name, IndustrySections $section, IndustryCategory $category, string $status = 'active'): void {
+            IndustryProduct::create([
+                'product_id' => 'P'.Str::random(6),
+                'industry_id' => $this->industry->id,
+                'creator_id' => $this->authUser->id,
+                'section_id' => $section->id,
+                'category_id' => $category->id,
+                'network_type' => $section->network_type,
+                'industry_type' => $section->industry_type,
+                'product_name' => $name,
+                'slug' => Str::slug($name).'-'.Str::random(4),
+                'description' => $name,
+                'status' => $status,
+            ]);
+        };
+
+        $make('Brain Scanner', $devices, $scanners);
+        $make('Eye Tracker', $devices, $trackers);
+        $make('Lab Bench', $labs, $benches);
+        $make('Calm Pill', $drugs, $pills);
+        $make('Hidden Draft', $labs, $benches, 'draft');
+        $make('Old Paper', $papers, $journals);
+
+        $url = "/api/industry/{$this->industry->slug}/products";
+
+        $page = $this->actingAs($this->visitorUser, 'api')->getJson("{$url}?page=2&per_page=3")->assertOk();
+        $this->assertCount(2, $page->json('data'));
+        $this->assertSame(2, $page->json('pagination.current_page'));
+        $this->assertSame(2, $page->json('pagination.last_page'));
+        $this->assertSame(5, $page->json('pagination.total'));
+        $this->assertSame(4, $page->json('pagination.from'));
+
+        // Only product sections and categories holding an active product are offered (not a
+        // "publications" section); a shared industry's section belongs to both networks.
+        $sections = collect($page->json('filters.sections'))->keyBy('name');
+        // Grouped by network (neuroscience, then psychology), then in each network's own order.
+        $this->assertSame(['Labs', 'Devices', 'Drugs'], $sections->keys()->all());
+        $this->assertSame(['psychology', 'neuroscience'], $sections['Drugs']['networks']);
+        $this->assertSame(['neuroscience'], $sections['Labs']['networks']);
+        $this->assertSame(['Scanners', 'Trackers', 'Benches', 'Pills'], collect($page->json('filters.categories'))->pluck('name')->all());
+        $this->assertSame($devices->id, $page->json('filters.categories.0.section_id'));
+
+        $names = fn ($response) => collect($response->json('data'))->pluck('product_name')->sort()->values()->all();
+
+        $neuro = $this->actingAs($this->visitorUser, 'api')->getJson("{$url}?page=1&network_type=neuroscience")->assertOk();
+        $this->assertSame(['Calm Pill', 'Lab Bench'], $names($neuro));
+
+        $search = $this->actingAs($this->visitorUser, 'api')->getJson("{$url}?page=1&search=scan")->assertOk();
+        $this->assertSame(['Brain Scanner'], $names($search));
+
+        $category = $this->actingAs($this->visitorUser, 'api')->getJson("{$url}?page=1&section_id={$devices->id}&category_id={$scanners->id}")->assertOk();
+        $this->assertSame(['Brain Scanner'], $names($category));
+
+        // Without `page` the cursor list is unchanged.
+        $cursor = $this->actingAs($this->visitorUser, 'api')->getJson("{$url}?per_page=3")->assertOk();
+        $this->assertNotNull($cursor->json('pagination.next_cursor'));
+        $this->assertNull($cursor->json('pagination.current_page'));
     }
 
     public function test_boosted_products_appear_first_in_industry_profile_products_tab_and_fallback_when_expired(): void
@@ -422,6 +558,64 @@ class IndustryProfileTabsTest extends TestCase
 
         $this->assertCount(2, $response->json('data'));
         $this->assertTrue($response->json('pagination.has_more_pages'));
+    }
+
+    public function test_publications_tab_numbered_pages_filters_and_choices(): void
+    {
+        $make = function (string $title, string $network, string $type, string $status): void {
+            Publication::create([
+                'publication_id' => 'PB'.Str::random(6),
+                'industry_id' => $this->industry->id,
+                'creator_id' => $this->authUser->id,
+                'network_type' => $network,
+                'publication_type' => $type,
+                'title' => $title,
+                'slug' => Str::slug($title).'-'.Str::random(4),
+                'abstract' => $title,
+                'website_url' => 'https://walton.example.com/p',
+                'status' => $status,
+            ]);
+        };
+
+        $make('Memory Study', 'psychology', 'case_studies_clinical_publications', 'complete');
+        $make('Sleep Review', 'neuroscience', 'academic_peer_reviewed_journals', 'active');
+        $make('Focus Paper', 'neuroscience', 'academic_peer_reviewed_journals', 'published');
+        $make('Hidden Draft', 'psychology', 'student_research_papers', 'draft');
+
+        $url = "/api/industry/{$this->industry->slug}/publications";
+        $titles = fn ($response) => collect($response->json('data'))->pluck('title')->sort()->values()->all();
+
+        $page = $this->actingAs($this->visitorUser, 'api')->getJson("{$url}?page=2&per_page=2")->assertOk();
+        $this->assertCount(1, $page->json('data'));
+        $this->assertSame(2, $page->json('pagination.last_page'));
+        $this->assertSame(3, $page->json('pagination.total'));
+
+        // Choices come from live publications only; "active" shows as published.
+        $this->assertSame(['neuroscience', 'psychology'], $page->json('filters.networks'));
+        $this->assertSame(
+            ['academic_peer_reviewed_journals', 'case_studies_clinical_publications'],
+            collect($page->json('filters.types'))->pluck('value')->all(),
+        );
+        $this->assertSame('Case Study / Clinical Publication', $page->json('filters.types.1.label'));
+        $this->assertSame(['published', 'complete'], $page->json('filters.statuses'));
+
+        $published = $this->actingAs($this->visitorUser, 'api')->getJson("{$url}?page=1&status=published")->assertOk();
+        $this->assertSame(['Focus Paper', 'Sleep Review'], $titles($published));
+
+        $psych = $this->actingAs($this->visitorUser, 'api')->getJson("{$url}?page=1&network_type=psychology&publication_type=case_studies_clinical_publications")->assertOk();
+        $this->assertSame(['Memory Study'], $titles($psych));
+
+        $search = $this->actingAs($this->visitorUser, 'api')->getJson("{$url}?page=1&search=sleep")->assertOk();
+        $this->assertSame(['Sleep Review'], $titles($search));
+
+        // Author names and the abstract are searched too; % is taken literally.
+        Publication::where('title', 'Focus Paper')->update(['authors' => ['Vin Intini', 'Dr. Niaz'], 'abstract' => 'Attention in 100% of trials']);
+        $author = $this->actingAs($this->visitorUser, 'api')->getJson("{$url}?page=1&search=".urlencode('Vin Intini'))->assertOk();
+        $this->assertSame(['Focus Paper'], $titles($author));
+        $abstract = $this->actingAs($this->visitorUser, 'api')->getJson("{$url}?page=1&search=".urlencode('100%'))->assertOk();
+        $this->assertSame(['Focus Paper'], $titles($abstract));
+        $none = $this->actingAs($this->visitorUser, 'api')->getJson("{$url}?page=1&search=".urlencode('%'))->assertOk();
+        $this->assertSame(['Focus Paper'], $titles($none));
     }
 
     public function test_can_fetch_related_industries_excluding_visited_and_followed_industries(): void

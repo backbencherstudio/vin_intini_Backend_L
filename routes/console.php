@@ -18,6 +18,9 @@ Schedule::command('accounts:purge-closed')->dailyAt('03:00')->withoutOverlapping
 
 // Weekly "your profile was viewed by N people" digest, like LinkedIn.
 Schedule::command('profile-views:send-weekly-digest')->weeklyOn(1, '09:00')->timezone('America/New_York')->withoutOverlapping();
+// The Monday email members opt into (new jobs, publications, programs). Daily: it sends on
+// Monday and, on later days, only finishes a week the daily bulk email limit cut short.
+Schedule::command('member-alerts:send-weekly')->dailyAt('10:00')->timezone('America/New_York')->withoutOverlapping();
 
 // Billing: a missed Stripe webhook must not leave a subscription "active" after its paid period.
 Schedule::command('subscriptions:reconcile')->hourly()->withoutOverlapping();

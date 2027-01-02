@@ -14,6 +14,7 @@ use App\Services\Social\VerifiedBadges;
 use Carbon\Carbon;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Http\UploadedFile;
 use Illuminate\Validation\Rule;
 
 class IndustryJobApplicationController extends Controller
@@ -73,6 +74,7 @@ class IndustryJobApplicationController extends Controller
                     $q->select('id', 'job_id', 'slug', 'job_title', 'position', 'work_mode', 'employment_type', 'salary_min', 'salary_max', 'industry_id', 'state_id', 'city_id', 'created_by')
                         ->with(['industry:id,created_by,name,slug,logo,created_by', 'state:id,name', 'city:id,name']);
                 },
+                'attachments',
             ])
             ->latest('id');
 
@@ -109,6 +111,7 @@ class IndustryJobApplicationController extends Controller
                 'skills' => $application->skills,
                 'status' => $application->status,
                 'resume_url' => $application->resume_url,
+                'attachments' => $application->attachmentList(),
                 'applied_at' => $application->created_at?->toDateTimeString(),
                 'created_at' => $application->created_at?->toDateTimeString(),
                 'job' => $job ? [
@@ -247,15 +250,30 @@ class IndustryJobApplicationController extends Controller
             'cover_letter' => ['nullable', 'string', 'max:5000'],
             'about_yourself' => ['nullable', 'string', 'max:5000'],
             'skills' => ['nullable'], // String ba Array duto-e support korbe
-            'resume' => ['required', 'file', 'mimes:pdf,doc,docx,jpg,png', 'max:10240'], // 10MB max
+            // One file as `resume` (older apps) or several as `resumes[]` (a resume, a CV and more).
+            'resume' => ['required_without:resumes', 'nullable', 'file', 'mimes:pdf,doc,docx,jpg,png', 'max:10240'], // 10MB each
+            'resumes' => ['required_without:resume', 'nullable', 'array', 'max:'.JobApplicationService::MAX_FILES],
+            'resumes.*' => ['file', 'mimes:pdf,doc,docx,jpg,png', 'max:10240'],
+        ], [
+            'resume.required_without' => 'Please upload your resume.',
+            'resumes.required_without' => 'Please upload your resume.',
+            'resumes.max' => 'You can attach up to '.JobApplicationService::MAX_FILES.' files.',
         ]);
 
-        $application = $this->jobApplicationService->apply(
-            $user,
-            $jobPost,
-            $validated,
-            $request->file('resume')
-        );
+        $files = array_values(array_filter(
+            [$request->file('resume'), ...((array) $request->file('resumes', []))],
+            fn ($file): bool => $file instanceof UploadedFile,
+        ));
+
+        if (count($files) > JobApplicationService::MAX_FILES) {
+            return response()->json([
+                'success' => false,
+                'message' => 'You can attach up to '.JobApplicationService::MAX_FILES.' files.',
+                'errors' => ['resumes' => ['You can attach up to '.JobApplicationService::MAX_FILES.' files.']],
+            ], 422);
+        }
+
+        $application = $this->jobApplicationService->apply($user, $jobPost, $validated, $files);
 
         return response()->json([
             'success' => true,
@@ -268,6 +286,7 @@ class IndustryJobApplicationController extends Controller
                 'application_type' => $application->application_type,
                 'expected_salary' => $application->expected_salary,
                 'resume_url' => $application->resume_url,
+                'attachments' => $application->attachmentList(),
                 'created_at' => $application->created_at->toDateTimeString(),
             ],
         ], 201);
@@ -544,6 +563,7 @@ class IndustryJobApplicationController extends Controller
             'about_yourself' => $application->about_yourself,
             'skills' => $application->skills ?? [],
             'resume_url' => $application->resume_url,
+            'attachments' => $application->attachmentList(),
             'status' => $appStatus,
             'applied_at' => $application->created_at?->format('M d, Y'),
             'updated_at' => $application->updated_at?->toDateTimeString(),

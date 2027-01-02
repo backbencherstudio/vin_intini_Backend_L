@@ -203,6 +203,10 @@ class AccountPurgeService
             ...DB::table('replies')->where('user_id', $user->id)->whereNotNull('image')->pluck('image')->all(),
             // CVs (private disk; CleanupUserFiles removes them there too); their application rows are deleted below.
             ...DB::table('industry_job_applications')->where('applicant_id', $user->id)->whereNotNull('resume_path')->pluck('resume_path')->all(),
+            // The other files sent with those applications (the first one is the CV above).
+            ...DB::table('industry_job_application_attachments')
+                ->whereIn('application_id', DB::table('industry_job_applications')->where('applicant_id', $user->id)->select('id'))
+                ->pluck('path')->all(),
         ], fn ($path): bool => is_string($path) && $path !== '' && ! Str::startsWith($path, ['http://', 'https://'])));
     }
 

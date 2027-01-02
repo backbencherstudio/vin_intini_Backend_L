@@ -8,6 +8,7 @@ use App\Models\Industry;
 use App\Models\IndustryCategory;
 use App\Models\IndustryProduct;
 use App\Models\IndustrySections;
+use App\Services\Industry\SharedIndustryNetworks;
 use Illuminate\Validation\Validator;
 
 trait ValidatesAdminIndustryProduct
@@ -28,6 +29,20 @@ trait ValidatesAdminIndustryProduct
             if ($rawInd === 'biotech') {
                 $this->merge(['industry_type' => 'biotechnology']);
             }
+        }
+
+        // A shared industry is listed on both networks and stored under one.
+        $industryType = $this->input('industry_type');
+        $identifier = $this->route('id');
+        if ($industryType === null && $identifier !== null) {
+            $industryType = IndustryProduct::query()
+                ->where(function ($q) use ($identifier): void {
+                    $q->where('id', $identifier)->orWhere('product_id', (string) $identifier);
+                })
+                ->value('industry_type');
+        }
+        if (SharedIndustryNetworks::isShared($industryType)) {
+            $this->merge(['network_type' => SharedIndustryNetworks::canonicalNetwork()]);
         }
 
         if ($this->has('product_url')) {
@@ -88,4 +103,3 @@ trait ValidatesAdminIndustryProduct
         });
     }
 }
-
