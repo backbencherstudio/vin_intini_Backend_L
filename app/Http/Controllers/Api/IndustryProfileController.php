@@ -6,16 +6,19 @@ use App\Enums\IndustryJobPostStatus;
 use App\Http\Controllers\Controller;
 use App\Http\Resources\PublicationResource;
 use App\Models\Industry;
+use App\Models\IndustryCategory;
 use App\Models\IndustryJobApplication;
 use App\Models\IndustryJobPost;
 use App\Models\IndustryJobPostLike;
 use App\Models\IndustryJobPostSave;
 use App\Models\IndustryProduct;
 use App\Models\IndustryProductLike;
+use App\Models\IndustrySections;
 use App\Models\Publication;
 use App\Models\PublicationLike;
 use App\Services\Industry\SharedIndustryNetworks;
 use Carbon\Carbon;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Pagination\Cursor;
@@ -54,19 +57,22 @@ class IndustryProfileController extends Controller
         // Optional search and filters
         if ($request->filled('search')) {
             $search = trim((string) $request->input('search'));
-            $query->where(function ($q) use ($search): void {
-                $q->where('job_title', 'LIKE', "%{$search}%")
+            $like = '%'.addcslashes($search, '%_\\').'%';
+            $query->where(function ($q) use ($search, $like): void {
+                $q->where('job_title', 'LIKE', $like)
                     ->orWhere('job_id', $search)
-                    ->orWhere('position', 'LIKE', "%{$search}%");
+                    ->orWhere('position', 'LIKE', $like);
             });
         }
 
+        // Older posts spell these freely ("Full-time", "Full-Time", "full_time"), so both
+        // sides are compared in one form (see jobChoiceKey).
         if ($request->filled('work_mode')) {
-            $query->where('work_mode', $request->input('work_mode'));
+            $query->whereRaw(self::JOB_CHOICE_SQL_WORK_MODE.' = ?', [self::jobChoiceKey((string) $request->input('work_mode'))]);
         }
 
         if ($request->filled('employment_type')) {
-            $query->where('employment_type', $request->input('employment_type'));
+            $query->whereRaw(self::JOB_CHOICE_SQL_EMPLOYMENT.' = ?', [self::jobChoiceKey((string) $request->input('employment_type'))]);
         }
 
         if ($request->filled('network_type')) {
@@ -76,13 +82,24 @@ class IndustryProfileController extends Controller
         $perPage = min(max($request->integer('per_page', $request->integer('limit', 10)), 1), 100);
         $totalJobs = (clone $query)->count();
 
-        $paginated = $query->with([
+        // The live posts before the filters above, for the filter choices.
+        $filterBase = IndustryJobPost::query()
+            ->where('industry_id', $industry->id)
+            ->where('status', IndustryJobPostStatus::PUBLISHED)
+            ->where(fn ($q) => $q->whereNull('announcement_start_date')->orWhere('announcement_start_date', '<=', $today))
+            ->where(fn ($q) => $q->whereNull('announcement_end_date')->orWhere('announcement_end_date', '>=', $today));
+
+        // Numbered pages (company Jobs tab) when `page` is sent; otherwise the cursor list as before.
+        $numbered = $request->filled('page') && ! $request->filled('cursor');
+        $query->with([
             'state:id,name',
             'city:id,name',
         ])
             ->withCount('applications')
-            ->latest('id')
-            ->cursorPaginate(perPage: $perPage, cursor: $request->input('cursor'));
+            ->latest('id');
+        $paginated = $numbered
+            ? $query->paginate(perPage: $perPage, page: max($request->integer('page'), 1), total: $totalJobs)
+            : $query->cursorPaginate(perPage: $perPage, cursor: $request->input('cursor'));
 
         $currentUser = auth('api')->user() ?? auth()->user();
 
@@ -162,13 +179,67 @@ class IndustryProfileController extends Controller
             'industry' => $industryInfo,
             'data' => $data,
             'total' => $totalJobs,
-            'pagination' => [
-                'per_page' => $paginated->perPage(),
-                'next_cursor' => $paginated->nextCursor()?->encode(),
-                'prev_cursor' => $paginated->previousCursor()?->encode(),
-                'has_more_pages' => $paginated->hasMorePages(),
-            ],
+            'pagination' => $numbered
+                ? [
+                    'per_page' => $paginated->perPage(),
+                    'current_page' => $paginated->currentPage(),
+                    'last_page' => $paginated->lastPage(),
+                    'from' => $paginated->firstItem(),
+                    'to' => $paginated->lastItem(),
+                    'has_more_pages' => $paginated->hasMorePages(),
+                    'total' => $totalJobs,
+                ]
+                : [
+                    'per_page' => $paginated->perPage(),
+                    'next_cursor' => $paginated->nextCursor()?->encode(),
+                    'prev_cursor' => $paginated->previousCursor()?->encode(),
+                    'has_more_pages' => $paginated->hasMorePages(),
+                ],
+            'filters' => $this->jobFilters($filterBase),
         ]);
+    }
+
+    /** SQL giving a job's work mode / employment type in the form jobChoiceKey() makes. */
+    private const JOB_CHOICE_SQL_WORK_MODE = "LOWER(REPLACE(REPLACE(TRIM(work_mode), '-', '_'), ' ', '_'))";
+
+    private const JOB_CHOICE_SQL_EMPLOYMENT = "LOWER(REPLACE(REPLACE(TRIM(employment_type), '-', '_'), ' ', '_'))";
+
+    /** "Full-Time", "full time" and "full_time" all become "full_time". */
+    private static function jobChoiceKey(string $value): string
+    {
+        return strtolower(str_replace(['-', ' '], '_', trim($value)));
+    }
+
+    /** "full_time" -> "Full-time", "on_site" -> "On-site". */
+    private static function jobChoiceLabel(string $key): string
+    {
+        return ucfirst(str_replace('_', '-', $key));
+    }
+
+    /**
+     * Filter choices for a company's Jobs tab: the networks, job types and workplaces its
+     * live posts actually have, each spelling variant shown once.
+     *
+     * @return array{networks: list<string>, employment_types: list<array{value: string, label: string}>, work_modes: list<array{value: string, label: string}>}
+     */
+    private function jobFilters(Builder $live): array
+    {
+        $used = $live->select(['network_type', 'employment_type', 'work_mode'])->distinct()->get();
+
+        $choices = fn (string $column) => $used->pluck($column)
+            ->filter(fn ($value): bool => is_string($value) && trim($value) !== '')
+            ->map(fn (string $value): string => self::jobChoiceKey($value))
+            ->unique()
+            ->sort()
+            ->map(fn (string $key): array => ['value' => $key, 'label' => self::jobChoiceLabel($key)])
+            ->values()
+            ->all();
+
+        return [
+            'networks' => $used->pluck('network_type')->filter()->unique()->sort()->values()->all(),
+            'employment_types' => $choices('employment_type'),
+            'work_modes' => $choices('work_mode'),
+        ];
     }
 
     /**
@@ -235,10 +306,13 @@ class IndustryProfileController extends Controller
         $perPage = min(max($request->integer('per_page', $request->integer('limit', 12)), 1), 100);
         $totalProducts = (clone $query)->count();
 
-        // Boosted products appear first; non-boosted new products follow in newest-first order
-        $paginated = $query->orderByDesc('is_boosted')
-            ->orderByDesc('id')
-            ->cursorPaginate(perPage: $perPage, cursor: $request->input('cursor'));
+        // Boosted products appear first; non-boosted new products follow in newest-first order.
+        // Numbered pages (company Products tab) when `page` is sent; otherwise the cursor list as before.
+        $numbered = $request->filled('page') && ! $request->filled('cursor');
+        $query->orderByDesc('is_boosted')->orderByDesc('id');
+        $paginated = $numbered
+            ? $query->paginate(perPage: $perPage, page: max($request->integer('page'), 1), total: $totalProducts)
+            : $query->cursorPaginate(perPage: $perPage, cursor: $request->input('cursor'));
 
         // Batch load liked status for current user
         $productIds = $paginated->pluck('id')->all();
@@ -299,13 +373,77 @@ class IndustryProfileController extends Controller
             'industry' => $industryInfo,
             'data' => $data,
             'total' => $totalProducts,
-            'pagination' => [
-                'per_page' => $paginated->perPage(),
-                'next_cursor' => $paginated->nextCursor()?->encode(),
-                'prev_cursor' => $paginated->previousCursor()?->encode(),
-                'has_more_pages' => $paginated->hasMorePages(),
-            ],
+            'pagination' => $numbered
+                ? [
+                    'per_page' => $paginated->perPage(),
+                    'current_page' => $paginated->currentPage(),
+                    'last_page' => $paginated->lastPage(),
+                    'from' => $paginated->firstItem(),
+                    'to' => $paginated->lastItem(),
+                    'has_more_pages' => $paginated->hasMorePages(),
+                    'total' => $totalProducts,
+                ]
+                : [
+                    'per_page' => $paginated->perPage(),
+                    'next_cursor' => $paginated->nextCursor()?->encode(),
+                    'prev_cursor' => $paginated->previousCursor()?->encode(),
+                    'has_more_pages' => $paginated->hasMorePages(),
+                ],
+            'filters' => $this->productFilters($industry),
         ]);
+    }
+
+    /** Industries whose sections list products; "publications" sections hold publications. */
+    private const PRODUCT_INDUSTRIES = ['biotechnology', 'psychotropics'];
+
+    /**
+     * Filter choices for a company's Products tab: only the product sections and categories
+     * that hold at least one of its active products. A section of a shared industry (see
+     * config/industry.php) belongs to both networks.
+     *
+     * @return array{sections: list<array<string, mixed>>, categories: list<array<string, mixed>>}
+     */
+    private function productFilters(Industry $industry): array
+    {
+        $used = IndustryProduct::query()
+            ->where('industry_id', $industry->id)
+            ->where('status', 'active')
+            ->whereNotNull('section_id')
+            ->select(['section_id', 'category_id'])
+            ->distinct()
+            ->get();
+
+        $sections = IndustrySections::query()
+            ->whereIn('id', $used->pluck('section_id')->unique()->all())
+            ->whereIn('industry_type', self::PRODUCT_INDUSTRIES)
+            ->orderBy('network_type')
+            ->ordered()
+            ->get(['id', 'name', 'network_type', 'industry_type'])
+            ->map(fn (IndustrySections $section): array => [
+                'id' => $section->id,
+                'name' => $section->name,
+                'industry_type' => $section->industry_type,
+                'networks' => SharedIndustryNetworks::isShared($section->industry_type)
+                    ? ['psychology', 'neuroscience']
+                    : [$section->network_type],
+            ])
+            ->values()
+            ->all();
+
+        $categories = IndustryCategory::query()
+            ->whereIn('id', $used->pluck('category_id')->filter()->unique()->all())
+            ->whereIn('section_id', array_column($sections, 'id'))
+            ->ordered()
+            ->get(['id', 'category_name', 'section_id'])
+            ->map(fn (IndustryCategory $category): array => [
+                'id' => $category->id,
+                'name' => $category->category_name,
+                'section_id' => $category->section_id,
+            ])
+            ->values()
+            ->all();
+
+        return ['sections' => $sections, 'categories' => $categories];
     }
 
     /**
@@ -328,12 +466,15 @@ class IndustryProfileController extends Controller
             ->where('industry_id', $industry->id)
             ->whereIn('status', Publication::LIVE_STATUSES);
 
-        // Optional search and filters
+        // Search the title, ID, abstract and author names (authors is a JSON list,
+        // compared as text; utf8mb4 so accented names match too).
         if ($request->filled('search')) {
-            $search = trim((string) $request->input('search'));
-            $query->where(function ($q) use ($search): void {
-                $q->where('title', 'LIKE', "%{$search}%")
-                    ->orWhere('publication_id', 'LIKE', "%{$search}%");
+            $like = '%'.addcslashes(trim((string) $request->input('search')), '%_\\').'%';
+            $query->where(function ($q) use ($like): void {
+                $q->where('title', 'LIKE', $like)
+                    ->orWhere('publication_id', 'LIKE', $like)
+                    ->orWhere('abstract', 'LIKE', $like)
+                    ->orWhereRaw('CAST(authors AS CHAR CHARACTER SET utf8mb4) LIKE ?', [$like]);
             });
         }
 
@@ -345,15 +486,26 @@ class IndustryProfileController extends Controller
             $query->where('network_type', $request->input('network_type'));
         }
 
+        // Status among the live ones; "published" also covers the older "active".
+        if ($request->filled('status')) {
+            $status = (string) $request->input('status');
+            $query->whereIn('status', $status === Publication::STATUS_PUBLISHED
+                ? [Publication::STATUS_PUBLISHED, Publication::STATUS_ACTIVE]
+                : [$status]);
+        }
+
         $perPage = min(max($request->integer('per_page', $request->integer('limit', 12)), 1), 100);
         $totalPublications = (clone $query)->count();
 
-        $paginated = $query->with([
+        // Numbered pages (company Publications tab) when `page` is sent; otherwise the cursor list.
+        $numbered = $request->filled('page') && ! $request->filled('cursor');
+        $query->with([
             'creator:id,first_name,last_name,username,profile_image',
             'industry:id,created_by,name,slug,logo,website,created_by',
-        ])
-            ->latest('id')
-            ->cursorPaginate(perPage: $perPage, cursor: $request->input('cursor'));
+        ])->latest('id');
+        $paginated = $numbered
+            ? $query->paginate(perPage: $perPage, page: max($request->integer('page'), 1), total: $totalPublications)
+            : $query->cursorPaginate(perPage: $perPage, cursor: $request->input('cursor'));
 
         // Batch load liked status for current user
         $pubIds = $paginated->pluck('id')->all();
@@ -377,13 +529,53 @@ class IndustryProfileController extends Controller
             ],
             'data' => $data,
             'total' => $totalPublications,
-            'pagination' => [
-                'per_page' => $paginated->perPage(),
-                'next_cursor' => $paginated->nextCursor()?->encode(),
-                'prev_cursor' => $paginated->previousCursor()?->encode(),
-                'has_more_pages' => $paginated->hasMorePages(),
-            ],
+            'pagination' => $numbered
+                ? [
+                    'per_page' => $paginated->perPage(),
+                    'current_page' => $paginated->currentPage(),
+                    'last_page' => $paginated->lastPage(),
+                    'from' => $paginated->firstItem(),
+                    'to' => $paginated->lastItem(),
+                    'has_more_pages' => $paginated->hasMorePages(),
+                    'total' => $totalPublications,
+                ]
+                : [
+                    'per_page' => $paginated->perPage(),
+                    'next_cursor' => $paginated->nextCursor()?->encode(),
+                    'prev_cursor' => $paginated->previousCursor()?->encode(),
+                    'has_more_pages' => $paginated->hasMorePages(),
+                ],
+            'filters' => $this->publicationFilters($industry),
         ]);
+    }
+
+    /**
+     * Filter choices for a company's Publications tab: the networks, categories and
+     * statuses its live publications actually have ("active" is shown as published).
+     *
+     * @return array{networks: list<string>, types: list<array{value: string, label: string}>, statuses: list<string>}
+     */
+    private function publicationFilters(Industry $industry): array
+    {
+        $used = Publication::query()
+            ->where('industry_id', $industry->id)
+            ->whereIn('status', Publication::LIVE_STATUSES)
+            ->select(['network_type', 'publication_type', 'status'])
+            ->distinct()
+            ->get();
+
+        $statuses = $used->pluck('status')
+            ->map(fn ($status): string => $status === Publication::STATUS_ACTIVE ? Publication::STATUS_PUBLISHED : (string) $status)
+            ->unique();
+
+        return [
+            'networks' => $used->pluck('network_type')->filter()->unique()->sort()->values()->all(),
+            'types' => $used->pluck('publication_type')->filter()->unique()->sort()
+                ->map(fn (string $type): array => ['value' => $type, 'label' => Publication::publicationTypeLabel($type)])
+                ->values()->all(),
+            // In the order the statuses are listed on the model.
+            'statuses' => array_values(array_intersect(Publication::LIVE_STATUSES, $statuses->all())),
+        ];
     }
 
     /**
