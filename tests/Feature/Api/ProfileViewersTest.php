@@ -135,7 +135,10 @@ class ProfileViewersTest extends TestCase
         $this->assertFalse($data['can_view_viewers']);
         $this->assertSame([], $data['viewers']);
         $this->assertFalse($data['has_more']);
-        $this->assertSame(90, $data['period_days']);
+        // Without the plan: the last 7 days only, no other period to choose.
+        $this->assertSame(7, $data['period_days']);
+        $this->assertSame([7], $data['period_options']);
+        $this->assertSame(7, $this->viewers(null, '?days=90')->json('data.period_days'));
     }
 
     public function test_a_member_on_a_plan_with_profile_insights_sees_who_viewed_newest_first(): void
@@ -396,14 +399,16 @@ class ProfileViewersTest extends TestCase
         Notification::assertSentTo($this->owner, ProfileViewsDigestNotification::class, fn (ProfileViewsDigestNotification $notification): bool => $notification->viewerCount === 2);
         Notification::assertNotSentTo($quiet, ProfileViewsDigestNotification::class);
 
-        // The digest's number is the chart's bar for that week.
+        // The digest's number is the chart's bar for that week (the 90-day chart of a plan).
+        $this->subscribe($this->owner);
         $weeks = $this->viewers()->json('data.weekly_viewers');
         $this->assertSame(['2026-12-21', '2026-12-27', 2], array_values($weeks[11]));
         $this->assertSame(['2026-12-28', '2027-01-03', 1], array_values($weeks[12]));
     }
 
-    public function test_every_member_gets_weekly_viewer_counts_for_the_chart(): void
+    public function test_the_90_day_view_charts_viewers_per_week(): void
     {
+        $this->subscribe($this->owner);
         $alice = $this->person();
         $bob = $this->person();
         $carol = $this->person();
@@ -418,8 +423,11 @@ class ProfileViewersTest extends TestCase
         $this->visit($alice);
         $this->visit($carol);
 
-        // A member without the plan still gets the chart: it holds counts, never who.
         $weeks = $this->viewers()->json('data.weekly_viewers');
+        $trend = $this->viewers()->json('data.trend');
+        $this->assertSame('week', $trend['unit']);
+        $this->assertSame(array_column($weeks, 'viewers'), array_column($trend['points'], 'viewers'));
+        $this->assertSame('2026-12-28', $trend['points'][12]['start']);
 
         // 13 Monday–Sunday weeks; the last one is the current week, still running.
         $this->assertCount(13, $weeks);
@@ -431,6 +439,79 @@ class ProfileViewersTest extends TestCase
         $this->assertSame(1, $weeks[9]['viewers']); // alice on Dec 10
         $this->assertSame(4, array_sum(array_column($weeks, 'viewers')));
         $this->assertNull($this->viewers(null, '?page=2')->json('data.weekly_viewers'));
+        $this->assertNull($this->viewers(null, '?page=2')->json('data.trend'));
+    }
+
+    public function test_short_periods_chart_viewers_per_day_and_every_member_gets_a_chart(): void
+    {
+        $alice = $this->person();
+        $bob = $this->person();
+
+        $this->travelTo('2026-12-20 12:00:00'); // 10 days before "today": outside 7, inside 30
+        $this->visit($bob);
+        $this->travelTo('2026-12-28 12:00:00');
+        $this->visit($alice);
+        $this->travelTo('2026-12-30 09:00:00'); // today
+        $this->visit($alice);
+        $this->visit($bob);
+
+        // A member without the plan: 7 daily bars, counts only.
+        $trend = $this->viewers()->json('data.trend');
+        $this->assertSame('day', $trend['unit']);
+        $this->assertCount(7, $trend['points']);
+        $this->assertSame('2026-12-24', $trend['points'][0]['start']);
+        $this->assertSame(['start' => '2026-12-30', 'end' => '2026-12-30', 'viewers' => 2], $trend['points'][6]);
+        $this->assertSame(1, $trend['points'][4]['viewers']);
+        $this->assertNull($this->viewers()->json('data.weekly_viewers'));
+
+        $this->subscribe($this->owner);
+        $month = $this->viewers(null, '?days=30')->json('data');
+        $this->assertSame(30, $month['period_days']);
+        $this->assertSame([7, 30, 90], $month['period_options']);
+        $this->assertCount(30, $month['trend']['points']);
+        $this->assertSame(1, $month['trend']['points'][19]['viewers']); // bob on Dec 20
+    }
+
+    public function test_a_member_on_a_plan_picks_7_30_or_90_days(): void
+    {
+        $this->subscribe($this->owner);
+        [$recent, $lastMonth, $older] = [$this->person(), $this->person(), $this->person()];
+
+        $this->travel(-60)->days();
+        $this->visit($older);
+        $this->travelBack();
+        $this->travel(-20)->days();
+        $this->visit($lastMonth);
+        $this->travelBack();
+        $this->visit($recent);
+
+        $ids = fn (string $query): array => array_column($this->viewers(null, $query)->json('data.viewers'), 'id');
+
+        $this->assertSame(90, $this->viewers()->json('data.period_days')); // the longest by default
+        $this->assertSame([$recent->id, $lastMonth->id, $older->id], $ids(''));
+        $this->assertSame([$recent->id], $ids('?days=7'));
+        $this->assertSame(1, $this->viewers(null, '?days=7')->json('data.total_viewers'));
+        $this->assertSame([$recent->id, $lastMonth->id], $ids('?days=30'));
+        $this->assertSame(2, $this->viewers(null, '?days=30')->json('data.total_viewers'));
+        $this->assertSame(90, $this->viewers(null, '?days=365')->json('data.period_days')); // not offered
+    }
+
+    public function test_a_member_on_a_plan_sees_who_viewed_them_even_while_browsing_privately(): void
+    {
+        // LinkedIn's rule: Premium shows your viewers in any viewing mode.
+        Notification::fake();
+        $this->subscribe($this->owner);
+        $this->browseAs($this->owner, ProfileViews::MODE_PRIVATE);
+        $viewer = $this->person();
+
+        $this->visit($viewer);
+
+        $data = $this->viewers()->json('data');
+        $this->assertTrue($data['can_view_viewers']);
+        $this->assertSame('private', $data['viewing_mode']);
+        $this->assertSame([7, 30, 90], $data['period_options']);
+        $this->assertSame([$viewer->id], array_column($data['viewers'], 'id'));
+        Notification::assertSentTo($this->owner, ProfileViewedNotification::class, fn (ProfileViewedNotification $notification): bool => $notification->sender['sender_id'] === $viewer->id);
     }
 
     public function test_visits_older_than_90_days_are_deleted_by_the_daily_prune(): void

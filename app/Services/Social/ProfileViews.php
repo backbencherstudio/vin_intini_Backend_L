@@ -18,8 +18,11 @@ use Illuminate\Support\Facades\DB;
 /**
  * "Who viewed your profile", the way LinkedIn does it.
  *
- * - Every member sees how many people viewed their profile in the last PERIOD_DAYS days.
+ * - Every member sees how many people viewed their profile: members on a plan with
+ *   Profile Views & Insights pick the last 7, 30 or 90 days, everyone else sees the last
+ *   7 days.
  * - Only a member whose active plan includes Profile Views & Insights sees who they were.
+ *   As on LinkedIn, the plan shows them even while the member browses privately.
  * - Viewers choose how they appear (Settings > Privacy > Profile viewing options):
  *   their name and headline, their headline only, or fully private. The choice is stored
  *   with each visit, so changing it later never unmasks an earlier visit.
@@ -29,6 +32,15 @@ use Illuminate\Support\Facades\DB;
 class ProfileViews
 {
     public const PERIOD_DAYS = 90;
+
+    /** The periods a member on a plan with profile insights can choose. */
+    public const PERIOD_OPTIONS = [7, 30, 90];
+
+    /** The only period a member without profile insights sees. */
+    public const FREE_PERIOD_DAYS = 7;
+
+    /** Periods up to this many days are charted per day, longer ones per week. */
+    public const DAILY_TREND_MAX_DAYS = 30;
 
     public const MODE_FULL = 'full';
 
@@ -112,6 +124,55 @@ class ProfileViews
     }
 
     /**
+     * The periods (in days) the member can choose, longest last.
+     *
+     * @return list<int>
+     */
+    public function periodOptions(bool $hasInsights): array
+    {
+        return $hasInsights ? self::PERIOD_OPTIONS : [self::FREE_PERIOD_DAYS];
+    }
+
+    /**
+     * Viewers over the period for the chart, oldest first: one point per day for periods of
+     * up to DAILY_TREND_MAX_DAYS days (today last), otherwise one per Monday–Sunday week.
+     *
+     * @return array{unit: string, points: list<array{start: string, end: string, viewers: int}>}
+     */
+    public function trend(User $member, int $days): array
+    {
+        if ($days > self::DAILY_TREND_MAX_DAYS) {
+            return [
+                'unit' => 'week',
+                'points' => array_map(fn (array $week): array => [
+                    'start' => $week['week_start'],
+                    'end' => $week['week_end'],
+                    'viewers' => $week['viewers'],
+                ], $this->weeklyViewers($member)),
+            ];
+        }
+
+        $start = today()->subDays($days - 1);
+
+        $counts = $this->visits($member, $days + 1)
+            ->where('viewed_on', '>=', $start->toDateString())
+            ->selectRaw('DATE(viewed_on) as day, COUNT(DISTINCT viewer_id) as viewers')
+            ->groupByRaw('DATE(viewed_on)')
+            ->pluck('viewers', 'day');
+
+        return [
+            'unit' => 'day',
+            'points' => collect(range(0, $days - 1))
+                ->map(function (int $offset) use ($start, $counts): array {
+                    $day = $start->copy()->addDays($offset)->toDateString();
+
+                    return ['start' => $day, 'end' => $day, 'viewers' => (int) ($counts[$day] ?? 0)];
+                })
+                ->all(),
+        ];
+    }
+
+    /**
      * How many different people viewed the member's profile in the last $days days.
      */
     public function viewerCount(User $member, int $days = self::PERIOD_DAYS): int
@@ -173,11 +234,11 @@ class ProfileViews
      * visit; each private or headline-only visit is its own anonymous row, so it can never
      * be tied to the same person's visible visits.
      */
-    public function entries(User $member): Builder
+    public function entries(User $member, int $days = self::PERIOD_DAYS): Builder
     {
         $groupKey = "CASE WHEN viewer_mode = 'full' THEN CONCAT('u', viewer_id) ELSE CONCAT('a', id) END";
 
-        return $this->visits($member)
+        return $this->visits($member, $days)
             ->selectRaw("{$groupKey} as entry_key")
             ->selectRaw('MAX(last_viewed_at) as last_viewed_at')
             ->selectRaw('MAX(viewer_id) as viewer_id')
@@ -188,9 +249,9 @@ class ProfileViews
             ->orderByDesc('entry_key');
     }
 
-    public function entryCount(User $member): int
+    public function entryCount(User $member, int $days = self::PERIOD_DAYS): int
     {
-        return DB::query()->fromSub($this->entries($member)->reorder(), 'entries')->count();
+        return DB::query()->fromSub($this->entries($member, $days)->reorder(), 'entries')->count();
     }
 
     public function modeOf(User $viewer): string

@@ -16,9 +16,11 @@ use Illuminate\Support\Collection;
 
 /**
  * "Who viewed your profile": the count for everyone, the list for members on a plan with
- * Profile Views & Insights. A member without one gets the count and an upgrade prompt;
- * no viewer's identity ever leaves the server for them. Viewers who browse privately or
- * show their headline only appear as anonymous rows, without an id or username.
+ * Profile Views & Insights. A member without one gets the last 7 days' count and an upgrade
+ * prompt; a member on such a plan picks 7, 30 or 90 days (`days`), and sees who viewed
+ * them even while browsing privately, as on LinkedIn. No viewer's identity leaves the
+ * server for a member without the plan. Viewers who browse privately or show their
+ * headline only appear as anonymous rows, without an id or username.
  */
 class ProfileViewerController extends Controller
 {
@@ -49,26 +51,34 @@ class ProfileViewerController extends Controller
         $perPage = min(max((int) $request->input('per_page', 20), 1), 50);
         $page = max((int) $request->input('page', 1), 1);
 
-        $total = $this->views->viewerCount($member);
         $canSee = $this->views->canSeeViewers($member);
+
+        // A period the member may not choose falls back to the longest they may.
+        $options = $this->views->periodOptions($canSee);
+        $days = in_array($request->integer('days'), $options, true) ? $request->integer('days') : max($options);
+
+        $total = $this->views->viewerCount($member, $days);
 
         $viewers = [];
         $hasMore = false;
 
         if ($canSee && $total > 0) {
-            $viewers = $this->entriesPage($member, $page, $perPage);
-            $hasMore = $page * $perPage < $this->views->entryCount($member);
+            $viewers = $this->entriesPage($member, $days, $page, $perPage);
+            $hasMore = $page * $perPage < $this->views->entryCount($member, $days);
         }
 
         return response()->json([
             'success' => true,
             'data' => [
-                'period_days' => ProfileViews::PERIOD_DAYS,
+                'period_days' => $days,
+                'period_options' => $options,
                 'total_viewers' => $total,
                 'can_view_viewers' => $canSee,
                 'viewing_mode' => $this->views->modeOf($member),
                 // Counts only, so every member gets the chart; sent with the first page alone.
-                'weekly_viewers' => $page === 1 ? $this->views->weeklyViewers($member) : null,
+                'trend' => $page === 1 ? $this->views->trend($member, $days) : null,
+                // The older 90-day weekly chart, for app versions that read it.
+                'weekly_viewers' => $page === 1 && $days === ProfileViews::PERIOD_DAYS ? $this->views->weeklyViewers($member) : null,
                 'viewers' => $viewers,
                 'page' => $page,
                 'per_page' => $perPage,
@@ -80,9 +90,9 @@ class ProfileViewerController extends Controller
     /**
      * @return list<array<string, mixed>>
      */
-    private function entriesPage(User $member, int $page, int $perPage): array
+    private function entriesPage(User $member, int $days, int $page, int $perPage): array
     {
-        $entries = $this->views->entries($member)->forPage($page, $perPage)->get();
+        $entries = $this->views->entries($member, $days)->forPage($page, $perPage)->get();
 
         $visibleIds = $entries
             ->filter(fn ($entry): bool => $entry->viewer_mode === ProfileViews::MODE_FULL)
